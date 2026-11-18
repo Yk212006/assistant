@@ -21,11 +21,11 @@
 
 | Level | Scope | NICO status |
 |---|---|---|
-| 1. Unit | identity, persona, config, risk classification, decision flow, memory scopes/ranking | **Covered** — 122 tests in `tests/nico/` |
-| 2. Integration | config → profile → gateway → executor; CLI → gateway; memory → CLI; audit chain | **Covered** — `test_config.py`, `test_health_cli.py`, `test_gateway_bypass.py`, `test_memory.py` |
-| 3. Security | denial, expiry, replay, cross-agent reuse, revocation, fail-closed, critical confirmation, credential rejection | **Covered** — 12 adversarial tests in `test_gateway_bypass.py` + 21 in `test_gateway.py` + 9 privacy tests in `test_memory.py` |
-| 4. End-to-end workflows | speak/ask/research/email/calendar/GitHub/WhatsApp/shopping/Home Assistant/mobile | **Not started** — only `nico about`, `nico health`, `nico permissions` and a local-model question are executable today |
-| 5. System | start the whole assistant and use it | **Partial** — CLI entry point + health checks; no voice loop, no mobile, no Home Assistant |
+| 1. Unit | identity, persona, config, risk classification, decision flow, memory scopes/ranking, wake word, hotkey parsing | **Covered** — 166 tests in `tests/nico/` |
+| 2. Integration | config → profile → gateway → executor; CLI → gateway; memory → CLI; voice → STT/TTS/gateway; audit chain | **Covered** — `test_config.py`, `test_health_cli.py`, `test_gateway_bypass.py`, `test_memory.py`, `test_voice.py` |
+| 3. Security | denial, expiry, replay, cross-agent reuse, revocation, fail-closed, critical confirmation, credential rejection, speech-output gating | **Covered** — 12 adversarial tests in `test_gateway_bypass.py` + 21 in `test_gateway.py` + 9 privacy tests in `test_memory.py` + 2 voice-output gating tests |
+| 4. End-to-end workflows | speak/ask/research/email/calendar/GitHub/WhatsApp/shopping/Home Assistant/mobile | **Partial** — `nico about`, `nico health`, `nico permissions`, a local-model question and a voice turn (synthesized → transcribed → model → spoken) are executed; the external-account workflows are not |
+| 5. System | start the whole assistant and use it | **Partial** — CLI entry point, health checks and a hands-free voice loop; no mobile, no Home Assistant |
 | 6. Recovery | restart, crash, network loss, approval persistence | **Partial** — approvals persist in SQLite and expire correctly (unit-tested); no restart/offline workstation test |
 | 7. Performance | latency, RAM/CPU of local inference | **Not measured** — no benchmark run recorded |
 | 8. Platform | Windows 11, iOS, Android | **Windows only** — and only the Python/CLI surface; iOS/Android absent, Rust/Tauri unbuildable here |
@@ -34,22 +34,25 @@
 
 | Category | Count | Where |
 |---|---|---|
-| Passed | 122 | `tests/nico` |
+| Passed | 166 | `tests/nico` |
 | Failed | 0 | — |
 | Skipped | 0 (within `tests/nico`) | — |
 | Blocked | 0 | — |
-| Not executed | hardware voice, mobile, OAuth, Home Assistant, performance, encrypted-at-rest memory | listed as external dependencies |
+| Not executed | human-voice wake-word session, barge-in, mobile, OAuth, Home Assistant, performance, encrypted-at-rest memory | listed as external dependencies |
 
 Existing foundation suites (regression evidence):
 
 | Run | Failed | Passed | Skipped |
 |---|---|---|---|
 | Unmodified `6cb61b9` (`tests/cli tests/tools tests/security tests/core`) | 61 | 2,790 | 188 |
-| With NICO changes, same suites | 61 | 2,790 | 188 |
+| With NICO changes, same suites (Phase 3) | 61 | 2,790 | 188 |
+| With NICO changes, same suites (Phase 4) | 61 | 2,791 | 188 |
 | Unmodified `6cb61b9` (`tests/memory tests/tools`) | 41 | 1,208 | 59 |
 | With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
-Identical results → **no regressions**. The 61 failures are environment-bound
+Same failure count and the same 61 tests → **no regressions**; the one extra
+pass comes from a conditional test that the newly installed speech extras
+enable (the NICO suites are separate and all pass). The 61 failures are environment-bound
 (Windows ACLs/sandbox semantics, missing Rust extension, missing optional
 extras, symlink privileges) and are enumerated in `NICO_BASELINE_AUDIT.md`.
 
@@ -64,6 +67,9 @@ uv run pytest tests/cli tests/tools tests/security tests/core -q   # regression
 uv run nico health --no-network         # required checks must be ok
 uv run nico about                       # identity smoke test
 uv run nico permissions pending         # approval surface
+uv sync --extra speech --extra voice   # local STT + TTS (faster-whisper, Kokoro)
+uv run nico voice --devices             # real microphone/speaker list
+uv run nico health                      # speech check reports the device counts
 ```
 
 ## Security test checklist (Phase 2)
@@ -101,14 +107,34 @@ uv run nico permissions pending         # approval surface
 | Backup integrity + tamper refusal | `test_backup_and_restore_roundtrip`, `test_restore_rejects_a_tampered_backup` |
 | Export/import roundtrip and merge semantics | `test_export_roundtrip`, `test_import_rejects_secrets_and_duplicates` |
 
+## Voice test checklist (Phase 4)
+
+| Requirement | Test |
+|---|---|
+| Wake word required before acting on recorded speech | `test_recorded_speech_without_the_wake_word_is_ignored`, `test_recorded_speech_with_the_wake_word_is_acted_on` |
+| Wake word alone triggers a prompt, not an empty command | `test_wake_word_alone_asks_for_the_request` |
+| Word boundaries: "nicotine" is not the wake word | `test_unrelated_speech_is_not_addressed_to_nico` |
+| Typed input never needs the wake word | `test_recorded_speech_is_untouched_without_a_matcher` |
+| Push-to-talk chord parsing and detection | `test_hotkey_parses_modifiers_and_produces_control_character`, `test_push_to_talk_waits_for_the_configured_chord`, `test_push_to_talk_returns_false_on_timeout` |
+| Invalid hotkeys are refused | `test_invalid_hotkeys_are_rejected`, `test_hotkey_without_ctrl_is_rejected` |
+| Local-first refuses a cloud voice | `test_local_first_refuses_a_cloud_voice`, `test_cloud_voice_is_allowed_when_the_user_opts_out_of_local_only` |
+| Cloud backends removed from the fallback chain | `test_local_only_restricts_the_tts_fallback_chain`, `test_plain_openjarvis_keeps_the_full_tts_fallback_chain` |
+| `[nico]` voice settings drive the profile | `test_nico_voice_settings_win_when_the_profile_is_active`, `test_plain_openjarvis_keeps_its_speech_settings` |
+| Spoken output is a gated action (deny and failure both mean silence) | `test_speak_does_not_synthesize_when_the_gateway_denies`, `test_speak_fails_closed_when_the_gateway_raises`, `test_authorize_voice_output_targets_the_text_to_speech_tool` |
+| Device enumeration is real, not assumed | `test_audio_devices_separates_inputs_and_outputs`, `test_audio_devices_raises_a_clear_error_without_sounddevice` |
+| Health reports speech truthfully | `test_speech_status_counts_real_devices`, `test_health_reports_the_speech_device_counts` |
+| CLI device listing and missing-audio error | `test_voice_devices_lists_microphones_and_speakers`, `test_voice_devices_reports_a_missing_audio_stack` |
+
 ## Known testing limitations on this host
 
 - No Rust toolchain → PyO3 capability backend and Tauri desktop cannot be built
   or tested; the Python fallback path is what runs.
 - `server` extra not installed → any FastAPI-dependent test errors at
   collection (`tests/cli/test_preset_bind.py` and others).
-- `sounddevice`/`av` not installed → no microphone/speaker verification; voice
-  cannot be marked tested.
+- Voice was verified with a real microphone capture, real Kokoro synthesis,
+  faster-whisper transcription of that audio and real speaker playback. A
+  human speaking a wake-word request into the microphone, barge-in during
+  playback and a second device configuration were not exercised.
 - The native `openjarvis_rust` extension is missing, so the Rust-backed memory
   *document* backend fails its suites (41 failures, identical on the untouched
   tree). NICO memory uses the Python JSONL fact store, so it is unaffected;

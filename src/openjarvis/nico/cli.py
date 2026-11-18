@@ -17,8 +17,14 @@ import click
 
 def _active_config() -> Any:
     from openjarvis.core.config import load_config
+    from openjarvis.nico.profile import NicoConfigurationError
 
-    return load_config()
+    try:
+        return load_config()
+    except NicoConfigurationError as exc:
+        # A configuration that NICO refuses must read as a clear message, not
+        # a traceback that looks like a crash.
+        raise click.ClickException(str(exc)) from exc
 
 
 def _active_gateway(config: Optional[Any] = None) -> Any:
@@ -111,6 +117,80 @@ def about(as_json: bool) -> None:
     click.echo(f"Voice: {voice} · wake word: {wake}")
     state = "enabled" if payload["profile_enabled"] else "disabled"
     click.echo(f"NICO profile: {state}")
+
+
+@click.command("voice")
+@click.option(
+    "--devices",
+    is_flag=True,
+    help="List the real microphones and speakers, then exit.",
+)
+@click.option(
+    "--push-to-talk",
+    is_flag=True,
+    help=(
+        "Start each request with [nico] push_to_talk_hotkey instead of the "
+        "wake word."
+    ),
+)
+@click.option("--once", is_flag=True, help="Handle a single request, then exit.")
+@click.option(
+    "--no-wake-word",
+    is_flag=True,
+    help="Act on any recorded speech without requiring the wake word.",
+)
+@click.option(
+    "--no-speak",
+    is_flag=True,
+    help="Answer on screen without speaking the reply.",
+)
+@click.pass_context
+def voice(
+    ctx: click.Context,
+    devices: bool,
+    push_to_talk: bool,
+    once: bool,
+    no_wake_word: bool,
+    no_speak: bool,
+) -> None:
+    """Talk to NICO: local speech in, local speech out.
+
+    By default NICO waits for ``[nico] wake_word`` in each recorded request.
+    Push-to-talk (``--push-to-talk``) replaces it with the configured hotkey in
+    this terminal. Both paths speak the reply with the local backend; a
+    local-first NICO refuses a cloud voice instead of uploading it.
+    """
+    from openjarvis.nico.voice import NicoVoiceError, audio_devices
+
+    config = _active_config()
+
+    if devices:
+        try:
+            listing = audio_devices()
+        except NicoVoiceError as exc:
+            raise click.ClickException(str(exc)) from exc
+        inputs = listing["input"]
+        outputs = listing["output"]
+        click.echo(f"Microphones ({len(inputs)}):")
+        for device in inputs:
+            click.echo(f"  {device.label('input')}")
+        click.echo(f"Speakers ({len(outputs)}):")
+        for device in outputs:
+            click.echo(f"  {device.label('output')}")
+        return
+
+    if no_wake_word:
+        config.nico.wake_word_required = False
+
+    from openjarvis.nico.voice_session import run_voice_session
+
+    code = run_voice_session(
+        config,
+        push_to_talk=push_to_talk,
+        once=once,
+        speak_replies=not no_speak,
+    )
+    ctx.exit(code)
 
 
 @click.group("permissions")
@@ -211,11 +291,15 @@ def permissions_history(limit: int) -> None:
 def main() -> None:
     """Entry point for the ``nico`` console script."""
     from openjarvis.nico.identity import activate_identity
+    from openjarvis.nico.profile import NicoConfigurationError
 
     activate_identity()
     from openjarvis.cli import main as jarvis_main
 
-    jarvis_main(prog_name="nico")
+    try:
+        jarvis_main(prog_name="nico")
+    except NicoConfigurationError as exc:
+        raise SystemExit(f"NICO configuration error: {exc}") from exc
 
 
 __all__ = [
@@ -223,4 +307,5 @@ __all__ = [
     "health",
     "main",
     "permissions",
+    "voice",
 ]

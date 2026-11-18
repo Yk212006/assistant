@@ -37,10 +37,14 @@ approval_ttl_seconds = 900
 local_only = true
 default_model = "qwen2.5:3b"
 
-# Voice (requires the `speech`/`voice` extras and audio hardware).
-voice = "af_heart"
+# Voice: `uv sync --extra speech --extra voice` installs faster-whisper (STT)
+# and Kokoro (local TTS). `nico voice` speaks and listens; `nico voice --devices`
+# lists the real microphones/speakers. A local-first NICO refuses cloud voices.
+voice = "af_heart"          # Kokoro voice for the NICO profile
+voice_backend = "kokoro"    # local only while local_only = true
 voice_speed = 1.0
-wake_word = "nico"
+wake_word = "nico"          # spoken requests must start with it
+wake_word_required = true   # push-to-talk is always explicit
 push_to_talk_hotkey = "ctrl+alt+n"
 
 # Screen awareness is opt-in.

@@ -1,9 +1,9 @@
 # NICO Final Acceptance Report
 
-**Verdict: NOT RELEASE-READY.** Phases 0–3 are implemented, tested and verified
-on this machine. Phases 4–15 are not implemented. The launch checklist in the
-assignment therefore cannot be satisfied yet, and this report does not claim
-otherwise.
+**Verdict: NOT RELEASE-READY.** Phases 0–4 are implemented, tested and verified
+on this machine (voice on its local surface). Phases 5–15 are not implemented.
+The launch checklist in the assignment therefore cannot be satisfied yet, and
+this report does not claim otherwise.
 
 - Date: 2026-11-18
 - Baseline commit: `6cb61b9`
@@ -19,21 +19,25 @@ otherwise.
 | 1 Foundation & identity | **Complete** | `tests/nico` + live CLI/inference | 0 | 0 | clean-install test, desktop build |
 | 2 Permission gateway | **Complete (local surface)** | `tests/nico` incl. adversarial set | 0 | 0 | remote/mobile approval transport |
 | 3 Memory & personalisation | **Complete (local surface)** | 48 memory tests + live CLI run | 0 | 0 | embedding backend, encryption at rest |
-| 4–15 | **Not implemented** | — | — | — | listed in §6 |
+| 4 Voice & audio | **Complete (local surface)** | 42 voice tests + live audio round-trip | 0 | 0 | human-voice session, barge-in, per-device selection |
+| 5–15 | **Not implemented** | — | — | — | listed in §6 |
 
-NICO suite: **122 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
+NICO suite: **166 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
 
 Regression parity (same suites, same machine):
 
 | Code base | Failed | Passed | Skipped |
 |---|---|---|---|
 | Unmodified `6cb61b9` (`cli tools security core`) | 61 | 2,790 | 188 |
-| With NICO changes, same suites | 61 | 2,790 | 188 |
+| With NICO changes, same suites (Phase 3) | 61 | 2,790 | 188 |
+| With NICO changes, same suites (Phase 4) | 61 | 2,791 | 188 |
 | Unmodified `6cb61b9` (`memory tools`) | 41 | 1,208 | 59 |
 | With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
 No OpenJarvis test was deleted, weakened or skipped, and no baseline failure was
-introduced by this work.
+introduced by this work: the Phase 4 run fails exactly the same 61 tests as the
+unmodified tree, and one additional test passes because the newly installed
+speech extras make it runnable.
 
 ## 2. What was actually executed (evidence)
 
@@ -50,16 +54,26 @@ introduced by this work.
 | Memory store/list/recall | `nico memory personal`, `nico memory recall coffee` | 3 scoped entries listed (`user:yatin`), preference + summary ranked for "coffee" |
 | Memory export → backup → purge → restore | `nico memory export|backup|restore` | 3 exported, 3 backed up (sha256), 3 purged, 3 restored from a verified backup |
 | Credential refusal | `tests/nico/test_memory.py` (6 secret kinds) | API, `memory_manage` tool and automatic extractor all refuse to store them |
+| Audio devices (live) | `nico voice --devices` (temp home, `[nico] enabled`) | 16 microphones / 21 speakers enumerated from PortAudio, defaults marked |
+| Speech health (live) | `nico health` | `[ok] speech: faster-whisper + kokoro (af_heart), 16 input / 21 output device(s)` — 10 ok, 0 skipped |
+| Microphone capture (live) | `record_until_silence(max_seconds=3, startup_silence_seconds=1)` | real 16 kHz WAV, 15,360 frames / 0.96 s (RMS 0.5 → silence, as expected with no speech) |
+| Local TTS (live) | Kokoro `af_heart`, 5-word sentence | 241,244-byte 24 kHz WAV, 5.03 s |
+| STT round-trip (live) | faster-whisper `base` transcribing that WAV | `"Nico voice check the quick brown fox jumps over the lazy dog"` |
+| Wake-word gate on real audio (live) | synth → transcribe → `WakeWordMatcher` | `"turn on the lights"` → not addressed; `"Nico, what time is it?"` → command `"what time is it?"` |
+| Voice turn (live) | `VoiceLoop.prepare()` + `_answer(...)` with `qwen2.5:3b` | `I am NICO, running locally on your own computer.` printed **and spoken**; audit row `tool=text_to_speech agent=nico.voice risk=low` |
+| Spoken output denial (live) | `auto_approve_max_risk = "read-only"`, then `speak()` | `Voice output blocked: the permission gateway did not approve text_to_speech.` + pending approval, no audio |
+| Push-to-talk without a TTY (live) | `nico voice --push-to-talk` | exit 1, "Push-to-talk needs an interactive terminal on stdin" |
 
 ## 3. Files created / modified
 
 Created:
 
 - `src/openjarvis/nico/__init__.py`, `identity.py`, `profile.py`, `health.py`,
-  `cli.py`, `memory.py`
+  `cli.py`, `memory.py`, `voice.py`, `voice_session.py`
 - `src/openjarvis/security/permission_gateway.py`, `security/memory_privacy.py`
 - `tests/nico/conftest.py`, `test_gateway.py`, `test_gateway_bypass.py`,
-  `test_identity.py`, `test_config.py`, `test_health_cli.py`, `test_memory.py`
+  `test_identity.py`, `test_config.py`, `test_health_cli.py`, `test_memory.py`,
+  `test_voice.py`
 - `docs/NICO_BASELINE_AUDIT.md`, `NICO_ARCHITECTURE.md`, `NICO_FEATURE_MATRIX.md`,
   `NICO_IMPLEMENTATION_ROADMAP.md`, `NICO_TEST_STRATEGY.md`, this report
 
@@ -74,6 +88,11 @@ Modified (additive, no behaviour change unless `[nico]` is enabled):
 - `src/openjarvis/tools/memory_manage.py` — credential-bearing writes are refused
 - `src/openjarvis/cli/memory_cmd.py` — `personal`, `recall`, `export`, `import`, `backup`, `restore`
 - `pyproject.toml` — `nico = "openjarvis.nico.cli:main"` console script
+- `src/openjarvis/cli/_voice_chat.py` — wake-word gating for recorded speech, gateway authorization before speaking, local-only TTS allow-list
+- `src/openjarvis/cli/chat_cmd.py` — `--wake-word/--no-wake-word`, wake-word notice in the banner
+- `src/openjarvis/speech/_tts_discovery.py` — `[nico]` voice preference and an `allowed` fallback filter
+- `src/openjarvis/nico/health.py` — speech check reports installed backends and real device counts
+- `src/openjarvis/cli/__init__.py` — `voice` command registration
 
 ## 4. Defects found and fixed during implementation
 
@@ -84,6 +103,9 @@ Modified (additive, no behaviour change unless `[nico]` is enabled):
 | Backup manifests reported only the viewer's visible entries although the file contains every user's records | live backup smoke run | manifest now reports the store-wide count |
 | `load_config` referenced an undefined `logger` in the new hook | `ruff` (`F821`) | local logger use |
 | Retrying a blocked action accumulated duplicate pending approvals | design review | creating a request expires the previous pending one for the same intent (tested) |
+| `LOCAL_ENGINES` listed `llama_cpp` but the engine registry registers `llamacpp`, so a fully local llama.cpp install was refused as a cloud provider and `nico` could not load the config at all | `nico voice --devices` on this machine (config detected `llamacpp`) | added the real registry key (legacy alias kept) + `test_llamacpp_registry_key_counts_as_local` |
+| A refused NICO configuration surfaced as a Python traceback instead of a message | same live run | `nico` CLI converts `NicoConfigurationError` into a Click/system message + `test_cli_reports_a_refused_config_as_a_message` |
+| Installing torch for local TTS made `import openjarvis.cli` load numpy, because the storage package imports optional backends to register them and `colbert_backend` imported torch before checking for `colbert-ai` | regression suite: `test_importing_cli_does_not_import_numpy` failed (it passes on the unmodified tree) | `colbert_backend` now checks for the `colbert-ai` package before importing torch; `import openjarvis.cli` is numpy- and torch-free again and the test passes |
 
 ## 5. Security findings and posture
 
@@ -109,7 +131,10 @@ Residual risks (accepted for now, must be closed before release):
 
 1. In-process Python can always call `tool.execute()` directly if code chooses
    to bypass `ToolExecutor`; the gateway guards the dispatch boundary, not the
-   object. Sandboxing/process isolation is a Phase 6/14 item.
+   object. Spoken output has the same shape: it is gated by asking the gateway
+   for `text_to_speech`, but a caller could synthesize directly through the TTS
+   backend, bypassing that request. Sandboxing/process isolation is a Phase 6/14
+   item.
 2. Approval delivery is local (CLI) only; no authenticated remote channel yet.
 3. Without the PyO3 extension the capability backend runs its Python fallback;
    behaviour is equivalent but not native-accelerated.
@@ -124,7 +149,7 @@ Residual risks (accepted for now, must be closed before release):
 | Dedicated GitHub repository | GitHub workflows (Phase 9) |
 | Two WhatsApp accounts | WhatsApp integration (Phase 10) |
 | Home Assistant instance; Amazon/Flipkart accounts | Phases 11 |
-| Microphone/speaker + `speech` extras (`sounddevice`, `av`) | voice workflows (Phase 4) |
+| A human speaking a wake-word request (audio hardware and the speech extras are installed and verified; only a live human utterance and barge-in remain) | voice acceptance beyond the synthesized round-trip |
 | Rust toolchain | PyO3 native build, Tauri desktop |
 | iOS/Android toolchains | native mobile clients (Phase 13) |
 | Tailscale account/network | remote access (Phase 14) |
@@ -134,7 +159,8 @@ Residual risks (accepted for now, must be closed before release):
 
 ```powershell
 cd C:\Users\yatin\Pictures\OpenJarvis-main
-uv sync --extra dev            # creates .venv (Python 3.11)
+uv sync --extra dev                 # creates .venv (Python 3.11)
+uv sync --extra speech --extra voice # local faster-whisper STT + Kokoro TTS
 # optional: enable NICO permanently
 copy configs\openjarvis\examples\nico.toml "$env:USERPROFILE\.openjarvis\config.toml"
 uv run nico about              # identity
@@ -143,6 +169,9 @@ uv run nico ask "hello"        # local inference via Ollama
 uv run nico permissions pending
 uv run nico permissions approve <id> [--code <code>]
 uv run nico permissions revoke tool:shell_exec
+uv run nico voice --devices          # real microphones and speakers
+uv run nico voice                    # wake-word hands-free session ("nico, …")
+uv run nico voice --push-to-talk     # Ctrl+Alt+N starts each request
 ```
 
 To enable NICO permanently, add to `%USERPROFILE%\.openjarvis\config.toml`:
@@ -156,6 +185,11 @@ local_only = true
 default_model = "qwen2.5:3b"    # qwen3.5:4b when it is installed
 user_id = "yatin"               # personal memory scope
 memory_privacy_enabled = true   # refuse credentials in any memory write
+voice = "af_heart"              # Kokoro voice
+voice_backend = "kokoro"        # local backend while local_only = true
+wake_word = "nico"
+wake_word_required = true
+push_to_talk_hotkey = "ctrl+alt+n"
 ```
 
 Memory commands:
@@ -172,7 +206,7 @@ Without `[nico]`, `jarvis` behaves exactly as before.
 
 ## 8. Remaining work (in order)
 
-Phase 4 voice wiring → Phase 5 model lifecycle →
+Phase 5 model lifecycle →
 Phase 6 Windows automation → Phase 7 browser → 8 Google → 9 GitHub → 10 WhatsApp
 → 11 shopping/Home Assistant → 12 autonomy → 13 mobile → 14 remote/backup →
 15 installer and release packaging. Details and dependencies:

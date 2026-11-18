@@ -11,8 +11,20 @@ Requires the ``colbert-ai`` and ``torch`` packages::
 
 from __future__ import annotations
 
+import importlib.util
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
+
+# Check the lightweight dependency first. Importing torch only to raise on the
+# missing colbert package pulls numpy (and a multi-second torch import) into
+# every `jarvis`/`nico` startup, because the storage package imports optional
+# backends to register them.
+if importlib.util.find_spec("colbert") is None:
+    raise ImportError(
+        "The 'colbert-ai' package is required for the ColBERT "
+        "memory backend. Install it with:\n\n"
+        "    pip install colbert-ai\n"
+    )
 
 try:
     import torch  # noqa: F401

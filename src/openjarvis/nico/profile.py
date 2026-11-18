@@ -21,12 +21,17 @@ logger = logging.getLogger("openjarvis.nico")
 
 #: Engines that perform inference on the user's own machine. Anything else is
 #: a cloud provider and is refused when ``nico.local_only`` is set.
+#: Engine registry keys that run the model on the user's own machine. These
+#: are the keys ``EngineRegistry`` actually registers (``llamacpp``, not the
+#: older ``llama_cpp`` spelling), so a locally detected engine is never
+#: mistaken for a cloud provider.
 LOCAL_ENGINES = frozenset(
     {
         "ollama",
         "vllm",
         "sglang",
-        "llama_cpp",
+        "llamacpp",
+        "llama_cpp",  # legacy alias kept for existing config files
         "mlx",
         "lmstudio",
         "exo",

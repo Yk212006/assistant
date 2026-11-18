@@ -144,3 +144,44 @@ def test_defaults_do_not_open_an_approvals_database():
     config = JarvisConfig()
     assert config.nico.approvals_db_path.endswith("approvals_gateway.db")
     assert get_default_gateway() is None
+
+
+def test_llamacpp_registry_key_counts_as_local(tmp_path):
+    # The engine registry registers "llamacpp", not "llama_cpp"; a local
+    # llama.cpp install must not be refused as if it were a cloud provider.
+    path = _write_config(
+        tmp_path,
+        """
+[engine]
+default = "llamacpp"
+
+[nico]
+enabled = true
+""",
+    )
+    config = load_config(path)
+    assert config.nico.enabled is True
+    reset_default_gateway()
+
+
+def test_cli_reports_a_refused_config_as_a_message(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from openjarvis.cli import cli
+
+    path = _write_config(
+        tmp_path,
+        """
+[engine]
+default = "openai"
+
+[nico]
+enabled = true
+""",
+    )
+    monkeypatch.setenv("OPENJARVIS_CONFIG", str(path))
+    load_config.cache_clear()
+    result = CliRunner().invoke(cli, ["--quiet", "about"])
+    assert result.exit_code != 0
+    assert "local-first" in result.output
+    assert "Traceback" not in result.output

@@ -75,8 +75,9 @@ Settings live in the **same** `config.toml`, under `[nico]`
 | `approvals_db_path` | `<home>/approvals_gateway.db` | Approval/rule/revocation store |
 | `local_only` | `true` | Refuse cloud inference unless explicitly disabled |
 | `default_model` | `""` | NICO model preference |
-| `voice`, `voice_speed` | `"af_heart"`, `1.0` | Voice settings |
-| `wake_word`, `push_to_talk_hotkey` | `"nico"`, `ctrl+alt+n` | Voice activation |
+| `voice`, `voice_backend`, `voice_speed` | `"af_heart"`, `"kokoro"`, `1.0` | Voice settings (local backend only while `local_only`) |
+| `wake_word`, `wake_word_required` | `"nico"`, `true` | Wake activation for recorded speech |
+| `push_to_talk_hotkey` | `ctrl+alt+n` | Explicit activation chord |
 | `screen_awareness` | `false` | Opt-in screen capture |
 
 `apply_nico_profile(config)`:
@@ -177,26 +178,45 @@ write paths: `NicoMemory`, the `memory_manage` agent tool and the automatic
 check, so it survives a missing optional/native dependency, and only the
 credential *kind* is ever logged.
 
-## 6. Health layer (`openjarvis/nico/health.py`)
+## 6. Voice layer (`openjarvis/nico/voice.py`, `voice_session.py`)
+
+The speech engines stay in `openjarvis/speech/`; NICO adds policy on top:
+
+| Concern | Implementation |
+|---|---|
+| Wake word | `WakeWordMatcher`: Unicode/accents/punctuation normalized, word-boundary phrase match with a short explicit mishearing table (`nico` → `niko`, `neko`, …) and optional greeting prefix. Returns the request with the wake phrase removed. |
+| Push-to-talk | `parse_hotkey` validates `ctrl+…` chords; `PushToTalkListener` polls the terminal (msvcrt on Windows, `select`+`termios` elsewhere) for the control character. No global keyboard hook, no extra permission. |
+| Voice profile | `resolve_voice_profile`: `[nico] voice/voice_backend/voice_speed` win while the profile is active; a cloud backend under `local_only` raises instead of being used. |
+| Local-only output | `allowed_tts_backends` filters the TTS fallback chain to `kokoro`; `_tts_discovery.get_tts_backend(allowed=…)` enforces it. |
+| Spoken actions | `authorize_voice_output` asks the gateway for `text_to_speech` (risk `low`); `speak()` plays nothing on denial or gateway failure. |
+| Devices | `audio_devices()` reads PortAudio's real device list; `speech_status()` feeds the health check. |
+| Hands-free loop | `VoiceLoop` (`nico voice`): activate → record → STT → wake-word gate → engine turn with the persona → print + `speak()`. |
+
+Because the wake word is matched deterministically and the spoken reply is a
+gated `text_to_speech` action, neither a transcript nor the model can talk NICO
+past its own activation and permission rules.
+
+## 7. Health layer (`openjarvis/nico/health.py`)
 
 `run_health_checks(config)` returns typed checks (`ok` / `warn` / `fail` /
 `skipped`) for identity, engine locality, model, live Ollama reachability and
 model presence, gateway installation, audit-log writability, state-directory
-writability, audio stack, and hardware/disk. Missing optional dependencies are
-reported as `skipped`, never as `ok`; `nico health` exits non-zero when a
-required check fails.
+writability, speech (installed backends plus real input/output device counts),
+and hardware/disk. Missing optional dependencies are reported as `skipped`,
+never as `ok`; `nico health` exits non-zero when a required check fails.
 
-## 7. CLI surface
+## 8. CLI surface
 
 `nico` is a second console script over the same Click group:
-`nico ask`, `nico chat`, `nico model`, `nico memory`, `nico serve`, … all work,
+`nico ask`, `nico chat`, `nico model`, `nico memory`, `nico serve`, `nico
+voice`, … all work,
 and every OpenJarvis command remains available as `jarvis …` (compatibility
 alias). NICO adds `nico about`, `nico health`, `nico permissions
 {pending,approve,deny,revoke,rules,history}` and `nico memory
 {personal,recall,export,import,backup,restore}`. The startup banner switches to the
 NICO wordmark when the identity is active.
 
-## 8. Deliberate non-decisions
+## 9. Deliberate non-decisions
 
 - No second agent runtime, tool registry, memory system or config file.
 - No silent cloud fallback; no weakening of existing guardrails to make an

@@ -83,13 +83,51 @@ Not done: embedding-backed retrieval is available only when a caller injects a
 semantic scorer (the native memory backend cannot be built on this host), and
 memory contents are not yet encrypted at rest (Phase 14).
 
-## Phase 4 — Voice and audio  ⬜ next
+## Phase 4 — Voice and audio  ✅ complete (local surface)
 
-Plan: wire `speech/` (faster-whisper STT, Kokoro TTS) to the `[nico]` voice
-settings, add wake word + push-to-talk, route `text_to_speech` through the
-gateway (low risk) and add an audio health check that reports the real device
-list. Blocked for verification: `sounddevice`/`av` extras and physical
-microphone/speaker testing on this host.
+Implemented:
+
+- `openjarvis/nico/voice.py` — the voice policy layer: wake-word matching
+  (normalized phrase + explicit mishearing variants, no fuzzy invention),
+  push-to-talk chord parsing and a terminal key listener, the `[nico]` voice
+  profile (voice, backend, speed, wake word, hotkey), local-only refusal of
+  cloud TTS backends, real PortAudio device enumeration and a speech status
+  report for health.
+- `openjarvis/nico/voice_session.py` + `nico voice` — a hands-free loop:
+  wake word (default) or `--push-to-talk`, real STT, a normal local-model turn
+  with the NICO persona, and a spoken reply. `--devices`, `--once`,
+  `--no-wake-word` and `--no-speak` are supported.
+- `speech/_tts_discovery.voice_preferences` now prefers `[nico] voice`, and
+  `get_tts_backend` accepts an allow-list so a local-only NICO cannot fall
+  through to OpenAI/Cartesia/ElevenLabs.
+- `cli/_voice_chat` — recorded speech is wake-word gated when the NICO profile
+  requires it, and `speak()` asks the permission gateway for
+  `text_to_speech` (denial or gateway failure means silence).
+- `cli/chat_cmd` — `--wake-word/--no-wake-word` for one session.
+- `[nico] voice_backend` and `wake_word_required` config keys; the example
+  config and `nico health`'s speech check were updated.
+- Fixed a Phase 1 defect found here: `LOCAL_ENGINES` listed `llama_cpp` while
+  the engine registry registers `llamacpp`, so a local llama.cpp install was
+  refused as if it were a cloud provider. A refused configuration now also
+  prints a message instead of a traceback.
+
+Acceptance evidence: 42 voice tests (`tests/nico/test_voice.py`) and the 2
+config tests added for the engine alias and CLI error path; NICO suite **166
+passed**; live run on this machine — `nico voice --devices` listed 16 input /
+21 output devices, `nico health` reported `ok` for speech with those counts,
+Kokoro synthesized 5.03 s of audio (241,244 bytes WAV) which faster-whisper
+transcribed back as "Nico voice check the quick brown fox jumps over the lazy
+dog", a real portaudio capture produced a 0.96 s WAV (RMS 0.5 — silence), a
+real `qwen2.5:3b` turn answered "I am NICO, running locally on your own
+computer." and the reply was spoken, and with `auto_approve_max_risk =
+"read-only"` the same call was blocked with a pending `text_to_speech`
+approval and no audio.
+
+Not done: a wake-word conversation driven by a human speaking into the
+microphone (the round-trip was verified with synthesized speech), barge-in /
+interrupt-while-speaking, per-device selection (`nico.voice_device`), cloud TTS
+voices under `local_only = false`, and the desktop UI's voice controls. A
+refused push-to-talk run without a TTY exits 1 with a clear message.
 
 ## Phase 5 — Local AI orchestration
 

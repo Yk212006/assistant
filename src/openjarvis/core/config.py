@@ -1797,8 +1797,13 @@ class NicoConfig:
     local_only: bool = True
     default_model: str = ""
     voice: str = "af_heart"
+    # Local text-to-speech backend. Cloud voices are refused while local_only.
+    voice_backend: str = "kokoro"
     voice_speed: float = 1.0
     wake_word: str = "nico"
+    # Require the wake word before acting on a recorded request, so ambient
+    # speech is never mistaken for a command. Push-to-talk is always explicit.
+    wake_word_required: bool = True
     push_to_talk_hotkey: str = "ctrl+alt+n"
     # Screen awareness is opt-in and off by default.
     screen_awareness: bool = False

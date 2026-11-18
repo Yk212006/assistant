@@ -173,7 +173,7 @@ def run_health_checks(
             HealthCheck("storage", FAIL, f"Cannot write state at {config_dir}")
         )
 
-    report.checks.append(_check_speech())
+    report.checks.append(_check_speech(config))
     report.checks.append(_check_hardware(config))
     return report
 
@@ -277,18 +277,29 @@ def _check_ollama(
     return checks
 
 
-def _check_speech() -> HealthCheck:
+def _check_speech(config: Any) -> HealthCheck:
+    """Report the real audio devices and the configured speech backends."""
+    from openjarvis.nico.voice import speech_status
+
     try:
-        import sounddevice  # noqa: F401
-    except Exception as exc:
+        status = speech_status(config)
+    except Exception as exc:  # pragma: no cover - defensive
         return HealthCheck(
             "speech",
-            SKIPPED,
-            f"Audio stack not installed ({exc.__class__.__name__}); voice features "
-            "are unavailable until the 'speech' extra is installed",
+            WARN,
+            f"Could not inspect the audio stack: {exc}",
             required=False,
         )
-    return HealthCheck("speech", OK, "sounddevice available", required=False)
+    if status.ok:
+        return HealthCheck("speech", OK, status.detail, required=False)
+    # A missing optional extra must not fail a perfectly usable text session.
+    missing_core = not status.inputs and not status.outputs
+    return HealthCheck(
+        "speech",
+        SKIPPED if missing_core else WARN,
+        status.detail,
+        required=False,
+    )
 
 
 def _check_hardware(config: Any) -> HealthCheck:

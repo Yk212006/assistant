@@ -143,6 +143,10 @@ def run_health_checks(
             )
         )
 
+    report.checks.append(
+        _check_model_lifecycle(config, model, probe_network, timeout)
+    )
+
     gateway = _gateway_status(config)
     report.checks.append(gateway)
 
@@ -275,6 +279,61 @@ def _check_ollama(
             )
         )
     return checks
+
+
+def _check_model_lifecycle(
+    config: Any, model: str, probe_network: bool, timeout: float
+) -> HealthCheck:
+    """Report whether the selected local model is installed and fits."""
+    if not probe_network:
+        return HealthCheck(
+            "model_lifecycle",
+            SKIPPED,
+            "Network probe disabled; model install/fit check not run",
+            required=False,
+        )
+    from openjarvis.nico.models import NicoModelManager
+
+    try:
+        status = NicoModelManager(config).status(model or None)
+    except Exception as exc:
+        return HealthCheck(
+            "model_lifecycle",
+            SKIPPED,
+            f"Could not inspect the local model lifecycle: {exc}",
+            required=False,
+        )
+    if not status.installed:
+        return HealthCheck(
+            "model_lifecycle",
+            WARN,
+            (
+                f"{status.model_id!r} is not installed; run "
+                f"`nico model pull {status.model_id}`"
+            ),
+            required=False,
+        )
+    guard = bool(getattr(getattr(config, "nico", None), "model_memory_guard", True))
+    if not status.fits and guard:
+        return HealthCheck(
+            "model_lifecycle",
+            FAIL,
+            f"{status.model_id!r} does not fit: {status.fit_reason}",
+            required=True,
+        )
+    if not status.fits:
+        return HealthCheck(
+            "model_lifecycle",
+            WARN,
+            f"{status.model_id!r} may not fit (guard disabled): {status.fit_reason}",
+            required=False,
+        )
+    return HealthCheck(
+        "model_lifecycle",
+        OK,
+        f"{status.model_id!r} installed and fits; {status.fit_reason}",
+        required=False,
+    )
 
 
 def _check_speech(config: Any) -> HealthCheck:

@@ -21,10 +21,10 @@
 
 | Level | Scope | NICO status |
 |---|---|---|
-| 1. Unit | identity, persona, config, risk classification, decision flow, memory scopes/ranking, wake word, hotkey parsing | **Covered** — 166 tests in `tests/nico/` |
-| 2. Integration | config → profile → gateway → executor; CLI → gateway; memory → CLI; voice → STT/TTS/gateway; audit chain | **Covered** — `test_config.py`, `test_health_cli.py`, `test_gateway_bypass.py`, `test_memory.py`, `test_voice.py` |
+| 1. Unit | identity, persona, config, risk classification, decision flow, memory scopes/ranking, wake word, hotkey parsing, model fit/lifecycle | **Covered** — 179 tests in `tests/nico/` |
+| 2. Integration | config → profile → gateway → executor; CLI → gateway; memory → CLI; voice → STT/TTS/gateway; model engine → fit → gateway → persistence; agents → lifecycle | **Covered** — `test_config.py`, `test_health_cli.py`, `test_gateway_bypass.py`, `test_memory.py`, `test_voice.py`, `test_models.py` |
 | 3. Security | denial, expiry, replay, cross-agent reuse, revocation, fail-closed, critical confirmation, credential rejection, speech-output gating | **Covered** — 12 adversarial tests in `test_gateway_bypass.py` + 21 in `test_gateway.py` + 9 privacy tests in `test_memory.py` + 2 voice-output gating tests |
-| 4. End-to-end workflows | speak/ask/research/email/calendar/GitHub/WhatsApp/shopping/Home Assistant/mobile | **Partial** — `nico about`, `nico health`, `nico permissions`, a local-model question and a voice turn (synthesized → transcribed → model → spoken) are executed; the external-account workflows are not |
+| 4. End-to-end workflows | speak/ask/research/email/calendar/GitHub/WhatsApp/shopping/Home Assistant/mobile | **Partial** — `nico about`, `nico health`, `nico permissions`, model status/switch/pull-gate/unload, a local-model question, a voice turn (synthesized → transcribed → model → spoken) and a two-tool orchestration task are executed; the external-account workflows are not |
 | 5. System | start the whole assistant and use it | **Partial** — CLI entry point, health checks and a hands-free voice loop; no mobile, no Home Assistant |
 | 6. Recovery | restart, crash, network loss, approval persistence | **Partial** — approvals persist in SQLite and expire correctly (unit-tested); no restart/offline workstation test |
 | 7. Performance | latency, RAM/CPU of local inference | **Not measured** — no benchmark run recorded |
@@ -34,7 +34,7 @@
 
 | Category | Count | Where |
 |---|---|---|
-| Passed | 166 | `tests/nico` |
+| Passed | 179 | `tests/nico` |
 | Failed | 0 | — |
 | Skipped | 0 (within `tests/nico`) | — |
 | Blocked | 0 | — |
@@ -47,6 +47,7 @@ Existing foundation suites (regression evidence):
 | Unmodified `6cb61b9` (`tests/cli tests/tools tests/security tests/core`) | 61 | 2,790 | 188 |
 | With NICO changes, same suites (Phase 3) | 61 | 2,790 | 188 |
 | With NICO changes, same suites (Phase 4) | 61 | 2,791 | 188 |
+| With NICO changes, same suites (Phase 5) | 61 | 2,791 | 188 |
 | Unmodified `6cb61b9` (`tests/memory tests/tools`) | 41 | 1,208 | 59 |
 | With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
@@ -69,7 +70,11 @@ uv run nico about                       # identity smoke test
 uv run nico permissions pending         # approval surface
 uv sync --extra speech --extra voice   # local STT + TTS (faster-whisper, Kokoro)
 uv run nico voice --devices             # real microphone/speaker list
-uv run nico health                      # speech check reports the device counts
+uv run nico health                      # speech + model fit checks
+uv run nico model status                # installed models + RAM/VRAM fit
+uv run nico model use <model>           # gated switch, persisted
+uv run nico model unload [model]        # release a loaded model
+uv run nico model pull <model>          # gated download with fit preflight
 ```
 
 ## Security test checklist (Phase 2)
@@ -124,6 +129,22 @@ uv run nico health                      # speech check reports the device counts
 | Device enumeration is real, not assumed | `test_audio_devices_separates_inputs_and_outputs`, `test_audio_devices_raises_a_clear_error_without_sounddevice` |
 | Health reports speech truthfully | `test_speech_status_counts_real_devices`, `test_health_reports_the_speech_device_counts` |
 | CLI device listing and missing-audio error | `test_voice_devices_lists_microphones_and_speakers`, `test_voice_devices_reports_a_missing_audio_stack` |
+
+## Model lifecycle test checklist (Phase 5)
+
+| Requirement | Test |
+|---|---|
+| Installed, active, loaded and fit states are reported | `test_status_reports_installed_active_and_fit`; live `model status --json` |
+| A missing model is refused without substitution | `test_missing_model_is_refused_without_substitution`; live `ask -a orchestrator -m gemma4:12b` |
+| RAM/VRAM guard refuses an oversized model and can be disabled | `test_memory_guard_refuses_an_oversized_model`, `test_memory_guard_can_be_disabled_explicitly` |
+| Metadata is read through guardrail/telemetry decorators | `test_metadata_is_read_through_a_telemetry_wrapper` |
+| `model_pull` requires high-risk approval | `test_pull_requires_gateway_approval`; live pending → denied, no download |
+| Approved pull downloads then verifies installation | `test_approved_pull_downloads_and_verifies` |
+| `model_switch` requires medium approval, is single use and persists both defaults | `test_switch_requires_approval_and_persists_both_defaults`; live pending → approve → success |
+| Risk tiers are high/medium/low | `test_model_risk_tiers_are_ordered` |
+| Local-only refuses a cloud model engine | `test_cloud_engine_is_refused_for_active_nico` |
+| Orchestrator and native ReAct both run the guard | `test_agents_refuse_a_missing_model_when_nico_is_active`, `test_agents_run_when_the_local_model_is_ready` |
+| CLI status emits machine-readable fit data | `test_model_status_cli_emits_json` |
 
 ## Known testing limitations on this host
 

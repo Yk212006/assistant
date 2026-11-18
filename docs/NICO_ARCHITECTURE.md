@@ -75,6 +75,8 @@ Settings live in the **same** `config.toml`, under `[nico]`
 | `approvals_db_path` | `<home>/approvals_gateway.db` | Approval/rule/revocation store |
 | `local_only` | `true` | Refuse cloud inference unless explicitly disabled |
 | `default_model` | `""` | NICO model preference |
+| `model_memory_guard` | `true` | Refuse a missing/oversized model before inference or download |
+| `model_disk_reserve_gb` | `2.0` | Free disk kept when checking a model download |
 | `voice`, `voice_backend`, `voice_speed` | `"af_heart"`, `"kokoro"`, `1.0` | Voice settings (local backend only while `local_only`) |
 | `wake_word`, `wake_word_required` | `"nico"`, `true` | Wake activation for recorded speech |
 | `push_to_talk_hotkey` | `ctrl+alt+n` | Explicit activation chord |
@@ -196,27 +198,58 @@ Because the wake word is matched deterministically and the spoken reply is a
 gated `text_to_speech` action, neither a transcript nor the model can talk NICO
 past its own activation and permission rules.
 
-## 7. Health layer (`openjarvis/nico/health.py`)
+## 7. Local model lifecycle (`openjarvis/nico/models.py`)
+
+NICO does not have a second model registry. `NicoModelManager` asks the
+configured engine for `list_models()`, reads exact size/quantization from
+Ollama's `/api/tags` and `/api/ps`, and falls back to the existing
+`ModelRegistry` catalog and a conservative parameter-count estimate. Decorator
+engines (`GuardrailsEngine`, `InstrumentedEngine`) are unwrapped for metadata
+reads, so a wrapped engine cannot hide the real Ollama size.
+
+| Operation | Risk | Behaviour |
+|---|---|---|
+| `status` / discovery | — | Installed, active, loaded, parameters, quantization, disk size, estimated requirement, available memory and a fit reason |
+| `model_pull` | **high** | Fit + disk preflight, then gateway approval, then engine download; verifies the model is installed afterwards |
+| `model_switch` | **medium** | Installed + fit check, gateway approval, then writes `[nico] default_model` and `[intelligence] default_model` |
+| `model_unload` | **low** | Gateway check, then Ollama `keep_alive: 0` |
+
+The fit estimate uses exact installed size when available (×1.15 plus 1.5 GB
+context overhead), otherwise 0.55 GB per billion parameters. Available memory
+is 90% of discrete VRAM, 75% of unified Apple memory, or `(RAM − 4 GB) × 0.8`
+on CPU. If memory cannot be detected the guard reports that it cannot verify
+the model rather than inventing a pass or fail. `nico.model_memory_guard =
+false` is the explicit override.
+
+`BaseAgent._ensure_nico_model()` is a no-op unless NICO is active. The
+orchestrator and native ReAct agents call it before their loop starts, so a
+missing or oversized local model is reported before inference. There is no
+silent substitution and no cloud fallback; `ask` converts the error into a
+message rather than a traceback.
+
+## 8. Health layer (`openjarvis/nico/health.py`)
 
 `run_health_checks(config)` returns typed checks (`ok` / `warn` / `fail` /
 `skipped`) for identity, engine locality, model, live Ollama reachability and
 model presence, gateway installation, audit-log writability, state-directory
 writability, speech (installed backends plus real input/output device counts),
-and hardware/disk. Missing optional dependencies are reported as `skipped`,
-never as `ok`; `nico health` exits non-zero when a required check fails.
+model lifecycle (installed and fits), and hardware/disk. Missing optional
+dependencies are reported as `skipped`, never as `ok`; `nico health` exits
+non-zero when a required check fails.
 
-## 8. CLI surface
+## 9. CLI surface
 
 `nico` is a second console script over the same Click group:
 `nico ask`, `nico chat`, `nico model`, `nico memory`, `nico serve`, `nico
 voice`, … all work,
 and every OpenJarvis command remains available as `jarvis …` (compatibility
 alias). NICO adds `nico about`, `nico health`, `nico permissions
-{pending,approve,deny,revoke,rules,history}` and `nico memory
-{personal,recall,export,import,backup,restore}`. The startup banner switches to the
-NICO wordmark when the identity is active.
+{pending,approve,deny,revoke,rules,history}`, `nico memory
+{personal,recall,export,import,backup,restore}` and the lifecycle extensions
+`nico model {status,use,unload,pull}`. The startup banner switches to the NICO
+wordmark when the identity is active.
 
-## 9. Deliberate non-decisions
+## 10. Deliberate non-decisions
 
 - No second agent runtime, tool registry, memory system or config file.
 - No silent cloud fallback; no weakening of existing guardrails to make an

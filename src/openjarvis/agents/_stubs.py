@@ -163,6 +163,29 @@ class BaseAgent(ABC):
             agent_id=self._runtime_agent_id,
         )
 
+    def _ensure_nico_model(self) -> None:
+        """Verify the local model before an orchestrated run starts.
+
+        NICO is opt-in: when the profile is not active this is a no-op, so the
+        OpenJarvis foundation keeps its previous behaviour. When NICO is
+        active, a missing or oversized local model is reported before any
+        inference; it is never silently replaced or sent to a cloud provider.
+        """
+        if getattr(self, "_nico_model_checked", False):
+            return
+        try:
+            config = load_config()
+        except Exception:
+            return
+        from openjarvis.nico.profile import nico_active
+
+        if not nico_active(config):
+            return
+        from openjarvis.nico.models import ensure_model_ready
+
+        ensure_model_ready(self._engine, self._model, config=config)
+        self._nico_model_checked = True
+
     def _emit_turn_start(self, input: str) -> None:
         """Publish ``AGENT_TURN_START`` if an event bus is available."""
         if self._bus:

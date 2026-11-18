@@ -1088,6 +1088,8 @@ def ask(
 
     # Agent mode (treat empty-string `--agent ""` as explicit opt-out)
     if agent_name:
+        from openjarvis.nico.models import NicoModelError
+
         parsed_tools = resolve_tool_names(
             tool_names,
             getattr(config.tools, "enabled", None),
@@ -1116,6 +1118,9 @@ def ask(
         except EngineConnectionError as exc:
             console.print(f"[red]Engine error:[/red] {exc}")
             console.print(hint_no_engine())
+            sys.exit(1)
+        except NicoModelError as exc:
+            console.print(f"[red]Model error:[/red] {exc}")
             sys.exit(1)
 
         if output_json:

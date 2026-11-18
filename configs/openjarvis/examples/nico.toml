@@ -36,6 +36,10 @@ approval_ttl_seconds = 900
 # Local-first: refuse cloud inference unless this is explicitly false.
 local_only = true
 default_model = "qwen2.5:3b"
+# Refuse to pull or select a model that does not fit in detected VRAM/RAM.
+model_memory_guard = true
+# Free disk space kept untouched when checking a model download (GB).
+model_disk_reserve_gb = 2.0
 
 # Voice: `uv sync --extra speech --extra voice` installs faster-whisper (STT)
 # and Kokoro (local TTS). `nico voice` speaks and listens; `nico voice --devices`

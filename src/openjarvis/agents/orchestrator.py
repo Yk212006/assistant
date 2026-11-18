@@ -129,6 +129,9 @@ class OrchestratorAgent(ToolUsingAgent):
         context: Optional[AgentContext] = None,
         **kwargs: Any,
     ) -> AgentResult:
+        # Bind orchestrated runs to NICO's local model lifecycle when the
+        # profile is active: the selected model must be installed and fit.
+        self._ensure_nico_model()
         if self._mode == "structured":
             return self._run_structured(input, context, **kwargs)
         return self._run_function_calling(input, context, **kwargs)

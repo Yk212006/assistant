@@ -129,12 +129,60 @@ interrupt-while-speaking, per-device selection (`nico.voice_device`), cloud TTS
 voices under `local_only = false`, and the desktop UI's voice controls. A
 refused push-to-talk run without a TTY exits 1 with a clear message.
 
-## Phase 5 — Local AI orchestration
+## Phase 5 — Local AI orchestration  ✅ complete (local surface)
 
-Plan: bind the existing `orchestrator`/`native_react` agents to NICO's model
-lifecycle (discovery, pull, switch, VRAM/RAM guard) and verify a multi-step
-task against a real local model. Groundwork verified: Ollama 0.40.16 is
-running and `qwen2.5:3b` is installed (`qwen3.5:4b` is not).
+Implemented:
+
+- `openjarvis/nico/models.py` — a thin lifecycle over the existing engine and
+  model catalog: discovery of installed models with exact Ollama size,
+  quantization and parameter metadata; a conservative RAM/VRAM/unified-memory
+  fit estimate; disk-space preflight; pull, switch and unload; and persistence
+  of a switch in both `[nico] default_model` and `[intelligence]
+  default_model` without disturbing the rest of `config.toml`.
+- Gateway enforcement — `model_pull` is **high**, `model_switch` **medium** and
+  `model_unload` **low**. A pull or switch without approval never touches the
+  network, the engine or `config.toml`; the pending approval names the exact
+  model and current model. `<tool> model pull` now uses the lifecycle while NICO
+  is active, and `model status`, `model use` and `model unload` were added to
+  the existing `model` group.
+- Agent binding — `BaseAgent._ensure_nico_model()` is called at the start of
+  `OrchestratorAgent.run()` and `NativeReActAgent.run()`. When NICO is active,
+  a missing or oversized model raises a clear error before inference; it never
+  substitutes a different model and never falls back to a cloud engine. When
+  NICO is inactive the hook is a no-op.
+- `[nico] model_memory_guard` (default true) and `model_disk_reserve_gb`
+  (default 2.0) were added; `nico health` now includes a `model_lifecycle`
+  check and reports whether the selected model is installed and fits.
+- Fixed an integration defect found during live use: `ask` wraps the engine in
+  `GuardrailsEngine` and `InstrumentedEngine`, so the first lifecycle version
+  could not read Ollama's exact model size and underestimated a 12B model. The
+  lifecycle now unwraps decorator engines before reading metadata; the live
+  oversized-model refusal works through the full CLI path.
+
+Acceptance evidence: 13 new lifecycle tests (`tests/nico/test_models.py`),
+including wrapper unwrapping, exact size, fit refusal, pull/switch approval,
+single-use approval, persistence and both agent bindings; NICO suite **179
+passed**. Live on this machine with a temporary `OPENJARVIS_HOME`:
+`model status` reported `qwen2.5:3b` at 1.8 GB needing about 3.6 GB of 9.4 GB
+available on CPU, and `gemma4:12b` at 7.0 GB needing about 9.6 GB — correctly
+`fits: false`; `model use` was blocked as a medium action with a pending
+approval, then succeeded after approval; `model pull qwen2.5:0.5b` was blocked
+as a high action, the request was denied, and no download occurred; `model
+unload gemma4:12b` released the model; `nico health` reported 11 ok / 0 fail
+including `model_lifecycle`; and `ask -a orchestrator --tools calculator`
+completed a real two-step task on `qwen2.5:3b` — calculator twice, 391 then
+410, with `turns: 2` and two successful tool results. `ask -a native_react`
+with `gemma4:12b` was refused before inference, proving the wrapper-aware
+guard on the CLI path.
+
+Not done: an actual large-model download (the gated denial path was verified,
+not a new model pull); adaptive per-task model selection beyond the existing
+router/complexity helpers; live multi-step reliability for `native_react` on a
+3B model (it succeeded once with two calculator calls, then produced a
+single-call answer with an invented final value on a repeat — the orchestrator
+is the verified live path, and both agents share the same lifecycle guard);
+per-model context/VRAM tuning; and automatic rollback to a previously active
+model after a failed switch.
 
 ## Phase 6 — Windows desktop automation
 

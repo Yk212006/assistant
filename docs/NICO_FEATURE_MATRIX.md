@@ -13,7 +13,7 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | 2 | Universal permission gateway | **Done** (local surface) | Risk tiers, approvals, TTL, single use, revocation, audit, fail-closed; 33 gateway tests incl. 12 adversarial bypass tests |
 | 3 | Memory & personalisation | **Done** (local surface) | Scoped `NicoMemory` over the existing fact store: kinds, user/project isolation, ranked recall, summaries, correction, deletion, export/import, verified backup/restore, credential rejection on every write path; 48 memory tests |
 | 4 | Voice & audio | **Done** (local surface) | `nico/voice.py` (wake word, push-to-talk, local-only profile, device reporting) + `nico/voice_session.py` (hands-free loop) + `nico voice`; real mic capture, Kokoro synthesis, faster-whisper round-trip, spoken reply through the gateway and 42 tests on this machine |
-| 5 | Local AI orchestration | Foundation only | 8 built-in agents, `orchestrator`, `native_react`, adaptive model helpers exist; no NICO-specific model lifecycle/VRAM guard verified |
+| 5 | Local AI orchestration | **Done** (local surface) | `nico/models.py` discovery/pull/switch/unload with gateway tiers and a RAM/VRAM fit guard; `orchestrator` and `native_react` refuse missing/oversized models before inference; 13 lifecycle tests; live gated switch/pull, live unload, and a real two-tool `qwen2.5:3b` orchestration (391 → 410) |
 | 6 | Windows automation | Foundation only | `shell_exec`, `sandbox/`, `subprocess_sandbox` exist; gateway classifies them, but no real desktop-control workflow has been validated |
 | 7 | Browser automation & research | Foundation only | `tools/browser.py` (Playwright), `web_search`, injection scanner exist; Playwright browsers not installed, no workflow test |
 | 8 | Google productivity | Foundation only | `connectors/`, `channel-gmail` extra, `jarvis connect gdrive` exist; OAuth needs a user account — not tested |
@@ -67,10 +67,22 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | Real audio devices are enumerated, not assumed | `test_audio_devices_separates_inputs_and_outputs`, live `nico voice --devices` (16 inputs / 21 outputs) |
 | Health reports speech state honestly | `test_speech_status_counts_real_devices`, live `nico health` (`ok` with device counts) |
 | `llamacpp` (the registry key) counts as a local engine | `test_llamacpp_registry_key_counts_as_local` |
+| Installed models are discovered with exact size/quantization, not guessed | `test_status_reports_installed_active_and_fit`; live `model status` (1.8 GB qwen2.5:3b, 7.0 GB gemma4:12b) |
+| A missing model is refused, never substituted or sent to the cloud | `test_missing_model_is_refused_without_substitution`; live `ask -a orchestrator -m gemma4:12b` refusal |
+| RAM/VRAM guard blocks an oversized model | `test_memory_guard_refuses_an_oversized_model`; live `fits: false` for gemma4:12b (9.6 GB needed / 9.4 GB available) |
+| The guard can be explicitly disabled | `test_memory_guard_can_be_disabled_explicitly` |
+| Model metadata is read through guardrail/telemetry wrappers | `test_metadata_is_read_through_a_telemetry_wrapper` |
+| `model_pull` is high risk and cannot download without approval | `test_pull_requires_gateway_approval`; live pending approval then denied request, no download |
+| `model_switch` is medium risk, single-use approval, persisted | `test_switch_requires_approval_and_persists_both_defaults`; live pending/approve/success |
+| An approved pull verifies the model is installed | `test_approved_pull_downloads_and_verifies` |
+| `model_unload` releases a loaded model | live `nico model unload gemma4:12b` (`/api/ps` empty afterwards) |
+| Orchestrator and native ReAct are bound to the lifecycle | `test_agents_refuse_a_missing_model_when_nico_is_active`, `test_agents_run_when_the_local_model_is_ready` |
+| Health reports model install/fit | live `nico health` → `model_lifecycle: ok` |
+| Real multi-step local orchestration | live `ask -a orchestrator --tools calculator` → `calculator 391.0`, `calculator 410.0`, final 410, `turns: 2` |
 
 ## Not claimed
 
-No phase beyond 4 is NICO-complete. Nothing in the matrix above is marked
+No phase beyond 5 is NICO-complete. Nothing in the matrix above is marked
 "Done" on the strength of a file existing: every Done row has an executed test
 or an executed command behind it. External-account and mobile rows remain
 external acceptance dependencies. Voice is marked Done for the local surface

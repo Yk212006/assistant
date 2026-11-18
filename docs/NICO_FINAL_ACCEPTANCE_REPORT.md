@@ -1,9 +1,9 @@
 # NICO Final Acceptance Report
 
-**Verdict: NOT RELEASE-READY.** Phases 0–4 are implemented, tested and verified
-on this machine (voice on its local surface). Phases 5–15 are not implemented.
-The launch checklist in the assignment therefore cannot be satisfied yet, and
-this report does not claim otherwise.
+**Verdict: NOT RELEASE-READY.** Phases 0–5 are implemented, tested and verified
+on this machine (voice and model orchestration on their local surfaces).
+Phases 6–15 are not implemented. The launch checklist in the assignment
+therefore cannot be satisfied yet, and this report does not claim otherwise.
 
 - Date: 2026-11-18
 - Baseline commit: `6cb61b9`
@@ -20,9 +20,10 @@ this report does not claim otherwise.
 | 2 Permission gateway | **Complete (local surface)** | `tests/nico` incl. adversarial set | 0 | 0 | remote/mobile approval transport |
 | 3 Memory & personalisation | **Complete (local surface)** | 48 memory tests + live CLI run | 0 | 0 | embedding backend, encryption at rest |
 | 4 Voice & audio | **Complete (local surface)** | 42 voice tests + live audio round-trip | 0 | 0 | human-voice session, barge-in, per-device selection |
-| 5–15 | **Not implemented** | — | — | — | listed in §6 |
+| 5 Local AI orchestration | **Complete (local surface)** | 13 model lifecycle tests + live gated switch/pull/unload + real two-tool orchestration | 0 | 0 | real large-model download, adaptive selection, native ReAct reliability |
+| 6–15 | **Not implemented** | — | — | — | listed in §6 |
 
-NICO suite: **166 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
+NICO suite: **179 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
 
 Regression parity (same suites, same machine):
 
@@ -31,11 +32,12 @@ Regression parity (same suites, same machine):
 | Unmodified `6cb61b9` (`cli tools security core`) | 61 | 2,790 | 188 |
 | With NICO changes, same suites (Phase 3) | 61 | 2,790 | 188 |
 | With NICO changes, same suites (Phase 4) | 61 | 2,791 | 188 |
+| With NICO changes, same suites (Phase 5) | 61 | 2,791 | 188 |
 | Unmodified `6cb61b9` (`memory tools`) | 41 | 1,208 | 59 |
 | With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
 No OpenJarvis test was deleted, weakened or skipped, and no baseline failure was
-introduced by this work: the Phase 4 run fails exactly the same 61 tests as the
+introduced by this work: the Phase 5 run fails exactly the same 61 tests as the
 unmodified tree, and one additional test passes because the newly installed
 speech extras make it runnable.
 
@@ -43,7 +45,7 @@ speech extras make it runnable.
 
 | Verification | Command | Result |
 |---|---|---|
-| NICO suite | `uv run pytest tests/nico -q` | 74 passed |
+| NICO suite | `uv run pytest tests/nico -q` | 179 passed |
 | Lint | `uv run ruff check …` | clean |
 | Regression | `uv run pytest tests/cli tests/tools tests/security tests/core -q` | identical to baseline |
 | Entry point | `uv run nico --version` | `nico, version 0.0.1.dev4+unknown.g6cb61b9e2…` |
@@ -63,17 +65,24 @@ speech extras make it runnable.
 | Voice turn (live) | `VoiceLoop.prepare()` + `_answer(...)` with `qwen2.5:3b` | `I am NICO, running locally on your own computer.` printed **and spoken**; audit row `tool=text_to_speech agent=nico.voice risk=low` |
 | Spoken output denial (live) | `auto_approve_max_risk = "read-only"`, then `speak()` | `Voice output blocked: the permission gateway did not approve text_to_speech.` + pending approval, no audio |
 | Push-to-talk without a TTY (live) | `nico voice --push-to-talk` | exit 1, "Push-to-talk needs an interactive terminal on stdin" |
+| Model discovery and fit (live) | `nico model status --json` | qwen2.5:3b: 1.8 GB installed, needs 3.6 GB / 9.4 GB available on CPU, fits; gemma4:12b: 7.0 GB, needs 9.6 GB / 9.4 GB, does **not** fit |
+| Gated model switch (live) | `nico model use qwen2.5:3b` | blocked as `medium` with pending approval; after `permissions approve`, active model set and both defaults persisted |
+| Gated model pull (live) | `nico model pull qwen2.5:0.5b` | blocked as `high`; request denied; no download or model listed |
+| Model unload (live) | `nico model unload gemma4:12b` | unloaded; `/api/ps` returned an empty model list |
+| Oversized model refused through the CLI (live) | `nico ask -a orchestrator -m gemma4:12b …` | exit 1, `Model error: … does not fit … 9.6 GB … 9.4 GB …`; no inference |
+| Multi-step orchestration (live) | `nico ask -a orchestrator --tools calculator "…17*23…+19…"` | `calculator` twice: `391.0`, `410.0`; final answer 410; `turns: 2` |
+| Model lifecycle health (live) | `nico health --json` | 11 ok, 0 warn, 0 fail, 0 skipped; `model_lifecycle: ok` |
 
 ## 3. Files created / modified
 
 Created:
 
 - `src/openjarvis/nico/__init__.py`, `identity.py`, `profile.py`, `health.py`,
-  `cli.py`, `memory.py`, `voice.py`, `voice_session.py`
+  `cli.py`, `memory.py`, `voice.py`, `voice_session.py`, `models.py`
 - `src/openjarvis/security/permission_gateway.py`, `security/memory_privacy.py`
 - `tests/nico/conftest.py`, `test_gateway.py`, `test_gateway_bypass.py`,
   `test_identity.py`, `test_config.py`, `test_health_cli.py`, `test_memory.py`,
-  `test_voice.py`
+  `test_voice.py`, `test_models.py`
 - `docs/NICO_BASELINE_AUDIT.md`, `NICO_ARCHITECTURE.md`, `NICO_FEATURE_MATRIX.md`,
   `NICO_IMPLEMENTATION_ROADMAP.md`, `NICO_TEST_STRATEGY.md`, this report
 
@@ -93,6 +102,12 @@ Modified (additive, no behaviour change unless `[nico]` is enabled):
 - `src/openjarvis/speech/_tts_discovery.py` — `[nico]` voice preference and an `allowed` fallback filter
 - `src/openjarvis/nico/health.py` — speech check reports installed backends and real device counts
 - `src/openjarvis/cli/__init__.py` — `voice` command registration
+- `src/openjarvis/agents/_stubs.py` — `_ensure_nico_model()` lifecycle hook (no-op outside NICO)
+- `src/openjarvis/agents/orchestrator.py`, `native_react.py` — call the hook before their loops
+- `src/openjarvis/cli/model.py` — gated pull, `model status/use/unload`, fit reporting
+- `src/openjarvis/cli/ask.py` — clean `NicoModelError` message instead of a traceback
+- `src/openjarvis/nico/health.py` — `model_lifecycle` health check
+- `src/openjarvis/security/permission_gateway.py` — `model_pull` high, `model_switch` medium, `model_unload` low
 
 ## 4. Defects found and fixed during implementation
 
@@ -106,6 +121,7 @@ Modified (additive, no behaviour change unless `[nico]` is enabled):
 | `LOCAL_ENGINES` listed `llama_cpp` but the engine registry registers `llamacpp`, so a fully local llama.cpp install was refused as a cloud provider and `nico` could not load the config at all | `nico voice --devices` on this machine (config detected `llamacpp`) | added the real registry key (legacy alias kept) + `test_llamacpp_registry_key_counts_as_local` |
 | A refused NICO configuration surfaced as a Python traceback instead of a message | same live run | `nico` CLI converts `NicoConfigurationError` into a Click/system message + `test_cli_reports_a_refused_config_as_a_message` |
 | Installing torch for local TTS made `import openjarvis.cli` load numpy, because the storage package imports optional backends to register them and `colbert_backend` imported torch before checking for `colbert-ai` | regression suite: `test_importing_cli_does_not_import_numpy` failed (it passes on the unmodified tree) | `colbert_backend` now checks for the `colbert-ai` package before importing torch; `import openjarvis.cli` is numpy- and torch-free again and the test passes |
+| The model guard could not see Ollama's exact model size because `ask` wraps the engine in `GuardrailsEngine` (`_engine`) and `InstrumentedEngine` (`_inner`); a 12B model was underestimated and loaded | live oversized-model run loaded `gemma4:12b` instead of refusing it | lifecycle unwraps both decorator layers before reading `/api/tags`, and a regression test covers a decorated engine; the same CLI command now refuses with exit 1 and no inference |
 
 ## 5. Security findings and posture
 
@@ -140,6 +156,10 @@ Residual risks (accepted for now, must be closed before release):
    behaviour is equivalent but not native-accelerated.
 4. The audit DB path defaults to the user profile; encrypted backups (Phase 14)
    are not implemented.
+5. The RAM/VRAM guard is a conservative estimate, not a measurement of every
+   quantization. It uses exact installed size when Ollama reports it and says
+   when memory could not be detected; it can be disabled explicitly. On this
+   host it correctly refused a 12B model that Ollama would have run on CPU.
 
 ## 6. External acceptance dependencies (not tested)
 
@@ -172,6 +192,10 @@ uv run nico permissions revoke tool:shell_exec
 uv run nico voice --devices          # real microphones and speakers
 uv run nico voice                    # wake-word hands-free session ("nico, …")
 uv run nico voice --push-to-talk     # Ctrl+Alt+N starts each request
+uv run nico model status             # installed models + RAM/VRAM fit
+uv run nico model use qwen2.5:3b     # gated switch, persisted
+uv run nico model pull qwen2.5:0.5b  # gated download (fit + high-risk approval)
+uv run nico model unload             # release the active loaded model
 ```
 
 To enable NICO permanently, add to `%USERPROFILE%\.openjarvis\config.toml`:
@@ -183,6 +207,8 @@ auto_approve_max_risk = "low"   # read-only | low | medium | high | critical
 approval_ttl_seconds = 900
 local_only = true
 default_model = "qwen2.5:3b"    # qwen3.5:4b when it is installed
+model_memory_guard = true       # refuse a model that does not fit
+model_disk_reserve_gb = 2.0
 user_id = "yatin"               # personal memory scope
 memory_privacy_enabled = true   # refuse credentials in any memory write
 voice = "af_heart"              # Kokoro voice
@@ -206,11 +232,12 @@ Without `[nico]`, `jarvis` behaves exactly as before.
 
 ## 8. Remaining work (in order)
 
-Phase 5 model lifecycle →
-Phase 6 Windows automation → Phase 7 browser → 8 Google → 9 GitHub → 10 WhatsApp
-→ 11 shopping/Home Assistant → 12 autonomy → 13 mobile → 14 remote/backup →
-15 installer and release packaging. Details and dependencies:
-`NICO_IMPLEMENTATION_ROADMAP.md`.
+Phase 6 Windows automation → Phase 7 browser → 8 Google → 9 GitHub → 10
+WhatsApp → 11 shopping/Home Assistant → 12 autonomy → 13 mobile → 14
+remote/backup → 15 installer and release packaging. Details and dependencies:
+`NICO_IMPLEMENTATION_ROADMAP.md`. Phase 5's remaining local gaps are listed in
+§1 and the roadmap: a real large-model download, adaptive per-task routing,
+live native-ReAct multi-step reliability on a 3B model, and rollback.
 
 Release readiness requires closing §5 residual risks 1–4 and every row in §6,
 then re-running the full workflow list with recorded evidence.

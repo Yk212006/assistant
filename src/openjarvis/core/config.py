@@ -1796,6 +1796,12 @@ class NicoConfig:
     # Refuse cloud inference unless the user sets this to false.
     local_only: bool = True
     default_model: str = ""
+    # Refuse to pull or select a model that does not fit in the detected
+    # VRAM/unified memory or RAM. The estimate is conservative and is
+    # reported by `nico model status` before anything is downloaded.
+    model_memory_guard: bool = True
+    # Free disk space kept untouched when checking a model download.
+    model_disk_reserve_gb: float = 2.0
     voice: str = "af_heart"
     # Local text-to-speech backend. Cloud voices are refused while local_only.
     voice_backend: str = "kokoro"

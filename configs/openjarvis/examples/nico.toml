@@ -1,0 +1,47 @@
+# NICO — example configuration
+#
+# Copy the [nico] section into ~/.openjarvis/config.toml (or start the assistant
+# with the `nico` command, which enables the profile for that process only).
+# Everything outside [nico] is ordinary OpenJarvis configuration.
+
+[engine]
+default = "ollama"
+
+[engine.ollama]
+host = "http://localhost:11434"
+
+[intelligence]
+default_model = "qwen2.5:3b"
+
+[agent]
+default_agent = "simple"
+
+[nico]
+enabled = true
+assistant_name = "NICO"
+
+# Personality: replaces only the *default* system prompt. An explicit
+# agent.system_prompt always wins.
+persona_enabled = true
+
+# Universal permission gateway.
+gateway_enabled = true
+# Highest risk tier allowed without approval:
+# read-only | low | medium | high | critical
+auto_approve_max_risk = "low"
+# How long an approval stays valid (seconds).
+approval_ttl_seconds = 900
+# approvals_db_path = "C:/Users/you/.openjarvis/approvals_gateway.db"
+
+# Local-first: refuse cloud inference unless this is explicitly false.
+local_only = true
+default_model = "qwen2.5:3b"
+
+# Voice (requires the `speech`/`voice` extras and audio hardware).
+voice = "af_heart"
+voice_speed = 1.0
+wake_word = "nico"
+push_to_talk_hotkey = "ctrl+alt+n"
+
+# Screen awareness is opt-in.
+screen_awareness = false

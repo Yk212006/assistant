@@ -21,19 +21,46 @@ _TAGLINE = "Personal AI, On Personal Devices"
 
 
 def print_banner(quiet: bool = False) -> None:
-    """Print the OpenJarvis startup banner. No-op when quiet."""
+    """Print the startup banner (NICO or OpenJarvis). No-op when quiet."""
     if quiet:
         return
+
+    from openjarvis.nico.identity import (
+        NICO_WORDMARK,
+        PRODUCT_TAGLINE,
+        is_nico_identity,
+    )
+
+    if is_nico_identity():
+        wordmark, tagline, style, tagline_style = (
+            NICO_WORDMARK,
+            PRODUCT_TAGLINE,
+            "bold bright_magenta",
+            "bright_cyan",
+        )
+    else:
+        wordmark, tagline, style, tagline_style = (
+            _WORDMARK,
+            _TAGLINE,
+            "bold bright_blue",
+            "cyan",
+        )
+
     try:
         from rich.console import Console
 
         console = Console()
-        for line in _WORDMARK:
-            console.print(line, style="bold bright_blue", highlight=False, markup=False)
-        console.print(f"      {_TAGLINE}", style="cyan", highlight=False, markup=False)
+        for line in wordmark:
+            console.print(line, style=style, highlight=False, markup=False)
+        console.print(
+            f"      {tagline}",
+            style=tagline_style,
+            highlight=False,
+            markup=False,
+        )
         console.print()
     except ImportError:
-        for line in _WORDMARK:
+        for line in wordmark:
             print(line)
-        print(f"      {_TAGLINE}")
+        print(f"      {tagline}")
         print()

@@ -34,11 +34,22 @@ def _should_skip_update_check(ctx: click.Context, argv: list[str]) -> bool:
     return ctx.invoked_subcommand == "scan" and "--data-boundaries" in argv
 
 
-@click.group(
-    help="OpenJarvis — modular AI assistant backend",
-    invoke_without_command=True,
-)
-@click.version_option(version=openjarvis.__version__, prog_name="jarvis")
+def _cli_help() -> str:
+    from openjarvis.nico.identity import is_nico_identity
+
+    if is_nico_identity():
+        return "NICO — your personal AI assistant, running on your own hardware"
+    return "OpenJarvis — modular AI assistant backend"
+
+
+def _prog_name() -> str:
+    from openjarvis.nico.identity import is_nico_identity
+
+    return "nico" if is_nico_identity() else "jarvis"
+
+
+@click.group(help=_cli_help(), invoke_without_command=True)
+@click.version_option(version=openjarvis.__version__, prog_name=_prog_name())
 @click.option("--verbose", is_flag=True, default=False, help="Enable debug logging")
 @click.option("--quiet", is_flag=True, default=False, help="Suppress non-error output")
 @click.option(
@@ -172,6 +183,16 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(connect, "connect")
     cli.add_command(digest, "digest")
 
+    # NICO identity commands. Registered on the shared group so both the
+    # `nico` and `jarvis` entry points expose them.
+    from openjarvis.nico.cli import about as nico_about
+    from openjarvis.nico.cli import health as nico_health
+    from openjarvis.nico.cli import permissions as nico_permissions
+
+    cli.add_command(nico_health, "health")
+    cli.add_command(nico_permissions, "permissions")
+    cli.add_command(nico_about, "about")
+
     # Deep Research setup pulls the ingestion pipeline (embeddings/numpy). Guard
     # it so an import-time dependency failure cannot take down the whole CLI.
     try:
@@ -204,8 +225,8 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
         pass
 
 
-def main() -> None:
-    """Entry point registered as ``jarvis`` console script."""
+def main(prog_name: str | None = None) -> None:
+    """Entry point registered as the ``jarvis`` and ``nico`` console scripts."""
     import sys
 
     if sys.platform == "win32":
@@ -215,7 +236,10 @@ def main() -> None:
                     _stream.reconfigure(encoding="utf-8", errors="replace")
                 except (AttributeError, OSError):
                     pass
-    cli()
+    if prog_name:
+        cli(prog_name=prog_name)
+    else:
+        cli()
 
 
 __all__ = ["cli", "main"]

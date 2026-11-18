@@ -202,6 +202,7 @@ class ToolExecutor:
         agent_id: str = "",
         boundary_guard: Optional[Any] = None,
         rate_limiter: Optional[Any] = None,
+        action_gateway: Optional[Any] = None,
     ) -> None:
         self._tools: Dict[str, BaseTool] = {t.spec.name: t for t in tools}
         self._bus = bus
@@ -212,6 +213,20 @@ class ToolExecutor:
         self._agent_id = agent_id
         self._boundary_guard = boundary_guard
         self._rate_limiter = rate_limiter
+        # Universal permission gateway. When a process-wide gateway is
+        # installed (NICO profile), every executor inherits it — including
+        # executors created lazily inside agent run() methods — so no agent
+        # can reach a tool body through an ungated executor.
+        if action_gateway is None:
+            try:
+                from openjarvis.security.permission_gateway import (
+                    get_default_gateway,
+                )
+
+                action_gateway = get_default_gateway()
+            except Exception:  # pragma: no cover - import is guarded
+                action_gateway = None
+        self._action_gateway = action_gateway
         # Running taint accumulated across this executor's tool calls. Data
         # detected as PII/secret in one tool's output taints every later call,
         # so a sink-policy violation (e.g. secret -> http_request) is caught
@@ -362,6 +377,59 @@ class ToolExecutor:
                         success=False,
                     )
 
+        # Universal permission gateway. Authorization runs after the
+        # capability check and before the taint/confirmation gates, so an
+        # elevated-risk action can never reach the tool body without an
+        # explicit, auditable approval.
+        gateway_approval_id = ""
+        if self._action_gateway is not None:
+            try:
+                decision = self._action_gateway.authorize_tool_call(
+                    tool_call.name,
+                    params,
+                    agent_id=self._agent_id,
+                    spec=tool.spec,
+                    interactive_approver=(
+                        self._confirm_callback
+                        if self._interactive and self._confirm_callback is not None
+                        else None
+                    ),
+                )
+            except Exception as exc:
+                # Fail closed: a broken gateway must never mean an open gate.
+                return ToolResult(
+                    tool_name=tool_call.name,
+                    content=(
+                        "Permission gateway error; action denied (fail closed): "
+                        f"{exc}"
+                    ),
+                    success=False,
+                )
+            if not decision.allowed:
+                if self._bus:
+                    self._bus.publish(
+                        EventType.SECURITY_ALERT,
+                        {
+                            "source": "permission_gateway",
+                            "tool": tool_call.name,
+                            "agent_id": self._agent_id,
+                            "risk": decision.risk.label,
+                            "reason": decision.reason,
+                            "approval_id": decision.approval_id,
+                        },
+                    )
+                return ToolResult(
+                    tool_name=tool_call.name,
+                    content=decision.describe(),
+                    success=False,
+                    metadata={
+                        "risk": decision.risk.label,
+                        "approval_required": decision.requires_approval,
+                        "approval_id": decision.approval_id,
+                    },
+                )
+            gateway_approval_id = decision.approval_id
+
         # Taint checking (sink policy). The effective taint is the union of any
         # per-call ``_taint`` and the running session taint accumulated from
         # earlier tool outputs — so "read a secret, then http_request it out"
@@ -397,8 +465,12 @@ class ToolExecutor:
         if isinstance(params, dict):
             params.pop("_taint", None)
 
-        # Confirmation check for sensitive tools
-        if tool.spec.requires_confirmation:
+        # Confirmation check for sensitive tools. A single-use approval already
+        # obtained and audited by the permission gateway satisfies this legacy
+        # boolean prompt; without one, the previous behaviour is unchanged (a
+        # non-interactive executor still refuses). Skipping the prompt is only
+        # possible because the gateway consumes the approval exactly once.
+        if tool.spec.requires_confirmation and not gateway_approval_id:
             if not self._interactive or self._confirm_callback is None:
                 return ToolResult(
                     tool_name=tool_call.name,

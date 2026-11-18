@@ -1772,6 +1772,38 @@ class DigestConfig:
     )
 
 
+@dataclass(slots=True)
+class NicoConfig:
+    """NICO identity, local-first and permission-gateway settings.
+
+    NICO is opt-in: ``enabled`` stays false for a plain OpenJarvis install so
+    the foundation behaves exactly as before. The ``nico`` console script
+    enables the profile for its process, and ``[nico] enabled = true`` enables
+    it permanently for every entry point.
+    """
+
+    enabled: bool = False
+    assistant_name: str = "NICO"
+    persona_enabled: bool = True
+    gateway_enabled: bool = True
+    # Highest risk tier that may run without an approval: read-only, low,
+    # medium, high or critical. Anything stricter needs explicit approval.
+    auto_approve_max_risk: str = "low"
+    approval_ttl_seconds: int = 900
+    approvals_db_path: str = field(
+        default_factory=lambda: str(get_config_dir() / "approvals_gateway.db")
+    )
+    # Refuse cloud inference unless the user sets this to false.
+    local_only: bool = True
+    default_model: str = ""
+    voice: str = "af_heart"
+    voice_speed: float = 1.0
+    wake_word: str = "nico"
+    push_to_talk_hotkey: str = "ctrl+alt+n"
+    # Screen awareness is opt-in and off by default.
+    screen_awareness: bool = False
+
+
 @dataclass
 class JarvisConfig:
     """Top-level configuration for OpenJarvis."""
@@ -1806,6 +1838,7 @@ class JarvisConfig:
     skills: SkillsConfig = field(default_factory=SkillsConfig)
     digest: DigestConfig = field(default_factory=DigestConfig)
     proactive: ProactiveConfig = field(default_factory=ProactiveConfig)
+    nico: NicoConfig = field(default_factory=NicoConfig)
     mining: Optional["MiningConfig"] = None
 
     @property
@@ -2136,6 +2169,7 @@ def load_config(path: Optional[Path] = None) -> JarvisConfig:
             "system_prompt",
             "compression",
             "skills",
+            "nico",
         )
         for section_name in top_sections:
             if section_name in data:
@@ -2169,6 +2203,21 @@ def load_config(path: Optional[Path] = None) -> JarvisConfig:
     # Apply profile even without a config file (in case defaults set one)
     if not config_path.exists() and cfg.security.profile:
         apply_security_profile(cfg.security, cfg.server)
+
+    # NICO profile — opt-in through [nico] enabled or the `nico` entry point.
+    # Applying it here (rather than in each caller) means the server, agents,
+    # scheduler and CLI all see the same identity and permission gateway.
+    try:
+        from openjarvis.nico.identity import is_nico_identity
+
+        if getattr(cfg.nico, "enabled", False) or is_nico_identity():
+            from openjarvis.nico.profile import apply_nico_profile
+
+            apply_nico_profile(cfg)
+    except ImportError:  # pragma: no cover - nico package always ships
+        import logging
+
+        logging.getLogger(__name__).debug("NICO profile unavailable", exc_info=True)
 
     return cfg
 

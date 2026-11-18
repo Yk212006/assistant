@@ -225,6 +225,10 @@ class MemoryService:
         # the scanner is quarantined (stored for audit, filtered out of every
         # model-facing path), while clean facts stay recallable — otherwise
         # tagging everything "untrusted" would make automatic memory write-only.
+        # Credentials are never memory: drop them before they reach the store.
+        facts = _drop_secrets(facts)
+        if not facts:
+            return
         clean: List[str] = []
         quarantined: List[str] = []
         for fact in facts:
@@ -252,6 +256,25 @@ class MemoryService:
 
     def fact_count(self) -> int:
         return self._store.count()
+
+
+def _drop_secrets(facts: List[str]) -> List[str]:
+    """Remove facts that contain credentials when memory privacy is enforced."""
+    from openjarvis.security.memory_privacy import (
+        detect_secret,
+        memory_privacy_enforced,
+    )
+
+    if not memory_privacy_enforced():
+        return facts
+    kept: List[str] = []
+    for fact in facts:
+        label = detect_secret(fact)
+        if label:
+            logger.info("Memory: dropped an extracted fact containing a %s", label)
+            continue
+        kept.append(fact)
+    return kept
 
 
 def build_memory_service(

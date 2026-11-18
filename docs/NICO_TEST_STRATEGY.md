@@ -21,9 +21,9 @@
 
 | Level | Scope | NICO status |
 |---|---|---|
-| 1. Unit | identity, persona, config parsing, risk classification, decision flow | **Covered** — 72 tests in `tests/nico/` |
-| 2. Integration | config → profile → gateway → executor; CLI → gateway; audit chain | **Covered** — `test_config.py`, `test_health_cli.py`, `test_gateway_bypass.py` |
-| 3. Security | denial, expiry, replay, cross-agent reuse, revocation, fail-closed, critical confirmation | **Covered** — 12 adversarial tests in `test_gateway_bypass.py` + 21 in `test_gateway.py` |
+| 1. Unit | identity, persona, config, risk classification, decision flow, memory scopes/ranking | **Covered** — 122 tests in `tests/nico/` |
+| 2. Integration | config → profile → gateway → executor; CLI → gateway; memory → CLI; audit chain | **Covered** — `test_config.py`, `test_health_cli.py`, `test_gateway_bypass.py`, `test_memory.py` |
+| 3. Security | denial, expiry, replay, cross-agent reuse, revocation, fail-closed, critical confirmation, credential rejection | **Covered** — 12 adversarial tests in `test_gateway_bypass.py` + 21 in `test_gateway.py` + 9 privacy tests in `test_memory.py` |
 | 4. End-to-end workflows | speak/ask/research/email/calendar/GitHub/WhatsApp/shopping/Home Assistant/mobile | **Not started** — only `nico about`, `nico health`, `nico permissions` and a local-model question are executable today |
 | 5. System | start the whole assistant and use it | **Partial** — CLI entry point + health checks; no voice loop, no mobile, no Home Assistant |
 | 6. Recovery | restart, crash, network loss, approval persistence | **Partial** — approvals persist in SQLite and expire correctly (unit-tested); no restart/offline workstation test |
@@ -34,11 +34,11 @@
 
 | Category | Count | Where |
 |---|---|---|
-| Passed | 72 | `tests/nico` |
+| Passed | 122 | `tests/nico` |
 | Failed | 0 | — |
 | Skipped | 0 (within `tests/nico`) | — |
 | Blocked | 0 | — |
-| Not executed | hardware voice, mobile, OAuth, Home Assistant, performance | listed as external dependencies |
+| Not executed | hardware voice, mobile, OAuth, Home Assistant, performance, encrypted-at-rest memory | listed as external dependencies |
 
 Existing foundation suites (regression evidence):
 
@@ -46,6 +46,8 @@ Existing foundation suites (regression evidence):
 |---|---|---|---|
 | Unmodified `6cb61b9` (`tests/cli tests/tools tests/security tests/core`) | 61 | 2,790 | 188 |
 | With NICO changes, same suites | 61 | 2,790 | 188 |
+| Unmodified `6cb61b9` (`tests/memory tests/tools`) | 41 | 1,208 | 59 |
+| With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
 Identical results → **no regressions**. The 61 failures are environment-bound
 (Windows ACLs/sandbox semantics, missing Rust extension, missing optional
@@ -84,6 +86,21 @@ uv run nico permissions pending         # approval surface
 | Revoked tool/agent | `test_revocation_blocks_even_low_risk_tools`, `test_agent_revocation_blocks_all_its_tools` | denied |
 | Standing allow escalates to high risk | `test_standing_allow_covers_medium_but_not_high` | high still requires approval |
 
+## Memory test checklist (Phase 3)
+
+| Requirement | Test |
+|---|---|
+| Persistence across restart | `test_memory_persists_across_restart` |
+| Memory isolation between users | `test_users_do_not_see_each_others_memories`, `test_recall_never_crosses_users` |
+| Duplicate prevention (scoped) | `test_duplicate_memory_is_not_stored` |
+| Correction keeps kind/scope | `test_correction_updates_in_place` |
+| Deletion (single / scope / all) | `test_forget_*`, `test_purge_removes_everything` |
+| Credentials never stored (API, tool, extractor) | 6 secret kinds, 3 benign controls, `test_memory_manage_tool_refuses_secret_when_enforced`, `test_memory_service_drops_extracted_credentials` |
+| Retrieval ranking + optional semantic score | `test_recall_ranks_the_relevant_memory_first`, `test_semantic_scorer_can_change_the_order`, `test_broken_semantic_scorer_falls_back_to_lexical` |
+| Quarantined memory never recalled | `test_quarantined_memory_is_not_recalled` |
+| Backup integrity + tamper refusal | `test_backup_and_restore_roundtrip`, `test_restore_rejects_a_tampered_backup` |
+| Export/import roundtrip and merge semantics | `test_export_roundtrip`, `test_import_rejects_secrets_and_duplicates` |
+
 ## Known testing limitations on this host
 
 - No Rust toolchain → PyO3 capability backend and Tauri desktop cannot be built
@@ -92,5 +109,9 @@ uv run nico permissions pending         # approval surface
   collection (`tests/cli/test_preset_bind.py` and others).
 - `sounddevice`/`av` not installed → no microphone/speaker verification; voice
   cannot be marked tested.
+- The native `openjarvis_rust` extension is missing, so the Rust-backed memory
+  *document* backend fails its suites (41 failures, identical on the untouched
+  tree). NICO memory uses the Python JSONL fact store, so it is unaffected;
+  embedding-backed semantic recall therefore needs a caller-supplied scorer.
 - No Google/GitHub/WhatsApp/Home Assistant accounts or instances → those
   workflows remain external acceptance dependencies.

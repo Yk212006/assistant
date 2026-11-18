@@ -50,15 +50,40 @@ Still open for this phase (not required to gate local tool dispatch):
 - an approval UI in the desktop/web client;
 - policy files mapping organisational roles to risk thresholds.
 
-## Phase 3 — Memory and personalisation  ⬜ next
+## Phase 3 — Memory and personalisation  ✅ complete
 
-Plan: extend `memory/`, `sessions/` and `tools/storage` with a NICO memory
-policy (short/long-term, semantic retrieval, summaries, correction, export,
-delete, backup/restore), and hard-block secrets/credentials from memory
-writes using the existing `SecretScanner`. Every memory write already passes
-the gateway as `memory:write` (low risk).
+Implemented on top of the existing `FactStore` (no second database):
 
-## Phase 4 — Voice and audio
+- `openjarvis/nico/memory.py` — scoped `NicoMemory`: kinds
+  (`fact`/`preference`/`project`/`summary`), `user:<id>` and `project:<name>`
+  scopes, ranked recall (lexical + recency + kind, optional semantic scorer),
+  extractive conversation summaries, correction, deletion by id/scope/all,
+  export/import, hash-verified backup/restore and stats.
+- `memory/store.py` — `Fact` gained optional `kind`/`scope`/`updated_at`
+  metadata (legacy rows unaffected); `FactStore.add_entry/update/remove` were
+  added with safe defaults and atomic implementations in `LocalFactStore`
+  (cross-process locked, dedupe now scoped).
+- `openjarvis/security/memory_privacy.py` — deterministic credential detector
+  (API keys, GitHub/Slack/Stripe/Google/AWS tokens, private keys, JWTs,
+  credentialed URLs, labelled passwords, Luhn-valid card numbers) with a
+  process-wide enforcement flag.
+- Enforcement wired into all three write paths: `NicoMemory`, the
+  `memory_manage` agent tool and the automatic `MemoryService` extractor.
+- `[nico] user_id` and `[nico] memory_privacy_enabled` config keys; the CLI
+  and API now share one personal scope.
+- `nico memory personal|recall|export|import|backup|restore` commands.
+
+Acceptance evidence: 48 memory tests (`tests/nico/test_memory.py`), 122 NICO
+suite tests passing, regression parity on `tests/memory tests/tools`
+(41 failed / 1,208 passed / 59 skipped, identical to the untouched tree — all
+41 are the missing native `openjarvis_rust` backend), and a live CLI run of
+store → list → recall → export → backup → purge → restore.
+
+Not done: embedding-backed retrieval is available only when a caller injects a
+semantic scorer (the native memory backend cannot be built on this host), and
+memory contents are not yet encrypted at rest (Phase 14).
+
+## Phase 4 — Voice and audio  ⬜ next
 
 Plan: wire `speech/` (faster-whisper STT, Kokoro TTS) to the `[nico]` voice
 settings, add wake word + push-to-talk, route `text_to_speech` through the

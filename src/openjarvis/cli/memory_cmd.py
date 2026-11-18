@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -14,6 +15,10 @@ from openjarvis.core.config import load_config
 from openjarvis.core.registry import MemoryRegistry
 from openjarvis.tools.storage.chunking import ChunkConfig
 from openjarvis.tools.storage.ingest import ingest_path
+
+
+def _json_dumps(payload) -> str:  # noqa: ANN001 - thin JSON wrapper
+    return json.dumps(payload, indent=2, ensure_ascii=False)
 
 
 def _get_backend(backend_key: str | None = None):
@@ -294,6 +299,92 @@ def clear(yes: bool) -> None:
 
     removed = store.clear()
     console.print(f"[green]Cleared {removed} memory fact(s).[/green]")
+
+
+def _nico_memory():
+    """Build the scoped NICO memory view over the configured fact store."""
+    from openjarvis.nico.memory import build_nico_memory
+
+    return build_nico_memory(load_config())
+
+
+@memory.command(name="personal")
+@click.option("--kind", "kind", default=None, help="Filter by memory kind.")
+def personal(kind: str | None) -> None:
+    """List scoped personal memories (facts, preferences, projects, summaries)."""
+    console = Console()
+    snapshot = _nico_memory()
+    entries = snapshot.all(kind=kind)
+    if not entries:
+        console.print("[yellow]No personal memories stored yet.[/yellow]")
+        return
+    table = Table(title=f"Personal Memory ({len(entries)})")
+    table.add_column("#", style="dim", width=4)
+    table.add_column("Kind", style="cyan")
+    table.add_column("Scope")
+    table.add_column("Memory")
+    for index, entry in enumerate(entries, 1):
+        table.add_row(str(index), entry.kind, entry.scope or "-", entry.text)
+    console.print(table)
+
+
+@memory.command(name="recall")
+@click.argument("query", nargs=-1, required=True)
+@click.option("--top-k", "-k", default=5, show_default=True)
+def recall(query: tuple[str, ...], top_k: int) -> None:
+    """Recall the most relevant personal memories for a query."""
+    console = Console()
+    entries = _nico_memory().recall(" ".join(query), top_k=top_k)
+    if not entries:
+        console.print("[yellow]Nothing relevant recalled.[/yellow]")
+        return
+    for entry in entries:
+        console.print(f"[{entry.score:.3f}] ({entry.kind}) {entry.text}")
+
+
+@memory.command(name="export")
+@click.argument("path", type=click.Path(dir_okay=False))
+def export_memory(path: str) -> None:
+    """Export personal memories to a JSON file."""
+    target = Path(path).expanduser()
+    payload = _nico_memory().export_dict()
+    target.write_text(_json_dumps(payload), encoding="utf-8")
+    click.echo(f"Exported {len(payload['entries'])} memory entr(ies) to {target}")
+
+
+@memory.command(name="import")
+@click.argument("path", type=click.Path(exists=True, dir_okay=False))
+@click.option("--replace", is_flag=True, help="Delete existing memories first.")
+def import_memory(path: str, replace: bool) -> None:
+    """Import personal memories from a JSON export."""
+    payload = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    result = _nico_memory().import_dict(payload, merge=not replace)
+    click.echo(
+        f"Imported {result['imported']}, duplicates {result['duplicates']}, "
+        f"rejected {result['rejected']}"
+    )
+
+
+@memory.command(name="backup")
+@click.argument("path", type=click.Path(dir_okay=False))
+def backup_memory(path: str) -> None:
+    """Back up personal memories with a hash-verified manifest."""
+    manifest = _nico_memory().backup(path)
+    click.echo(
+        f"Backed up {manifest['entries']} entr(ies) ({manifest['bytes']} bytes), "
+        f"sha256 {manifest['sha256'][:16]}..."
+    )
+
+
+@memory.command(name="restore")
+@click.argument("path", type=click.Path(exists=True, dir_okay=False))
+def restore_memory(path: str) -> None:
+    """Restore personal memories from a verified backup."""
+    try:
+        manifest = _nico_memory().restore(path)
+    except (ValueError, FileNotFoundError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Restored {manifest.get('entries', 0)} entr(ies) from {path}")
 
 
 @memory.command()

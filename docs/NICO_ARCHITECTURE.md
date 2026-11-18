@@ -151,7 +151,33 @@ executors all funnel through `ToolExecutor`, one installation covers every
 agent. That is the "no agent can bypass the gateway" property, and it is tested
 adversarially in `tests/nico/test_gateway_bypass.py`.
 
-## 5. Health layer (`openjarvis/nico/health.py`)
+## 5. Memory layer (`openjarvis/nico/memory.py`)
+
+Storage is the foundation's fact store — `Fact` gained optional `kind`,
+`scope` and `updated_at` fields (legacy rows load unchanged), and
+`FactStore.add_entry/update/remove` were added with safe defaults. `NicoMemory`
+is a policy + operations layer over that store:
+
+| Concern | Implementation |
+|---|---|
+| Kinds | `fact`, `preference`, `project`, `summary` |
+| Isolation | `scope = user:<id>` or `project:<name>`; recall filters by visible scope before scoring |
+| Retrieval | lexical overlap (0.6) + recency half-life 30 days (0.25) + kind boost, plus an optional caller-supplied semantic scorer (0.5) |
+| Personalisation | `remember_preference`, `remember_project_note` |
+| Summaries | deterministic extractive summary (first/latest request + topic terms) — no model call, so it cannot invent content |
+| Correction | in-place text replacement preserving kind/scope/trust, with the privacy guard applied again |
+| Deletion | by id, by scope, or purge |
+| Portability | JSON export/import with merge semantics and secret rejection on import |
+| Backup | file copy plus a sha256 manifest; restore refuses a missing or mismatched manifest |
+| Provenance | untrusted (quarantined) facts are never recalled |
+
+Privacy (`openjarvis/security/memory_privacy.py`) is enforced on all three
+write paths: `NicoMemory`, the `memory_manage` agent tool and the automatic
+`MemoryService` extractor. Detection is deterministic regex plus a Luhn card
+check, so it survives a missing optional/native dependency, and only the
+credential *kind* is ever logged.
+
+## 6. Health layer (`openjarvis/nico/health.py`)
 
 `run_health_checks(config)` returns typed checks (`ok` / `warn` / `fail` /
 `skipped`) for identity, engine locality, model, live Ollama reachability and
@@ -160,16 +186,17 @@ writability, audio stack, and hardware/disk. Missing optional dependencies are
 reported as `skipped`, never as `ok`; `nico health` exits non-zero when a
 required check fails.
 
-## 6. CLI surface
+## 7. CLI surface
 
 `nico` is a second console script over the same Click group:
 `nico ask`, `nico chat`, `nico model`, `nico memory`, `nico serve`, … all work,
 and every OpenJarvis command remains available as `jarvis …` (compatibility
-alias). NICO adds `nico about`, `nico health` and `nico permissions
-{pending,approve,deny,revoke,rules,history}`. The startup banner switches to the
+alias). NICO adds `nico about`, `nico health`, `nico permissions
+{pending,approve,deny,revoke,rules,history}` and `nico memory
+{personal,recall,export,import,backup,restore}`. The startup banner switches to the
 NICO wordmark when the identity is active.
 
-## 7. Deliberate non-decisions
+## 8. Deliberate non-decisions
 
 - No second agent runtime, tool registry, memory system or config file.
 - No silent cloud fallback; no weakening of existing guardrails to make an

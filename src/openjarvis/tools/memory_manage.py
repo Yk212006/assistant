@@ -11,6 +11,27 @@ from openjarvis.core.types import ToolResult
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 
+def _reject_secret(text: str) -> ToolResult | None:
+    """Return a failure result when *text* carries credential material.
+
+    Only enforced when the NICO profile has enabled memory privacy, so plain
+    OpenJarvis installs keep their previous behaviour.
+    """
+    from openjarvis.security.memory_privacy import (
+        MemoryPrivacyError,
+        guard_memory_write,
+        memory_privacy_enforced,
+    )
+
+    if not memory_privacy_enforced():
+        return None
+    try:
+        guard_memory_write(text)
+    except MemoryPrivacyError as exc:
+        return ToolResult(tool_name="memory_manage", success=False, content=str(exc))
+    return None
+
+
 @ToolRegistry.register("memory_manage")
 class MemoryManageTool(BaseTool):
     """Manage persistent agent memory (MEMORY.md)."""
@@ -88,6 +109,9 @@ class MemoryManageTool(BaseTool):
                 success=False,
                 content="Entry cannot be empty.",
             )
+        blocked = _reject_secret(entry)
+        if blocked is not None:
+            return blocked
         self._memory_path.parent.mkdir(parents=True, exist_ok=True)
         existing = self._memory_path.read_text() if self._memory_path.exists() else ""
         self._memory_path.write_text(existing.rstrip() + f"\n- {entry}\n")
@@ -98,6 +122,9 @@ class MemoryManageTool(BaseTool):
         )
 
     def _update(self, old: str, new: str) -> ToolResult:
+        blocked = _reject_secret(new)
+        if blocked is not None:
+            return blocked
         if not self._memory_path.exists():
             return ToolResult(
                 tool_name=self.spec.name,

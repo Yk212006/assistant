@@ -85,6 +85,12 @@ def apply_nico_profile(
 
     _enforce_local_only(config)
 
+    # Credential material must never become an ordinary memory, on every
+    # write path (agent tool, automatic extraction, NICO memory service).
+    from openjarvis.security.memory_privacy import enable_memory_privacy
+
+    enable_memory_privacy(bool(getattr(nico, "memory_privacy_enabled", True)))
+
     gateway = None
     if install_gateway and getattr(nico, "gateway_enabled", True):
         from openjarvis.security.permission_gateway import (

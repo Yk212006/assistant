@@ -19,12 +19,15 @@ def isolated_openjarvis_home(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENJARVIS_CONFIG", raising=False)
 
     from openjarvis.core.config import load_config
+    from openjarvis.security.memory_privacy import enable_memory_privacy
     from openjarvis.security.permission_gateway import reset_default_gateway
 
     reset_default_gateway()
+    enable_memory_privacy(False)
     load_config.cache_clear()
     yield home
     reset_default_gateway()
+    enable_memory_privacy(False)
     load_config.cache_clear()
 
 

@@ -1802,6 +1802,13 @@ class NicoConfig:
     push_to_talk_hotkey: str = "ctrl+alt+n"
     # Screen awareness is opt-in and off by default.
     screen_awareness: bool = False
+    # Memory owner identity. Scopes personal memories as ``user:<id>`` so the
+    # CLI, server and agents all read the same memories.
+    user_id: str = "local-user"
+    # Refuse memory writes that contain credentials, API keys or tokens.
+    memory_privacy_enabled: bool = True
+    # Directory for encrypted/backed-up memory snapshots (empty = unset).
+    memory_backup_dir: str = ""
 
 
 @dataclass

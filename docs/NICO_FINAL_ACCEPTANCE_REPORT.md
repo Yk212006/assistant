@@ -1,9 +1,9 @@
 # NICO Final Acceptance Report
 
-**Verdict: NOT RELEASE-READY.** Phases 0, 1 and 2 are implemented, tested and
-verified on this machine. Phases 3–15 are not implemented. The launch checklist
-in the assignment therefore cannot be satisfied yet, and this report does not
-claim otherwise.
+**Verdict: NOT RELEASE-READY.** Phases 0–3 are implemented, tested and verified
+on this machine. Phases 4–15 are not implemented. The launch checklist in the
+assignment therefore cannot be satisfied yet, and this report does not claim
+otherwise.
 
 - Date: 2026-11-18
 - Baseline commit: `6cb61b9`
@@ -18,16 +18,19 @@ claim otherwise.
 | 0 Baseline audit | **Complete** | `tests/cli tests/tools tests/security tests/core` on unmodified code | 61 (all pre-existing) | 188 | 0 |
 | 1 Foundation & identity | **Complete** | `tests/nico` + live CLI/inference | 0 | 0 | clean-install test, desktop build |
 | 2 Permission gateway | **Complete (local surface)** | `tests/nico` incl. adversarial set | 0 | 0 | remote/mobile approval transport |
-| 3–15 | **Not implemented** | — | — | — | listed in §6 |
+| 3 Memory & personalisation | **Complete (local surface)** | 48 memory tests + live CLI run | 0 | 0 | embedding backend, encryption at rest |
+| 4–15 | **Not implemented** | — | — | — | listed in §6 |
 
-NICO suite: **74 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
+NICO suite: **122 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
 
 Regression parity (same suites, same machine):
 
 | Code base | Failed | Passed | Skipped |
 |---|---|---|---|
-| Unmodified `6cb61b9` | 61 | 2,790 | 188 |
-| With NICO changes | 61 | 2,790 | 188 |
+| Unmodified `6cb61b9` (`cli tools security core`) | 61 | 2,790 | 188 |
+| With NICO changes, same suites | 61 | 2,790 | 188 |
+| Unmodified `6cb61b9` (`memory tools`) | 41 | 1,208 | 59 |
+| With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
 No OpenJarvis test was deleted, weakened or skipped, and no baseline failure was
 introduced by this work.
@@ -43,16 +46,20 @@ introduced by this work.
 | Identity | `uv run nico --quiet about` | `NICO — Your personal AI, on your own hardware.` / `ollama / qwen2.5:3b (local-only)` / `NICO profile: enabled` |
 | Health (live) | `uv run nico --quiet health` | 9 ok, 0 warnings, 0 failures, 1 skipped (audio stack not installed) |
 | Local inference | `uv run nico --quiet ask "…state your name…"` | `I am NICO, running locally on your computer.` |
-| Real tool gating | `.nico-smoke/gate_smoke.py` (real `shell_exec` tool) | denied (high) → approved → executed `nico-gate-ok` → replay denied → `rm -rf /` classified critical and denied |
+| Real tool gating | real `shell_exec` tool through `ToolExecutor` | denied (high) → approved → executed `nico-gate-ok` → replay denied → `rm -rf /` classified critical and denied |
+| Memory store/list/recall | `nico memory personal`, `nico memory recall coffee` | 3 scoped entries listed (`user:yatin`), preference + summary ranked for "coffee" |
+| Memory export → backup → purge → restore | `nico memory export|backup|restore` | 3 exported, 3 backed up (sha256), 3 purged, 3 restored from a verified backup |
+| Credential refusal | `tests/nico/test_memory.py` (6 secret kinds) | API, `memory_manage` tool and automatic extractor all refuse to store them |
 
 ## 3. Files created / modified
 
 Created:
 
-- `src/openjarvis/nico/__init__.py`, `identity.py`, `profile.py`, `health.py`, `cli.py`
-- `src/openjarvis/security/permission_gateway.py`
+- `src/openjarvis/nico/__init__.py`, `identity.py`, `profile.py`, `health.py`,
+  `cli.py`, `memory.py`
+- `src/openjarvis/security/permission_gateway.py`, `security/memory_privacy.py`
 - `tests/nico/conftest.py`, `test_gateway.py`, `test_gateway_bypass.py`,
-  `test_identity.py`, `test_config.py`, `test_health_cli.py`
+  `test_identity.py`, `test_config.py`, `test_health_cli.py`, `test_memory.py`
 - `docs/NICO_BASELINE_AUDIT.md`, `NICO_ARCHITECTURE.md`, `NICO_FEATURE_MATRIX.md`,
   `NICO_IMPLEMENTATION_ROADMAP.md`, `NICO_TEST_STRATEGY.md`, this report
 
@@ -62,6 +69,10 @@ Modified (additive, no behaviour change unless `[nico]` is enabled):
 - `src/openjarvis/tools/_stubs.py` — `action_gateway` parameter, gateway gate, approval satisfies the legacy confirmation flag
 - `src/openjarvis/cli/__init__.py` — identity-aware help/version, `health`/`about`/`permissions` registration, `main(prog_name=…)`
 - `src/openjarvis/cli/_banner.py` — NICO banner when the identity is active
+- `src/openjarvis/memory/store.py` — `Fact.kind/scope/updated_at`, `add_entry/update/remove`
+- `src/openjarvis/memory/service.py` — extracted facts containing credentials are dropped
+- `src/openjarvis/tools/memory_manage.py` — credential-bearing writes are refused
+- `src/openjarvis/cli/memory_cmd.py` — `personal`, `recall`, `export`, `import`, `backup`, `restore`
 - `pyproject.toml` — `nico = "openjarvis.nico.cli:main"` console script
 
 ## 4. Defects found and fixed during implementation
@@ -69,6 +80,8 @@ Modified (additive, no behaviour change unless `[nico]` is enabled):
 | Defect | How it was found | Fix |
 |---|---|---|
 | Approved actions were still refused by the legacy `requires_confirmation` boolean on non-interactive executors, making approvals unusable | real `shell_exec` gate smoke test (step 3 failed) | a gateway-issued single-use approval now satisfies that boolean; without a gateway the old refusal is unchanged (covered by two tests) |
+| `nico memory personal` showed nothing for memories written through the API, because the CLI used `local-user` while the writer used another id | live CLI smoke run | added `[nico] user_id`; every entry point now resolves the same personal scope (config + test) |
+| Backup manifests reported only the viewer's visible entries although the file contains every user's records | live backup smoke run | manifest now reports the store-wide count |
 | `load_config` referenced an undefined `logger` in the new hook | `ruff` (`F821`) | local logger use |
 | Retrying a blocked action accumulated duplicate pending approvals | design review | creating a request expires the previous pending one for the same intent (tested) |
 
@@ -85,6 +98,9 @@ Implemented and adversarially tested:
 - durable revocation scopes for tools and agents;
 - fail-closed on store, classifier, audit or approver failure;
 - every decision written to the existing Merkle-chained audit log;
+- credentials are refused in memory on every write path (memory API, agent
+  `memory_manage` tool, automatic extractor) by a deterministic detector that
+  never echoes the matched value into logs or errors;
 - universal enforcement through `ToolExecutor`, including lazily created
   executors and the direct-operation helper;
 - local-only mode refuses cloud engines loudly instead of falling back.
@@ -138,13 +154,25 @@ auto_approve_max_risk = "low"   # read-only | low | medium | high | critical
 approval_ttl_seconds = 900
 local_only = true
 default_model = "qwen2.5:3b"    # qwen3.5:4b when it is installed
+user_id = "yatin"               # personal memory scope
+memory_privacy_enabled = true   # refuse credentials in any memory write
+```
+
+Memory commands:
+
+```powershell
+uv run nico memory personal                 # scoped facts/preferences/projects/summaries
+uv run nico memory recall "coffee"          # ranked recall
+uv run nico memory export memories.json
+uv run nico memory backup memories.jsonl    # writes a sha256 manifest next to it
+uv run nico memory restore memories.jsonl   # refuses tampered backups
 ```
 
 Without `[nico]`, `jarvis` behaves exactly as before.
 
 ## 8. Remaining work (in order)
 
-Phase 3 memory policy → Phase 4 voice wiring → Phase 5 model lifecycle →
+Phase 4 voice wiring → Phase 5 model lifecycle →
 Phase 6 Windows automation → Phase 7 browser → 8 Google → 9 GitHub → 10 WhatsApp
 → 11 shopping/Home Assistant → 12 autonomy → 13 mobile → 14 remote/backup →
 15 installer and release packaging. Details and dependencies:

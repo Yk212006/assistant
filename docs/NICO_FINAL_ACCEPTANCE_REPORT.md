@@ -17,7 +17,7 @@ Measured proof:
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-783 passed, 3 skipped in 38.12s
+792 passed, 3 skipped in 47.68s
 ```
 
 `ruff check` and `ruff format --check` are clean across
@@ -34,6 +34,7 @@ deleted, weakened or skipped.
 | Desktop keyboard, mouse and window control | **LIVE VERIFIED** | Real Notepad round-trip: focus verified, 22 characters typed, `Ctrl+A/C/S`, saved file matched exactly, cursor move/scroll, window closed; 18 tests |
 | Desktop file search/read/write/copy/move/rename/guarded delete | **PASS** | Containment tests; delete default-off and CRITICAL |
 | Provider repair, model selection and resource monitoring | **LIVE VERIFIED** | Repaired `llamacpp` → Ollama with a timestamped backup; status healthy; real `qwen2.5:3b` reply through `nico ask`; selection refused the 12B model on measured memory without switching |
+| Server daemon start/stop/status and crash recovery | **LIVE VERIFIED** | Server answered `/health` 200; a killed daemon was restarted by `nico watchdog` in 20 s; 9 tests |
 | RBAC roles, inheritance, revocation, lockdown, audit | **LIVE VERIFIED** (policy) / **PASS** (enforcement) | Real policy file read; 14 tests; gateway enforcement before approval |
 | Browser downloads and uploads | **PASS** | 9 new tests; download denied by default, upload fail-closed |
 | Google writes (Gmail/Calendar/Drive/Tasks) | **ACCOUNT REQUIRED** | 13 new + 23 existing tests; OAuth consent missing |
@@ -65,10 +66,14 @@ deleted, weakened or skipped.
 | 12 | Marketplace order placement | No provider exposes a checkout API; cart plan stops at review |
 | 13 | Native iOS/Android apps | Out of scope by requirement (PWA + WhatsApp only) |
 
+Server crash recovery is no longer a gap: `nico watchdog` restarted a killed
+daemon in 20 s on this machine (see `NICO_LIVE_VERIFICATION_REPORT.md`). Cold
+boot and a multi-hour soak still need a reboot window.
+
 ## Acceptance criteria review
 
 - Original working functionality intact: **yes** — baseline 651 tests still pass
-  inside the 783.
+  inside the 792.
 - Partial features completed or given a real dependency: **yes** — Google,
   GitHub, WhatsApp, HA, shopping, desktop, browser, backups, TLS, RBAC.
 - Missing features implemented or bounded with a verified limitation: **yes** —
@@ -90,7 +95,8 @@ deleted, weakened or skipped.
 - Encrypted remote transport: pass (self-signed; trust must be installed).
 - Scheduled SSD backups and restore: mechanism pass, hardware pending.
 - UPS: simulation + live battery pass, hardware pending.
-- Windows startup/recovery: installer/startup entry exists; cold boot not run.
+- Windows startup/recovery: startup entry exists and a killed daemon was
+  restarted by `nico watchdog` in 20 s; cold boot and long soak still not run.
 - Dashboard controls real functionality: yes, it reads the same live objects
   and adds no write path.
 - Installer/update: existing tested installer/update paths; clean machine not

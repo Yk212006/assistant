@@ -212,6 +212,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.power_cmd import power as nico_power
     from openjarvis.cli.provider_cmd import provider as nico_provider
     from openjarvis.cli.roles_cmd import roles as nico_roles
+    from openjarvis.cli.watchdog_cmd import watchdog as nico_watchdog
     from openjarvis.nico.cli import about as nico_about
     from openjarvis.nico.cli import health as nico_health
     from openjarvis.nico.cli import permissions as nico_permissions
@@ -226,6 +227,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(nico_roles, "roles")
     cli.add_command(nico_power, "power")
     cli.add_command(nico_provider, "provider")
+    cli.add_command(nico_watchdog, "watchdog")
 
     # Deep Research setup pulls the ingestion pipeline (embeddings/numpy). Guard
     # it so an import-time dependency failure cannot take down the whole CLI.

@@ -172,9 +172,9 @@ successfully against real state.
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-782 passed, 3 skipped in 43.92s
+792 passed, 3 skipped in 47.68s
 
-## 8b. Mobile PWA backend — LIVE VERIFIED (web leg)
+## 9b. Mobile PWA backend — LIVE VERIFIED (web leg)
 
 `nico mobile web --port 8899` was started after enabling mobile access and
 pairing with a rotated 12-character code. All requests below hit the real
@@ -194,7 +194,6 @@ The first dashboard call exposed a real defect: `_health_section` called
 swallowed and the PWA received `"health": {}`. It now returns
 `report.to_dict()` and a regression test asserts at least one real health check.
 The WhatsApp half of Workflow A still needs a linked phone.
-```
 
 ## Not live-verified, and why
 
@@ -210,7 +209,39 @@ The WhatsApp half of Workflow A still needs a linked phone.
 | Tailscale remote path | HARDWARE REQUIRED | Tailscale client/tailnet |
 | iPhone / Android PWA install | HARDWARE REQUIRED | Physical devices |
 | 24/7 reliability, cold boot, power loss | HARDWARE REQUIRED / NOT RUN | Reboot window and soak time |
-| Keyboard/mouse injection into a real app | NOT RUN | Would require taking over the user's session |
 
 No item in the "not live-verified" table is reported as PASS or LIVE VERIFIED
 anywhere else in these reports.
+
+## 10. Server daemon and crash recovery — LIVE VERIFIED
+
+The optional REST server extra was missing, so `nico start` failed with a
+clear message and `nico doctor` already reported it. `fastapi`, `uvicorn` and
+`python-multipart` were then installed additively into the venv (no existing
+package removed).
+
+```
+nico start                -> launch PID recorded, log at ~/.openjarvis/server.log
+nico status (after boot)  -> running, uptime 0h 0m 35s, http://127.0.0.1:8000
+GET /health               -> 200
+nico stop                 -> stopped (PID 53580)
+```
+
+There was **no automatic restart** when the server was killed, so a watchdog
+was added (`nico watchdog`, `openjarvis.nico.recovery`). Live proof:
+
+```
+server pid=49376, killed with taskkill
+watchdog (interval 10s, max 3 restarts) journal:
+  {"healthy": true, "restarted": true, "detail": "server restarted and answered its health check", "restarts": 1}
+  {"healthy": true, "restarted": false, "restarts": 1}
+GET /health -> 200 after 20s
+nico status -> running (PID 53580)
+```
+
+The first watchdog version counted a failed `nico start` ("already running"
+while the server was still booting) as an error on the next tick. It now waits
+for readiness after a restart before judging the result; the journal above is
+from the corrected run.
+
+Not live: cold boot, power-loss recovery and a multi-hour soak.

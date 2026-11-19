@@ -8,7 +8,7 @@ Host: Windows 11, `.venv` Python 3.11.9
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-783 passed, 3 skipped in 38.12s
+792 passed, 3 skipped in 47.68s
 ```
 
 ```
@@ -22,7 +22,7 @@ All checks passed!
 
 | Metric | Baseline (pre-work) | Final |
 |---|---|---|
-| Passed | 651 | **783** |
+| Passed | 651 | **792** |
 | Failed | 0 | **0** |
 | Skipped | 3 | 3 |
 | Ruff errors in touched packages | clean | clean |
@@ -48,8 +48,9 @@ was deleted, weakened, skipped or xfailed in this session.
 | `tests/nico/test_briefing.py` | 10 | 08:00–00:00 window, wrapped quiet hours, hourly gating, non-padded empty hour, cron registration, allow-list delivery |
 | `tests/nico/test_home_assistant_automations.py` | 7 | Automation list/save/delete, shape validation, shell/restart refusal, risk tiers |
 | `tests/nico/test_price_watch.py` | 9 | Price capture, history, drops, target met, pause, cart plan totals, missing URLs, no-order guarantee |
+| `tests/nico/test_recovery.py` | 9 | Health probe, restart once, cooldown, bounded retries, journal, stop flag, URL validation, CLI surface |
 | `tests/nico/test_model_select.py` | 12 | Complexity/size/context/fit scoring, preference and loaded-model bias, concurrency, critical-resource refusal, monitor thresholds/thread |
-| **Total new** | **132** | 651 + 132 = 783 |
+| **Total new** | **141** | 651 + 141 = 792 |
 
 Existing suites that were extended rather than replaced:
 `test_github.py`, `test_home_assistant.py`, `test_shopping.py` — expectations
@@ -89,6 +90,12 @@ were widened to include the new tools and their true risk tiers.
     attaches to the target input queue, verifies the foreground handle and
     raises when Windows refuses; `foreground_window()` lets callers confirm the
     target. The repeat run saved the exact typed text.
+9. **The watchdog re-issued `start` while the server was booting.** The
+   first live crash-recovery run restarted correctly, then logged
+   `restart command exited 1` on the next tick because the new server was
+   still starting. The supervisor now waits for readiness after a restart
+   before judging the result, and treats a successful probe as healthy for
+   every following tick.
 
 ## What was not run
 

@@ -81,6 +81,9 @@ Settings live in the **same** `config.toml`, under `[nico]`
 | `wake_word`, `wake_word_required` | `"nico"`, `true` | Wake activation for recorded speech |
 | `push_to_talk_hotkey` | `ctrl+alt+n` | Explicit activation chord |
 | `screen_awareness` | `false` | Opt-in screen capture |
+| `quiet_hours_enabled` | `true` | Hold scheduled notifications overnight |
+| `quiet_hours_start`, `quiet_hours_end` | `"22:00"`, `"07:00"` | Quiet window (`HH:MM`, may wrap past midnight) |
+| `timezone` | `""` | IANA zone for quiet hours; empty = system local time |
 
 `apply_nico_profile(config)`:
 
@@ -90,7 +93,10 @@ Settings live in the **same** `config.toml`, under `[nico]`
 2. **fails loudly** (`NicoConfigurationError`) when `local_only` is true and
    `engine.default` is not one of the local engines — NICO never silently falls
    back to a cloud provider;
-3. builds the audit log and installs the permission gateway as the
+3. validates `quiet_hours_start`, `quiet_hours_end` and `timezone`, so an
+   unusable window is refused when the profile loads rather than when a
+   notification is due;
+4. builds the audit log and installs the permission gateway as the
    process-wide default.
 
 It is called from `load_config()` when `[nico] enabled` is set or the identity
@@ -392,7 +398,31 @@ public cart/checkout API; automating a purchase would require storing payment
 credentials and defeating bot protections, so checkout stays a manual browser
 action from the returned product URL.
 
-## 14. Health layer (`openjarvis/nico/health.py`)
+## 14. Scheduled autonomy (`openjarvis/nico/autonomy.py`, `scheduler.py`)
+
+The foundation scheduler already persists cron/interval/once tasks and logs
+runs. NICO adds a policy layer; it does not create a second scheduler.
+
+| Concern | Implementation |
+|---|---|
+| Autonomy tier | `auto_approve_max_risk` maps to `observe` (read-only), `assist` (low), `delegate` (medium), `trusted` (high) or `unrestricted` (critical) |
+| Task admission | `create_task` validates the prompt, schedule type/value, tool count and every declared tool's risk; an above-tier tool is refused before anything is stored |
+| Unattended execution | `NicoTaskScheduler` marks the task `running`, executes with the declared agent/tools, coerces dict/list results to JSON text and logs success or error |
+| No impossible approvals | A task that would need an approval is paused with `metadata.autonomy_blocked` and a failed run log; it never waits overnight for a human who cannot answer |
+| Overnight notifications | Notifications are stored in `deferred_notifications` with a `deliver_after`; those inside the quiet window stay held until `deliver_due()`/`flush()` |
+| Restart recovery | `recover()` returns crashed `running` tasks to `active` with `next_run = now`; `tick` recovers before polling and `start` recovers on launch |
+| CLI | `nico autonomy add|status|tick|inbox|flush|start` |
+
+The permission gateway is still the authority for every individual tool call.
+The autonomy tier decides whether a task is worth starting; the gateway can
+still deny any single dispatch inside it. That ordering is deliberate: a task
+whose declared tools fit the tier may still contain a runtime argument that the
+gateway escalates to critical, and that call is denied as usual.
+
+Delivery is local by default (logger plus the persisted inbox). No phone or
+messaging channel receives scheduled notifications in this phase.
+
+## 15. Health layer (`openjarvis/nico/health.py`)
 
 `run_health_checks(config)` returns typed checks (`ok` / `warn` / `fail` /
 `skipped`) for identity, engine locality, model, live Ollama reachability and
@@ -403,7 +433,7 @@ opt-in, and hardware/disk. Missing optional dependencies are reported as
 `skipped`, never as `ok`; the desktop check warns when PowerShell is
 unavailable. `nico health` exits non-zero when a required check fails.
 
-## 15. CLI surface
+## 16. CLI surface
 
 `nico` is a second console script over the same Click group:
 `nico ask`, `nico chat`, `nico model`, `nico memory`, `nico serve`, `nico
@@ -420,9 +450,11 @@ gmail|calendar|drive|tasks …` is the Google surface described in §10, and
 `nico github repo|issue|pr|commit …` is the GitHub surface described in §11,
 `nico whatsapp {status,contacts,send}` is the WhatsApp surface described in
 §12, and `nico home {setup,status,control,lock}` / `nico shop {search,show}`
-are the home and shopping surfaces described in §13.
+are the home and shopping surfaces described in §13. `nico autonomy
+{add,status,tick,inbox,flush,start}` is the scheduled-autonomy surface
+described in §14.
 
-## 16. Deliberate non-decisions
+## 17. Deliberate non-decisions
 
 - No second agent runtime, tool registry, memory system or config file.
 - No silent cloud fallback; no weakening of existing guardrails to make an

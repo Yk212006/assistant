@@ -1836,6 +1836,14 @@ class NicoConfig:
     memory_privacy_enabled: bool = True
     # Directory for encrypted/backed-up memory snapshots (empty = unset).
     memory_backup_dir: str = ""
+    # Scheduled autonomy. A task may only name tools at or below
+    # auto_approve_max_risk; anything higher pauses it and reports why.
+    # Notifications produced overnight are held, never dropped.
+    quiet_hours_enabled: bool = True
+    quiet_hours_start: str = "22:00"
+    quiet_hours_end: str = "07:00"
+    # IANA timezone for quiet hours; empty uses system local time.
+    timezone: str = ""
     # WhatsApp is opt-in. An empty allow-list allows no contact in either
     # direction, so enabling WhatsApp without listing contacts never messages
     # anyone by accident.

@@ -35,6 +35,18 @@ CREATE TABLE IF NOT EXISTS task_run_logs (
 );
 """
 
+_CREATE_NOTIFICATIONS_TABLE = """\
+CREATE TABLE IF NOT EXISTS deferred_notifications (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id       TEXT    NOT NULL DEFAULT '',
+    created_at    TEXT    NOT NULL,
+    deliver_after TEXT    NOT NULL,
+    title         TEXT    NOT NULL DEFAULT '',
+    body          TEXT    NOT NULL DEFAULT '',
+    delivered_at  TEXT
+);
+"""
+
 _INSERT_TASK = """\
 INSERT OR REPLACE INTO scheduled_tasks
     (id, prompt, schedule_type, schedule_value, context_mode,
@@ -58,6 +70,7 @@ class SchedulerStore:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute(_CREATE_TASKS_TABLE)
         self._conn.execute(_CREATE_LOGS_TABLE)
+        self._conn.execute(_CREATE_NOTIFICATIONS_TABLE)
         self._conn.commit()
 
     # -- Task CRUD -----------------------------------------------------------
@@ -144,6 +157,74 @@ class SchedulerStore:
             (task_id, limit),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    # -- Deferred notifications ----------------------------------------------
+
+    def add_notification(
+        self,
+        *,
+        task_id: str = "",
+        title: str = "",
+        body: str = "",
+        deliver_after: str,
+        created_at: Optional[str] = None,
+    ) -> int:
+        """Record a notification, delivered or held until *deliver_after*."""
+        cursor = self._conn.execute(
+            "INSERT INTO deferred_notifications "
+            "(task_id, created_at, deliver_after, title, body) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                task_id,
+                created_at or deliver_after,
+                deliver_after,
+                title,
+                body,
+            ),
+        )
+        self._conn.commit()
+        return int(cursor.lastrowid or 0)
+
+    def list_deferred_notifications(
+        self,
+        *,
+        include_delivered: bool = False,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        """Return held notifications, oldest first, or recent history."""
+        query = "SELECT * FROM deferred_notifications"
+        params: List[Any] = []
+        if not include_delivered:
+            query += " WHERE delivered_at IS NULL"
+            query += " ORDER BY id ASC LIMIT ?"
+        else:
+            query += " ORDER BY id DESC LIMIT ?"
+        params.append(max(1, int(limit)))
+        rows = self._conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def due_notifications(self, now_iso: str) -> List[Dict[str, Any]]:
+        """Return held notifications whose release time has arrived."""
+        rows = self._conn.execute(
+            "SELECT * FROM deferred_notifications "
+            "WHERE delivered_at IS NULL AND deliver_after <= ? "
+            "ORDER BY id ASC",
+            (now_iso,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def mark_notification_delivered(
+        self,
+        notification_id: int,
+        delivered_at: str,
+    ) -> None:
+        """Mark one notification as delivered exactly once."""
+        self._conn.execute(
+            "UPDATE deferred_notifications SET delivered_at = ? "
+            "WHERE id = ? AND delivered_at IS NULL",
+            (delivered_at, notification_id),
+        )
+        self._conn.commit()
 
     # -- Lifecycle -----------------------------------------------------------
 

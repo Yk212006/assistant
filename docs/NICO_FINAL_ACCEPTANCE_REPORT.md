@@ -1,9 +1,10 @@
 # NICO Final Acceptance Report
 
-**Verdict: NOT RELEASE-READY.** Phases 0–11 are implemented and tested
+**Verdict: NOT RELEASE-READY.** Phases 0–12 are implemented and tested
 (voice, model orchestration, the Windows desktop surface, browser/research,
 Google Workspace, GitHub, WhatsApp, Home Assistant and read-only shopping on
-their local/offline surfaces). Phases 12–15 are not implemented, and live
+their local/offline surfaces, plus scheduled autonomy on the local surface).
+Phases 13–15 are not implemented, and live
 Google OAuth/API, GitHub API, WhatsApp account and home/shopping service
 acceptance remain blocked.
 The launch checklist in the assignment therefore cannot be satisfied yet, and
@@ -31,9 +32,10 @@ this report does not claim otherwise.
 | 9 | GitHub integration | **Partial (offline)** | 34 NICO GitHub tests + 16 connector tests + live CLI help/not-connected refusal | 0 | 0 | live GitHub token/test repository |
 | 10 | WhatsApp | **Partial (policy + bridge)** | 41 NICO WhatsApp tests + compiled bridge with live QR handshake + live CLI/approval runs | 0 | 0 | linked WhatsApp account, live send/receive |
 | 11 | Shopping & Home Assistant | **Partial (offline)** | 53 NICO tests + 15 connector tests + live CLI/approval runs | 0 | 0 | Home Assistant instance, Amazon/Flipkart API keys |
-| 12–15 | **Not implemented** | — | — | — | listed in §6 |
+| 12 | Scheduler & autonomy | **Complete (local surface)** | 64 autonomy tests + live Ollama run, crash recovery, blocked-task pause and quiet-hours hold/flush | 0 | 0 | push notifications to a phone, multi-day daemon soak |
+| 13–15 | **Not implemented** | — | — | — | listed in §6 |
 
-NICO suite: **369 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
+NICO suite: **433 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
 
 Regression parity (same suites, same machine):
 
@@ -49,6 +51,7 @@ Regression parity (same suites, same machine):
 | With NICO changes, same suites (Phase 9) | 61 | 2,823 | 188 |
 | With NICO changes, same suites (Phase 10) | 61 | 2,827 | 188 |
 | With NICO changes, same suites (Phase 11) | 61 | 2,832 | 188 |
+| With NICO changes, same suites (Phase 12) | 61 | 2,832 | 188 |
 | Unmodified `6cb61b9` (`memory tools`) | 41 | 1,208 | 59 |
 | With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
@@ -64,7 +67,7 @@ this host, exactly as it did in the baseline.
 
 | Verification | Command | Result |
 |---|---|---|
-| NICO suite | `uv run pytest tests/nico -q` | 192 passed |
+| NICO suite | `uv run pytest tests/nico -q` | 433 passed |
 | Lint | `uv run ruff check …` | clean |
 | Regression | `uv run pytest tests/cli tests/tools tests/security tests/core -q` | identical to baseline |
 | Entry point | `uv run nico --version` | `nico, version 0.0.1.dev4+unknown.g6cb61b9e2…` |
@@ -129,6 +132,11 @@ this host, exactly as it did in the baseline.
 | Home Assistant second-layer refusal (live) | approve that request, retry | approval consumed; `home_assistant is not connected`; exit 1 |
 | Shopping CLI surface (live) | `nico shop --help`, `nico shop search "coffee grinder"` | groups registered; search exits 1 with the exact credential keys needed |
 | Shopping/HA offline acceptance | connector + NICO tests with mocked HTTP | 68 passed (53 NICO + 15 connector) |
+| Autonomy CLI surface (live) | `nico autonomy --help`, `add --help` | add/status/tick/inbox/flush/start registered |
+| Scheduled autonomy run (live) | `nico autonomy add "Reply with exactly: autonomy ready" … --tools think` → `nico autonomy tick` (Ollama `qwen2.5:3b`) | task completed, reply "autonomy ready", run logged, notification delivered |
+| Autonomy tier refusal (live) | task declaring `home_assistant_lock`, then `nico autonomy tick` | paused unexecuted, exit 1, no inference; `status` lists the reason |
+| Crash recovery (live) | first tick interrupted by a dict-result bug, then `tick` | `Recovered 1 interrupted task(s)`; the retry completed |
+| Overnight notification hold (live) | quiet hours `00:00–23:59`, real run, `inbox`, `flush` | held until 23:59 (`inbox` shows `held`), `flush` delivered 1 |
 
 ## 3. Files created / modified
 
@@ -149,6 +157,8 @@ Created:
   `src/openjarvis/tools/home_assistant.py`, `src/openjarvis/cli/home_cmd.py`
 - `src/openjarvis/connectors/shopping.py`, `src/openjarvis/nico/shopping.py`,
   `src/openjarvis/tools/shopping.py`, `src/openjarvis/cli/shop_cmd.py`
+- `src/openjarvis/nico/autonomy.py`, `src/openjarvis/nico/scheduler.py`,
+  `src/openjarvis/cli/autonomy_cmd.py`, `tests/nico/test_autonomy.py`
 - `src/openjarvis/security/permission_gateway.py`, `security/memory_privacy.py`,
   `security/browser_guard.py`
 - `src/openjarvis/cli/web_cmd.py`
@@ -215,6 +225,10 @@ Modified (additive, no behaviour change unless `[nico]` is enabled):
 - `src/openjarvis/core/credentials.py` — `home_assistant` and `shopping` credential groups
 - `src/openjarvis/connectors/__init__.py` — Home Assistant and shopping auto-registration
 - `src/openjarvis/security/permission_gateway.py`, `src/openjarvis/security/capabilities.py`, `src/openjarvis/security/data_boundary_audit.py` — Home Assistant/shopping risk, capability and boundary registration
+- `src/openjarvis/scheduler/store.py` — additive `deferred_notifications` table and accessors (existing tables unchanged)
+- `src/openjarvis/core/config.py` — `quiet_hours_enabled`, `quiet_hours_start`, `quiet_hours_end`, `timezone`
+- `src/openjarvis/nico/profile.py` — quiet-hours and timezone validation at profile load
+- `src/openjarvis/cli/__init__.py` — `autonomy` group registration
 
 ## 4. Defects found and fixed during implementation
 
@@ -227,6 +241,8 @@ Modified (additive, no behaviour change unless `[nico]` is enabled):
 | Retrying a blocked action accumulated duplicate pending approvals | design review | creating a request expires the previous pending one for the same intent (tested) |
 | `LOCAL_ENGINES` listed `llama_cpp` but the engine registry registers `llamacpp`, so a fully local llama.cpp install was refused as a cloud provider and `nico` could not load the config at all | `nico voice --devices` on this machine (config detected `llamacpp`) | added the real registry key (legacy alias kept) + `test_llamacpp_registry_key_counts_as_local` |
 | A refused NICO configuration surfaced as a Python traceback instead of a message | same live run | `nico` CLI converts `NicoConfigurationError` into a Click/system message + `test_cli_reports_a_refused_config_as_a_message` |
+| The autonomy scheduler re-acquired a non-reentrant `Lock` from `_advance`, which would deadlock on the first run | code review before the tests | `_advance` now assumes the caller holds the lock; every execution test exercises the path |
+| An agent result is a dict, but run logs are TEXT, so the first live autonomy tick aborted after the model call and left the task `running` | live `nico autonomy tick` against Ollama | results are JSON-serialised before logging (`test_structured_results_are_logged_as_json`); the stuck task was then recovered by the next tick, live |
 | Installing torch for local TTS made `import openjarvis.cli` load numpy, because the storage package imports optional backends to register them and `colbert_backend` imported torch before checking for `colbert-ai` | regression suite: `test_importing_cli_does_not_import_numpy` failed (it passes on the unmodified tree) | `colbert_backend` now checks for the `colbert-ai` package before importing torch; `import openjarvis.cli` is numpy- and torch-free again and the test passes |
 | The model guard could not see Ollama's exact model size because `ask` wraps the engine in `GuardrailsEngine` (`_engine`) and `InstrumentedEngine` (`_inner`); a 12B model was underestimated and loaded | live oversized-model run loaded `gemma4:12b` instead of refusing it | lifecycle unwraps both decorator layers before reading `/api/tags`, and a regression test covers a decorated engine; the same CLI command now refuses with exit 1 and no inference |
 | Screen-capture output was interpolated into a PowerShell command string, so a crafted output path could inject PowerShell | security review of the existing `_screen.py` while adding the desktop layer | destination is passed through `NICO_CAPTURE_PATH`; the script is fixed and the path never becomes command text |
@@ -325,6 +341,12 @@ uv run nico health             # checks config, Ollama, model, gateway, audit, s
 uv run nico ask "hello"        # local inference via Ollama
 uv run nico permissions pending
 uv run nico permissions approve <id> [--code <code>]
+uv run nico autonomy status              # tier, quiet hours, paused work
+uv run nico autonomy add "morning brief" --type cron --value "0 7 * * *" --tools think
+uv run nico autonomy tick                # run due tasks once (recovers crashes)
+uv run nico autonomy inbox               # held notifications
+uv run nico autonomy flush               # release held notifications
+uv run nico autonomy start               # foreground autonomy daemon
 uv run nico permissions revoke tool:shell_exec
 uv run nico voice --devices          # real microphones and speakers
 uv run nico voice                    # wake-word hands-free session ("nico, …")
@@ -388,8 +410,7 @@ Without `[nico]`, `jarvis` behaves exactly as before.
 
 ## 8. Remaining work (in order)
 
-Phase 12 autonomy → 13 mobile → 14 remote/backup → 15 installer and release
-packaging. Home Assistant and read-only shopping (Phase 11) are implemented but
+Phase 13 mobile → 14 remote/backup → 15 installer and release packaging. Home Assistant and read-only shopping (Phase 11) are implemented but
 were not exercised against live services; no cart or purchase action exists.
 Details and dependencies: `NICO_IMPLEMENTATION_ROADMAP.md`. Phase 5's remaining
 local gaps are listed in §1 and the roadmap: a real large-model download,

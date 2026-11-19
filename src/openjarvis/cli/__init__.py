@@ -112,6 +112,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.add_cmd import add
     from openjarvis.cli.agent_cmd import agent
     from openjarvis.cli.ask import ask
+    from openjarvis.cli.autonomy_cmd import autonomy as nico_autonomy
     from openjarvis.cli.bench_cmd import bench
     from openjarvis.cli.channel_cmd import channel
     from openjarvis.cli.channels_cmd import channels
@@ -141,8 +142,8 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.registry_cmd import registry
     from openjarvis.cli.scheduler_cmd import scheduler
     from openjarvis.cli.self_update_cmd import self_update
-    from openjarvis.cli.shop_cmd import shop as nico_shop
     from openjarvis.cli.serve import serve
+    from openjarvis.cli.shop_cmd import shop as nico_shop
     from openjarvis.cli.skill_cmd import skill
     from openjarvis.cli.telemetry_cmd import telemetry
     from openjarvis.cli.tool_cmd import tool
@@ -190,6 +191,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(nico_whatsapp, "whatsapp")
     cli.add_command(nico_home, "home")
     cli.add_command(nico_shop, "shop")
+    cli.add_command(nico_autonomy, "autonomy")
     cli.add_command(registry, "registry")
     cli.add_command(config, "config")
     cli.add_command(connect, "connect")

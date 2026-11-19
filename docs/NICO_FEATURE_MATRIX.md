@@ -20,7 +20,7 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | 9 | GitHub integration | **Partial** | `nico/github.py`, fifteen gateway tools and `nico github …` over the existing token connector; 50 GitHub tests pass; live API run blocked by no GitHub token/test repository on this host |
 | 10 | WhatsApp | **Partial** | `nico/whatsapp.py` dual-account policy, 41 tests and a compiled bridge with a live QR handshake; login/send blocked because no WhatsApp account was linked |
 | 11 | Shopping & Home Assistant | **Partial (offline)** | Home Assistant connector with tiered control and read-only Amazon/Flipkart search; 53 NICO tests + 15 connector tests; live services blocked by no Home Assistant instance or shopping API keys |
-| 12 | Scheduler & autonomy | Foundation only | `scheduler/`, `daemon/`, `proactive` + `ApprovalStore` exist; NICO autonomy tiers not wired to the new gateway |
+| 12 | Scheduler & autonomy | **Done** (local surface) | `nico/autonomy.py` + `nico/scheduler.py` + `nico autonomy add/status/tick/inbox/flush/start`; 64 tests, live Ollama run, crash recovery, live blocked-task pause and quiet-hours hold/flush; notifications are local-only and unattended tasks pause rather than await approval |
 | 13 | Mobile apps (iOS/Android) | Not started | No native client; Tauri desktop shell exists but cannot build here (no Rust) |
 | 14 | Remote access, backup, reliability | Not started | No Tailscale integration, encrypted backup or restore test |
 | 15 | Deployment & installer | Partial | Existing `scripts/install`, `deploy/`, systemd/Windows service scaffolding; NICO-branded installer not built |
@@ -135,10 +135,17 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | Amazon requests are SigV4-signed and Flipkart responses parse | `test_amazon_signing_is_deterministic_and_complete`, `test_flipkart_product_parsing` |
 | No cart or purchase operation exists; checkout is manual | tool set is exactly `shopping_search` + `shopping_product`; `test_shopping_is_read_only_with_canonical_capabilities` |
 | Both CLI groups are registered | `test_home_cli_group_is_registered`, `test_cli_groups_are_registered`; live `nico home --help`, `nico shop --help` |
+| Scheduled tasks are bound to the autonomy tier | `test_low_tier_allows_read_only_and_low_tools`, `test_medium_tool_is_blocked_at_low_tier`, `test_create_task_refuses_tools_above_the_tier`; live `nico autonomy tick` refusing `home_assistant_lock` |
+| Blocked work pauses without executing or retrying forever | `test_blocked_task_is_paused_and_never_reaches_the_system` |
+| Quiet hours hold notifications and `flush` releases them | `test_notification_is_held_overnight_then_delivered`, `test_notification_decision_holds_during_quiet_hours`; live hold/flush run |
+| Interrupted runs are recovered on restart and on the next tick | `test_recover_returns_interrupted_tasks_to_the_queue`, `test_tick_recovers_a_crashed_run_before_polling`; live recovery after a mid-run crash |
+| A scheduled run really executes locally and its output is logged | live `nico autonomy add` → `tick` with `qwen2.5:3b` ("autonomy ready"), run log and notification recorded |
+| Schedule input is validated before it is stored | `test_create_task_validates_the_schedule`, `test_create_task_requires_a_prompt`, `test_create_task_bounds_the_tool_list` |
+| `nico autonomy …` is registered on the shared CLI | `test_cli_add_schedules_an_allowed_task`, `test_cli_status_reports_the_tier`, `test_cli_inbox_lists_held_notifications_and_flush_delivers`; live `nico autonomy --help` |
 
 ## Not claimed
 
-No phase beyond 9 is NICO-complete. Nothing in the matrix above is marked
+No phase beyond 12 is NICO-complete. Nothing in the matrix above is marked
 "Done" on the strength of a file existing: every Done row has an executed test
 or an executed command behind it. External-account and mobile rows remain
 external acceptance dependencies. Voice is marked Done for the local surface
@@ -164,4 +171,9 @@ routing, gateway approval and the compiled bridge's QR handshake are verified,
 but no account was linked, so no message was sent or received. Shopping and
 Home Assistant are offline-verified for the same reason: no HA instance or
 shopping API credentials were available, and no purchase/cart action exists by
-design because neither service exposes a public checkout API.
+design because neither service exposes a public checkout API. Scheduler and
+autonomy are marked Done for the local surface only: tasks persist, obey the
+risk tier, hold overnight notifications and recover from a crash, but no push
+channel delivers those notifications beyond the local log/inbox, no multi-day
+daemon soak was run, and a task above the tier pauses instead of collecting an
+approval for later.

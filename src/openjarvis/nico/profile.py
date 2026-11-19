@@ -89,6 +89,7 @@ def apply_nico_profile(
             )
 
     _enforce_local_only(config)
+    _validate_autonomy(config)
 
     # Credential material must never become an ordinary memory, on every
     # write path (agent tool, automatic extraction, NICO memory service).
@@ -129,6 +130,16 @@ def _enforce_local_only(config: Any) -> None:
             " example 'ollama') or explicitly set nico.local_only = false to"
             " authorize cloud inference."
         )
+
+
+def _validate_autonomy(config: Any) -> None:
+    """Refuse a quiet-hours window or timezone NICO cannot interpret."""
+    from openjarvis.nico.autonomy import NicoAutonomyError, quiet_hours
+
+    try:
+        quiet_hours(config)
+    except NicoAutonomyError as exc:
+        raise NicoConfigurationError(str(exc)) from exc
 
 
 def _build_audit_logger(config: Any) -> Any:

@@ -483,11 +483,47 @@ Not done: no Home Assistant instance or Amazon/Flipkart API keys were available
 on this host, so no live entity was read or controlled and no live catalogue was
 queried. Those paths are verified against mocked HTTP only.
 
-## Phase 12 — Scheduler and autonomy
+## Phase 12 — Scheduler and autonomy  ✅ complete (local surface)
 
-Plan: persist scheduled tasks, route them through the gateway, add
-autonomy tiers driven by `auto_approve_max_risk`, overnight notification
-filtering, and restart recovery.
+Implemented:
+
+- `nico/autonomy.py` turns `auto_approve_max_risk` into an autonomy tier
+  (`observe`, `assist`, `delegate`, `trusted`, `unrestricted`) and refuses a
+  task whose declared tools exceed it, naming the tool and its risk.
+- `nico/scheduler.py` — `NicoTaskScheduler` over the existing `TaskScheduler`
+  and `SchedulerStore`. Tasks persist in SQLite; creation validates the schedule
+  type/value, prompt size, tool count and autonomy; execution marks the task
+  `running`, logs the run, coerces structured agent output to JSON text and
+  advances `next_run`. A task outside the tier is paused with a reason instead
+  of waiting for an approval nobody can answer overnight.
+- Overnight notification filtering: `quiet_hours_enabled`,
+  `quiet_hours_start`, `quiet_hours_end` and `timezone` hold notifications
+  until the window ends. `nico autonomy inbox|flush` inspect and release them;
+  held notifications are persisted, so a restart does not drop them.
+- Restart recovery: `recover()` returns crashed `running` tasks to the queue;
+  `nico autonomy tick` recovers before polling and `nico autonomy start`
+  recovers on launch.
+- `nico autonomy add|status|tick|inbox|flush|start` on the shared CLI group;
+  `SchedulerStore` gained one additive deferred-notification table; the
+  `[nico]` profile validates the window and timezone at load time.
+
+Acceptance evidence: 64 new tests (`tests/nico/test_autonomy.py`, **64
+passed**). NICO is **433 passed**; the combined NICO + connector +
+data-boundary + connect run is **656 passed, 4 skipped**. Regression is the same
+**61 failed / 2,832 passed / 188 skipped**. Ruff is clean on every changed
+file. Live on this machine (temporary NICO home, Ollama `qwen2.5:3b`):
+`autonomy add` → `autonomy tick` ran the task to completion (reply "autonomy
+ready"), logged the run and delivered its notification. A task interrupted
+mid-run was recovered by the next tick and then completed. A task naming
+`home_assistant_lock` (high) was paused unexecuted with exit 1. With quiet
+hours `00:00–23:59`, a real run's notification stayed held until 23:59 and
+`autonomy flush` delivered it.
+
+Not done: notifications are delivered to the local logger/inbox by default;
+this phase does not push to a phone or messaging channel. A task never waits
+for an approval it cannot receive — it pauses, and the user must raise
+`auto_approve_max_risk` or resume it explicitly. No multi-day daemon soak test
+was run.
 
 ## Phase 13 — Mobile applications
 

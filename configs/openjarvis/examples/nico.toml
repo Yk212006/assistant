@@ -53,3 +53,13 @@ push_to_talk_hotkey = "ctrl+alt+n"
 
 # Screen awareness is opt-in.
 screen_awareness = false
+
+# Scheduled autonomy: `nico autonomy status|tick|inbox|flush|start`.
+# A task may only name tools at or below auto_approve_max_risk. A task that
+# would need an approval is paused and reported instead of running unattended.
+# Notifications produced during quiet hours are held until the window ends.
+quiet_hours_enabled = true
+quiet_hours_start = "22:00"
+quiet_hours_end = "07:00"
+# IANA timezone for quiet hours (empty = system local time).
+timezone = ""

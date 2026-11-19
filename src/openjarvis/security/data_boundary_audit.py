@@ -231,7 +231,21 @@ GENERIC_NETWORK_TOOLS = {"http_request"}
 WEATHER_TOOLS = {"get_weather"}
 MARKET_DATA_TOOLS = {"fx_macro_data"}
 CHANNEL_OUTBOUND_TOOLS = {"channel_send"}
-CONNECTOR_NETWORK_TOOLS = {"digest_collect", "execute_pending_actions"}
+GOOGLE_WORKSPACE_TOOLS = {
+    "google_calendar_respond",
+    "google_calendar_search",
+    "google_calendar_upcoming",
+    "google_drive_read",
+    "google_drive_search",
+    "google_gmail_archive",
+    "google_gmail_search",
+    "google_gmail_trash",
+    "google_tasks_list",
+}
+CONNECTOR_NETWORK_TOOLS = {
+    "digest_collect",
+    "execute_pending_actions",
+} | GOOGLE_WORKSPACE_TOOLS
 CLOUD_MEDIA_TOOLS = {"audio_transcribe", "image_generate", "text_to_speech"}
 CLOUD_TTS_BACKENDS = {"cartesia", "elevenlabs", "openai", "openai_tts"}
 # Local knowledge chunks scanned by an inference engine (Deep Research path).
@@ -1079,6 +1093,11 @@ def _audit_tool_surfaces(config: Any, builder: _FindingBuilder) -> None:
         if "execute_pending_actions" in connector_tools:
             paths.append(
                 "queued action payloads -> Gmail, Google Calendar, or iMessage"
+            )
+        if connector_tools & GOOGLE_WORKSPACE_TOOLS:
+            paths.append(
+                "Gmail, Calendar, Drive and Tasks requests -> Google Workspace "
+                "APIs using locally stored OAuth tokens"
             )
         builder.add(
             finding_id="connector-network-tools-configured",

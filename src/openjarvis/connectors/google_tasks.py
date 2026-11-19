@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 import httpx
 
@@ -131,3 +131,69 @@ class GoogleTasksConnector(BaseConnector):
 
     def sync_status(self) -> SyncStatus:
         return self._status
+
+    def list_tasks(
+        self,
+        *,
+        max_results: int = 20,
+        include_completed: bool = False,
+    ) -> List[Document]:
+        """Return a bounded task list across every Google Tasks list."""
+        if not self.is_connected():
+            raise RuntimeError(
+                "Google Tasks is not authenticated. "
+                "Run `nico connect google_tasks` first."
+            )
+        limit = max(1, min(int(max_results), 100))
+        task_lists = call_with_refresh(
+            _tasks_api_get, str(self._credentials_path), "users/@me/lists"
+        )
+        documents: List[Document] = []
+        for task_list in task_lists.get("items", []):
+            list_id = task_list.get("id", "")
+            if not list_id:
+                continue
+            response = call_with_refresh(
+                _tasks_api_get,
+                str(self._credentials_path),
+                f"lists/{list_id}/tasks",
+                params={
+                    "showCompleted": "true" if include_completed else "false",
+                    "showHidden": "false",
+                    "maxResults": str(limit),
+                },
+            )
+            for task in response.get("items", []):
+                if not include_completed and task.get("status") == "completed":
+                    continue
+                updated = task.get("updated", "")
+                try:
+                    timestamp = (
+                        datetime.fromisoformat(updated.replace("Z", "+00:00"))
+                        if updated
+                        else datetime.now()
+                    )
+                except ValueError:
+                    timestamp = datetime.now()
+                documents.append(
+                    Document(
+                        doc_id=f"gtasks-{task.get('id', '')}",
+                        source="google_tasks",
+                        doc_type="task",
+                        content=task.get("notes", ""),
+                        title=task.get("title", "Untitled Task"),
+                        timestamp=timestamp,
+                        url=task.get("selfLink", ""),
+                        metadata={
+                            "task_id": task.get("id", ""),
+                            "task_list": task_list.get("title", "My Tasks"),
+                            "task_list_id": list_id,
+                            "status": task.get("status", "needsAction"),
+                            "due": task.get("due", ""),
+                            "completed": task.get("completed", ""),
+                        },
+                    )
+                )
+                if len(documents) >= limit:
+                    return documents
+        return documents

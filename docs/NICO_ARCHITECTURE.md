@@ -278,7 +278,30 @@ gateway, capability checks and injection fencing are the same as an agent call.
 The research report uses stable numeric citations and states plainly when no
 sources were returned; it does not ask a model to invent a bibliography.
 
-## 10. Health layer (`openjarvis/nico/health.py`)
+## 10. Google Workspace layer (`openjarvis/nico/google.py`, `openjarvis/tools/google.py`)
+
+Google stays on the existing connectors and stored OAuth tokens. The NICO layer
+adds validation, bounded results and a small tool surface; it does not create a
+second OAuth flow or a second Google client.
+
+| Operation | Tool | Risk | Limits |
+|---|---|---|---|
+| Search Gmail | `google_gmail_search` | **read-only** | Gmail query syntax, 1–50 messages, 1,500-char previews |
+| Archive one message | `google_gmail_archive` | **medium** | One id; explicit confirmation; never deletes |
+| Move one message to Trash | `google_gmail_trash` | **high** | One id; explicit confirmation; recoverable about 30 days |
+| Upcoming events | `google_calendar_upcoming` | **read-only** | 1–30 days, 1–100 events |
+| Search events | `google_calendar_search` | **read-only** | Free text, 1–100 events |
+| Accept/decline invitation | `google_calendar_respond` | **medium** | One event, `accept` or `decline`, explicit confirmation |
+| Search Drive metadata | `google_drive_search` | **read-only** | Plain text becomes `fullText contains`; 1–50 files |
+| Read a Drive file | `google_drive_read` | **read-only** | Docs/Sheets/Slides export; text-like files only, 2 MiB download limit, 12,000-char tool output |
+| List Tasks | `google_tasks_list` | **read-only** | 1–50 tasks; completed excluded by default |
+
+All nine tools are `is_local = False`, so `ToolExecutor` scans their output with
+the real prompt-injection scanner and fences HIGH/CRITICAL findings. `nico
+google gmail|calendar|drive|tasks …` dispatches through `ToolExecutor`, so the
+CLI cannot skip the gateway. No email-send or Drive-write operation exists.
+
+## 11. Health layer (`openjarvis/nico/health.py`)
 
 `run_health_checks(config)` returns typed checks (`ok` / `warn` / `fail` /
 `skipped`) for identity, engine locality, model, live Ollama reachability and
@@ -289,7 +312,7 @@ opt-in, and hardware/disk. Missing optional dependencies are reported as
 `skipped`, never as `ok`; the desktop check warns when PowerShell is
 unavailable. `nico health` exits non-zero when a required check fails.
 
-## 11. CLI surface
+## 12. CLI surface
 
 `nico` is a second console script over the same Click group:
 `nico ask`, `nico chat`, `nico model`, `nico memory`, `nico serve`, `nico
@@ -301,9 +324,10 @@ alias). NICO adds `nico about`, `nico health`, `nico permissions
 `nico model {status,use,unload,pull}`. The startup banner switches to the NICO
 wordmark when the identity is active. `nico desktop {info,windows,screen,open}`
 is the Windows surface described in §8, and `nico web {search,fetch,research}`
-is the gated browser/research surface described in §9.
+is the gated browser/research surface described in §9. `nico google
+gmail|calendar|drive|tasks …` is the Google surface described in §10.
 
-## 12. Deliberate non-decisions
+## 13. Deliberate non-decisions
 
 - No second agent runtime, tool registry, memory system or config file.
 - No silent cloud fallback; no weakening of existing guardrails to make an

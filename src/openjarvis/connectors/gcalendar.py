@@ -7,7 +7,7 @@ to make them trivially mockable in tests.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Optional
 
 import httpx
@@ -109,6 +109,9 @@ def _gcal_api_events_list(
     *,
     page_token: Optional[str] = None,
     time_min: Optional[str] = None,
+    time_max: Optional[str] = None,
+    query: Optional[str] = None,
+    max_results: int = 250,
 ) -> Dict[str, Any]:
     """Call the Calendar ``events.list`` endpoint for a single calendar.
 
@@ -133,12 +136,16 @@ def _gcal_api_events_list(
     params: Dict[str, Any] = {
         "singleEvents": "true",
         "orderBy": "startTime",
-        "maxResults": 250,
+        "maxResults": max(1, min(int(max_results), 2500)),
     }
     if page_token:
         params["pageToken"] = page_token
     if time_min:
         params["timeMin"] = time_min
+    if time_max:
+        params["timeMax"] = time_max
+    if query:
+        params["q"] = query
 
     resp = httpx.get(
         f"{_GCAL_API_BASE}/calendars/{calendar_id}/events",
@@ -223,6 +230,46 @@ def _parse_event_timestamp(event: Dict[str, Any]) -> datetime:
         return datetime.fromisoformat(normalized)
     except (ValueError, TypeError):
         return datetime.now()
+
+
+def _event_document(event: Dict[str, Any], calendar_id: str) -> Document:
+    """Build the canonical document for one Calendar event resource."""
+    evt_id: str = event.get("id", "")
+    summary: str = event.get("summary", "")
+    organizer: Dict[str, Any] = event.get("organizer", {})
+    organizer_email: str = organizer.get("email", "")
+    attendees: List[Dict[str, Any]] = event.get("attendees", [])
+    participant_emails: List[str] = [
+        item.get("email", "") for item in attendees if item.get("email")
+    ]
+    self_status = ""
+    for attendee in attendees:
+        if attendee.get("self"):
+            self_status = attendee.get("responseStatus", "")
+            break
+    return Document(
+        doc_id=f"gcalendar:{evt_id}",
+        source="gcalendar",
+        doc_type="event",
+        content=_format_event(event),
+        title=summary,
+        author=organizer_email,
+        participants=participant_emails,
+        timestamp=_parse_event_timestamp(event),
+        url=event.get("htmlLink"),
+        metadata={
+            "calendar_id": calendar_id,
+            "event_id": evt_id,
+            "response_status": self_status,
+        },
+    )
+
+
+def _rfc3339(value: datetime) -> str:
+    """Format a datetime as an RFC3339 UTC timestamp accepted by Calendar."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # ---------------------------------------------------------------------------
@@ -376,45 +423,9 @@ class GCalendarConnector(BaseConnector):
                 events: List[Dict[str, Any]] = events_resp.get("items", [])
 
                 for event in events:
-                    evt_id: str = event.get("id", "")
-                    if not evt_id:
+                    if not event.get("id"):
                         continue
-
-                    summary: str = event.get("summary", "")
-                    organizer: Dict[str, Any] = event.get("organizer", {})
-                    organizer_email: str = organizer.get("email", "")
-                    attendees: List[Dict[str, Any]] = event.get("attendees", [])
-                    participant_emails: List[str] = [
-                        a.get("email", "") for a in attendees if a.get("email")
-                    ]
-                    timestamp = _parse_event_timestamp(event)
-                    html_link: Optional[str] = event.get("htmlLink")
-
-                    content = _format_event(event)
-
-                    # Find the self-attendee's response status
-                    self_status = ""
-                    for att in attendees:
-                        if att.get("self"):
-                            self_status = att.get("responseStatus", "")
-                            break
-
-                    doc = Document(
-                        doc_id=f"gcalendar:{evt_id}",
-                        source="gcalendar",
-                        doc_type="event",
-                        content=content,
-                        title=summary,
-                        author=organizer_email,
-                        participants=participant_emails,
-                        timestamp=timestamp,
-                        url=html_link,
-                        metadata={
-                            "calendar_id": calendar_id,
-                            "event_id": evt_id,
-                            "response_status": self_status,
-                        },
-                    )
+                    doc = _event_document(event, calendar_id)
                     synced += 1
                     yield doc
 
@@ -436,6 +447,78 @@ class GCalendarConnector(BaseConnector):
         if not token:
             raise RuntimeError("Google Calendar token missing")
         return token
+
+    def list_events(
+        self,
+        *,
+        calendar_id: str = "primary",
+        time_min: Optional[datetime] = None,
+        time_max: Optional[datetime] = None,
+        query: str = "",
+        max_results: int = 20,
+    ) -> List[Document]:
+        """Return a bounded, optionally time-bounded event list.
+
+        This is the read operation behind NICO's Calendar tools. It uses the
+        same API helper and document schema as bulk sync.
+        """
+        if not self.is_connected():
+            raise RuntimeError(
+                "Google Calendar is not authenticated. "
+                "Run `nico connect gcalendar` first."
+            )
+        limit = max(1, min(int(max_results), 250))
+        response = call_with_refresh(
+            _gcal_api_events_list,
+            self._credentials_path,
+            calendar_id,
+            time_min=_rfc3339(time_min) if time_min else None,
+            time_max=_rfc3339(time_max) if time_max else None,
+            query=str(query or "").strip() or None,
+            max_results=limit,
+        )
+        documents: List[Document] = []
+        for event in response.get("items", []):
+            if not event.get("id"):
+                continue
+            documents.append(_event_document(event, calendar_id))
+            if len(documents) >= limit:
+                break
+        return documents
+
+    def upcoming_events(
+        self,
+        *,
+        days: int = 1,
+        calendar_id: str = "primary",
+        max_results: int = 20,
+    ) -> List[Document]:
+        """Return events from now through the next *days* days."""
+        span = max(1, min(int(days), 30))
+        now = datetime.now(timezone.utc)
+        return self.list_events(
+            calendar_id=calendar_id,
+            time_min=now,
+            time_max=now + timedelta(days=span),
+            max_results=max_results,
+        )
+
+    def search_events(
+        self,
+        query: str,
+        *,
+        calendar_id: str = "primary",
+        max_results: int = 20,
+    ) -> List[Document]:
+        """Search one calendar's events by free-text query."""
+        cleaned = str(query or "").strip()
+        if not cleaned:
+            raise ValueError("A Calendar search query is required.")
+        return self.list_events(
+            calendar_id=calendar_id,
+            query=cleaned,
+            max_results=max_results,
+        )
 
     def accept_event(self, event_id: str, calendar_id: str = "primary") -> None:
         """Accept a calendar invite by setting responseStatus to 'accepted'."""

@@ -21,10 +21,10 @@
 
 | Level | Scope | NICO status |
 |---|---|---|
-| 1. Unit | identity, persona, config, risk classification, decision flow, memory scopes/ranking, wake word, hotkey parsing, model fit/lifecycle, desktop path/screen policy, browser URL/request/download/form policy, research citation parsing | **Covered** — 218 tests in `tests/nico/` |
-| 2. Integration | config → profile → gateway → executor; CLI → gateway; memory → CLI; voice → STT/TTS/gateway; model engine → fit → gateway → persistence; agents → lifecycle; desktop tools/CLI → gateway → Windows operations; browser/web → gateway → executor → real Chromium/search | **Covered** — `test_config.py`, `test_health_cli.py`, `test_gateway_bypass.py`, `test_memory.py`, `test_voice.py`, `test_models.py`, `test_desktop.py`, `test_browser_guard.py`, `test_research.py` |
-| 3. Security | denial, expiry, replay, cross-agent reuse, revocation, fail-closed, critical confirmation, credential rejection, speech-output gating, desktop executable/sensitive-path refusal, browser SSRF/redirect/subresource blocking, download cancellation, form-field and screenshot-path guards, injection fencing | **Covered** — 12 adversarial tests in `test_gateway_bypass.py` + 24 in `test_gateway.py` + 9 privacy tests in `test_memory.py` + 2 voice-output gating tests + 10 desktop policy tests + 26 browser/research tests |
-| 4. End-to-end workflows | speak/ask/research/email/calendar/GitHub/WhatsApp/shopping/Home Assistant/mobile | **Partial** — `nico about`, `nico health`, `nico permissions`, model status/switch/pull-gate/unload, a local-model question, a voice turn (synthesized → transcribed → model → spoken), a two-tool orchestration task, live Windows desktop info/windows/screen/open-gate runs, a real Chromium page load with DOM/download/SSRF guards, and a live 3-source `nico web research` run are executed; the external-account workflows are not |
+| 1. Unit | identity, persona, config, risk classification, decision flow, memory scopes/ranking, wake word, hotkey parsing, model fit/lifecycle, desktop path/screen policy, browser URL/request/download/form policy, research citation parsing, Google query/id validation and document shaping | **Covered** — 241 tests in `tests/nico/` |
+| 2. Integration | config → profile → gateway → executor; CLI → gateway; memory → CLI; voice → STT/TTS/gateway; model engine → fit → gateway → persistence; agents → lifecycle; desktop tools/CLI → gateway → Windows operations; browser/web → gateway → executor → real Chromium/search; Google tools/CLI → gateway → connectors (mocked APIs) | **Covered** — `test_config.py`, `test_health_cli.py`, `test_gateway_bypass.py`, `test_memory.py`, `test_voice.py`, `test_models.py`, `test_desktop.py`, `test_browser_guard.py`, `test_research.py`, `test_google.py` |
+| 3. Security | denial, expiry, replay, cross-agent reuse, revocation, fail-closed, critical confirmation, credential rejection, speech-output gating, desktop executable/sensitive-path refusal, browser SSRF/redirect/subresource blocking, download cancellation, form-field and screenshot-path guards, injection fencing, Google write approval and read/write risk tiers | **Covered** — 12 adversarial tests in `test_gateway_bypass.py` + 24 in `test_gateway.py` + 9 privacy tests in `test_memory.py` + 2 voice-output gating tests + 10 desktop policy tests + 26 browser/research tests + 4 Google gateway/security tests |
+| 4. End-to-end workflows | speak/ask/research/email/calendar/GitHub/WhatsApp/shopping/Home Assistant/mobile | **Partial** — `nico about`, `nico health`, `nico permissions`, model status/switch/pull-gate/unload, a local-model question, a voice turn (synthesized → transcribed → model → spoken), a two-tool orchestration task, live Windows desktop info/windows/screen/open-gate runs, a real Chromium page load with DOM/download/SSRF guards, a live 3-source `nico web research` run, and offline Google tool/gateway workflows are executed; live Google OAuth and the other external-account workflows are not |
 | 5. System | start the whole assistant and use it | **Partial** — CLI entry point, health checks and a hands-free voice loop; no mobile, no Home Assistant |
 | 6. Recovery | restart, crash, network loss, approval persistence | **Partial** — approvals persist in SQLite and expire correctly (unit-tested); no restart/offline workstation test |
 | 7. Performance | latency, RAM/CPU of local inference | **Not measured** — no benchmark run recorded |
@@ -34,11 +34,11 @@
 
 | Category | Count | Where |
 |---|---|---|
-| Passed | 218 | `tests/nico` |
+| Passed | 241 | `tests/nico` |
 | Failed | 0 | — |
 | Skipped | 0 (within `tests/nico`) | — |
 | Blocked | 0 | — |
-| Not executed | human-voice wake-word session, barge-in, browser uploads/CAPTCHA/login, live GUI screenshot, mobile, OAuth, Home Assistant, performance, encrypted-at-rest memory | listed as external dependencies |
+| Not executed | human-voice wake-word session, barge-in, browser uploads/CAPTCHA/login, live GUI screenshot, mobile, live Google OAuth/API calls, Home Assistant, performance, encrypted-at-rest memory | listed as external dependencies |
 
 Existing foundation suites (regression evidence):
 
@@ -50,6 +50,7 @@ Existing foundation suites (regression evidence):
 | With NICO changes, same suites (Phase 5) | 61 | 2,791 | 188 |
 | With NICO changes, same suites (Phase 6) | 61 | 2,799 | 188 |
 | With NICO changes, same suites (Phase 7) | 61 | 2,799 | 188 |
+| With NICO changes, same suites (Phase 8) | 61 | 2,808 | 188 |
 | Unmodified `6cb61b9` (`tests/memory tests/tools`) | 41 | 1,208 | 59 |
 | With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
@@ -86,6 +87,11 @@ uv run python -m playwright install chromium
 uv run nico web search "query"          # gated web search
 uv run nico web fetch https://example.com
 uv run nico web research "query"        # numbered, cited report
+uv run nico connect gmail               # Google OAuth (also gcalendar/gdrive/google_tasks)
+uv run nico google gmail search "is:unread"
+uv run nico google calendar upcoming --days 7
+uv run nico google drive search "quarterly report"
+uv run nico google tasks list
 ```
 
 ## Security test checklist (Phase 2)
@@ -188,6 +194,22 @@ uv run nico web research "query"        # numbered, cited report
 | Empty search never invents a source list | `test_empty_report_does_not_invent_claims` |
 | Search/fetch/research run through the executor/gateway | `test_research_runs_through_the_gated_tool`, `test_cli_web_research_prints_markdown`, `test_cli_web_research_json` |
 
+## Google Workspace test checklist (Phase 8)
+
+| Requirement | Test |
+|---|---|
+| Google reads are bounded and validated | `test_gmail_search_validates_and_bounds`, `test_document_to_dict_bounds_content_and_is_json_safe` |
+| No connector call occurs without an authenticated account | `test_missing_google_connection_is_explicit`; live `nico google gmail search` refusal |
+| Archive is medium and never runs before approval | `test_medium_archive_is_denied_before_the_tool_body_runs` |
+| One approval authorizes exactly one write | `test_approved_archive_executes_once` |
+| Trash is high and RSVP is medium | `test_trash_and_calendar_response_have_their_own_risk_tiers` |
+| Invalid ids/queries never reach a connector | `test_gmail_search_rejects_invalid_queries`, `test_trash_tool_validation_never_reaches_connector` |
+| Google output is fenced as untrusted | `test_google_tool_output_is_external_and_injection_fenced` |
+| Drive query wrapping and operator pass-through are correct | `test_drive_plain_query_is_wrapped_and_escaping_is_applied`, `test_drive_operator_query_passes_through` |
+| Google Docs export and binary files are refused | `test_drive_read_exports_a_google_document`, `test_drive_read_refuses_binary_types` |
+| Completed tasks are excluded by default | `test_tasks_list_excludes_completed_by_default` |
+| The CLI exposes all four Google groups | live `nico google --help` |
+
 ## Known testing limitations on this host
 
 - No Rust toolchain → PyO3 capability backend and Tauri desktop cannot be built
@@ -203,7 +225,10 @@ uv run nico web research "query"        # numbered, cited report
   tree). NICO memory uses the Python JSONL fact store, so it is unaffected;
   embedding-backed semantic recall therefore needs a caller-supplied scorer.
 - No Google/GitHub/WhatsApp/Home Assistant accounts or instances → those
-  workflows remain external acceptance dependencies.
+  workflows remain external acceptance dependencies. Google OAuth, live
+  mailbox/calendar/drive/tasks reads and the approved write paths were not
+  executed against Google; only offline connector/API mocks and gateway flows
+  were verified.
 - Windows desktop support captures the primary monitor only, does not click,
   type, focus or move windows, and does not request UAC elevation. The safe
   document-open path is unit-tested; acceptance launched no GUI document.

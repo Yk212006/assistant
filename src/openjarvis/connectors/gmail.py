@@ -606,6 +606,38 @@ class GmailConnector(BaseConnector):
             _gmail_api_modify_message, msg_id, remove_labels=["INBOX"]
         )
 
+    def search_messages(
+        self, query: str, *, max_results: int = 20
+    ) -> List[Document]:
+        """Return messages matching a Gmail search query.
+
+        Gmail's search syntax is passed through unchanged. The connector's
+        existing ``sync`` path owns pagination, message decoding and token
+        refresh; this method only bounds the number of documents materialized
+        for a one-shot search.
+        """
+        cleaned = str(query or "").strip()
+        if not cleaned:
+            raise ValueError("A Gmail search query is required.")
+        limit = max(1, min(int(max_results), 100))
+        if not self.is_connected():
+            raise RuntimeError(
+                "Gmail is not authenticated. Run `nico connect gmail` first."
+            )
+
+        documents: List[Document] = []
+        iterator = self.sync(query_extra=cleaned)
+        try:
+            for document in iterator:
+                documents.append(document)
+                if len(documents) >= limit:
+                    break
+        finally:
+            close = getattr(iterator, "close", None)
+            if callable(close):
+                close()
+        return documents
+
     def sync_status(self) -> SyncStatus:
         """Return sync progress from the most recent :meth:`sync` call."""
         return SyncStatus(

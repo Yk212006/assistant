@@ -35,6 +35,7 @@ _BUILTIN_TOOL_MODULES = (
     "skill_manage",
     "file_write",
     "desktop",
+    "google",
     "apply_patch",
     "git_tool",
     "db_query",

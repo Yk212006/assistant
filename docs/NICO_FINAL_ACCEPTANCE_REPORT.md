@@ -1,8 +1,9 @@
 # NICO Final Acceptance Report
 
-**Verdict: NOT RELEASE-READY.** Phases 0–7 are implemented, tested and verified
-on this machine (voice, model orchestration, the Windows desktop surface and
-browser/research on their local surfaces). Phases 8–15 are not implemented.
+**Verdict: NOT RELEASE-READY.** Phases 0–8 are implemented and tested
+(voice, model orchestration, the Windows desktop surface, browser/research and
+Google Workspace on their local/offline surfaces). Phases 9–15 are not
+implemented, and live Google OAuth/API acceptance remains blocked.
 The launch checklist in the assignment therefore cannot be satisfied yet, and
 this report does not claim otherwise.
 
@@ -24,9 +25,10 @@ this report does not claim otherwise.
 | 5 Local AI orchestration | **Complete (local surface)** | 13 model lifecycle tests + live gated switch/pull/unload + real two-tool orchestration | 0 | 0 | real large-model download, adaptive selection, native ReAct reliability |
 | 6 | Windows desktop automation | **Complete (Windows local surface)** | desktop policy tests + live info/windows/screen/approval/refusal runs | 0 | 0 | mouse/keyboard injection, multi-monitor, UAC |
 | 7 | Browser automation & research | **Complete (local surface)** | 26 browser/research tests + live Chromium/DOM/download/SSRF/screenshot and 3-source research runs | 0 | 0 | uploads, CAPTCHA/login, persistent profiles, GUI screenshot, model-synthesized prose |
-| 8–15 | **Not implemented** | — | — | — | listed in §6 |
+| 8 | Google productivity | **Partial (offline)** | 23 NICO Google tests + 7 connector-operation tests + live CLI help/not-connected refusal | 0 | 0 | live OAuth/API account, email send (deliberately absent) |
+| 9–15 | **Not implemented** | — | — | — | listed in §6 |
 
-NICO suite: **218 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
+NICO suite: **241 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
 
 Regression parity (same suites, same machine):
 
@@ -38,6 +40,7 @@ Regression parity (same suites, same machine):
 | With NICO changes, same suites (Phase 5) | 61 | 2,791 | 188 |
 | With NICO changes, same suites (Phase 6) | 61 | 2,799 | 188 |
 | With NICO changes, same suites (Phase 7) | 61 | 2,799 | 188 |
+| With NICO changes, same suites (Phase 8) | 61 | 2,808 | 188 |
 | Unmodified `6cb61b9` (`memory tools`) | 41 | 1,208 | 59 |
 | With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
@@ -96,6 +99,11 @@ this host, exactly as it did in the baseline.
 | Download guard (live) | click a `data:` download link | download cancelled and recorded (`blocked_download_count: 1`) |
 | Browser screenshot (live) | navigate `https://example.com`, `BrowserScreenshotTool(path=…)` | success, 35,482-byte PNG written to the temp directory |
 | Citation research (live) | `nico web research "Python 3.13 release notes" --max-results 3` | report with three numbered sources and matching source list |
+| Google CLI surface (live) | `nico google --help` | gmail/calendar/drive/tasks groups registered |
+| Google not-connected path (live) | `nico google gmail search "is:unread"` | exit 1, "gmail is not connected. Run `nico connect gmail` first." |
+| Google gateway denial (offline) | `tests/nico/test_google.py::test_medium_archive_is_denied_before_the_tool_body_runs` | pending medium approval, connector archive list remains empty |
+| Google approval + replay (offline) | `test_approved_archive_executes_once` | one archive after approval, replay denied |
+| Google output fencing (offline) | `test_google_tool_output_is_external_and_injection_fenced` | `[UNTRUSTED EXTERNAL CONTENT]`, `injection_flagged=high` |
 
 ## 3. Files created / modified
 
@@ -105,6 +113,8 @@ Created:
   `cli.py`, `memory.py`, `voice.py`, `voice_session.py`, `models.py`,
   `desktop.py`, `research.py`
 - `src/openjarvis/tools/desktop.py`, `src/openjarvis/cli/desktop_cmd.py`
+- `src/openjarvis/nico/google.py`, `src/openjarvis/tools/google.py`,
+  `src/openjarvis/cli/google_cmd.py`
 - `src/openjarvis/security/permission_gateway.py`, `security/memory_privacy.py`,
   `security/browser_guard.py`
 - `src/openjarvis/cli/web_cmd.py`
@@ -112,6 +122,7 @@ Created:
   `test_identity.py`, `test_config.py`, `test_health_cli.py`, `test_memory.py`,
   `test_voice.py`, `test_models.py`, `test_desktop.py`, `test_browser_guard.py`,
   `test_research.py`
+- `tests/nico/test_google.py`, `tests/connectors/test_google_operations.py`
 - `docs/NICO_BASELINE_AUDIT.md`, `NICO_ARCHITECTURE.md`, `NICO_FEATURE_MATRIX.md`,
   `NICO_IMPLEMENTATION_ROADMAP.md`, `NICO_TEST_STRATEGY.md`, this report
 
@@ -146,6 +157,14 @@ Modified (additive, no behaviour change unless `[nico]` is enabled):
 - `src/openjarvis/security/permission_gateway.py` — `browser_screenshot` is medium (it writes a file)
 - `src/openjarvis/cli/__init__.py` — `web` command registration
 - `src/openjarvis/security/__init__.py` — lazy `BrowserGuard`/`NicoBrowserError` exports
+- `src/openjarvis/connectors/gmail.py` — bounded `search_messages`
+- `src/openjarvis/connectors/gcalendar.py` — bounded event listing/search and shared event-document shaping
+- `src/openjarvis/connectors/gdrive.py` — Drive search, text export/download and binary refusal
+- `src/openjarvis/connectors/google_tasks.py` — bounded task listing with completed filtering
+- `src/openjarvis/security/permission_gateway.py` — Google read/write risk tiers
+- `src/openjarvis/security/capabilities.py` — canonical `network:fetch` floor for Google tools
+- `src/openjarvis/security/data_boundary_audit.py` — all nine Google tools are connector-network surfaces
+- `src/openjarvis/cli/__init__.py`, `src/openjarvis/tools/__init__.py` — Google CLI/tool registration
 
 ## 4. Defects found and fixed during implementation
 
@@ -196,6 +215,10 @@ Implemented and adversarially tested:
   and screenshot destinations obey the file policy;
 - non-local browser/search output still passes through the real prompt-injection
   scanner and is fenced before it reaches a model;
+- Google reads are bounded and read-only; Gmail archive/Calendar RSVP are
+  medium, Gmail trash is high, and all three writes require explicit
+  confirmation. Google tool output is non-local and injection-fenced. No email
+  send or Drive-write operation exists;
 - local-only mode refuses cloud engines loudly instead of falling back.
 
 Residual risks (accepted for now, must be closed before release):
@@ -220,12 +243,16 @@ Residual risks (accepted for now, must be closed before release):
    complete download workflow; an approved save-to-allowed-directory flow is
    future work. Browser cookies/profiles are not persisted, so authenticated
    browsing and CAPTCHA/login flows were not exercised.
+7. Google Workspace has no live acceptance evidence: OAuth consent, real API
+   reads and the approved Gmail/Calendar writes were not run against Google.
+   The tools, risk tiers, denial/approval flow and injection fencing are
+   verified offline against mocked connector APIs.
 
 ## 6. External acceptance dependencies (not tested)
 
 | Dependency | Blocks |
 |---|---|
-| Google account + OAuth consent | Gmail, Calendar, Drive, Tasks (Phase 8) |
+| Google account + OAuth consent | live Gmail, Calendar, Drive and Tasks acceptance (Phase 8 implementation and offline tests are complete) |
 | Dedicated GitHub repository | GitHub workflows (Phase 9) |
 | Two WhatsApp accounts | WhatsApp integration (Phase 10) |
 | Home Assistant instance; Amazon/Flipkart accounts | Phases 11 |
@@ -265,6 +292,11 @@ python -m playwright install chromium  # browser binary
 uv run nico web search "query"         # gated search results
 uv run nico web fetch https://example.com
 uv run nico web research "query" --max-results 5
+uv run nico connect gmail                # shared Google OAuth; also gcalendar/gdrive/google_tasks
+uv run nico google gmail search "is:unread"
+uv run nico google calendar upcoming --days 7
+uv run nico google drive search "quarterly report"
+uv run nico google tasks list
 ```
 
 To enable NICO permanently, add to `%USERPROFILE%\.openjarvis\config.toml`:
@@ -302,7 +334,7 @@ Without `[nico]`, `jarvis` behaves exactly as before.
 
 ## 8. Remaining work (in order)
 
-Phase 8 Google → 9 GitHub → 10 WhatsApp → 11 shopping/Home Assistant → 12
+Phase 9 GitHub → 10 WhatsApp → 11 shopping/Home Assistant → 12
 autonomy → 13 mobile → 14 remote/backup → 15 installer and release packaging.
 Details and dependencies: `NICO_IMPLEMENTATION_ROADMAP.md`. Phase 5's remaining
 local gaps are listed in §1 and the roadmap: a real large-model download,

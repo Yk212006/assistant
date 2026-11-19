@@ -290,11 +290,50 @@ user-approved save flow. Citation research does not synthesize prose with the
 local model; it produces a source-grounded report from search results and
 optional extracted text.
 
-## Phase 8 — Google productivity
+## Phase 8 — Google productivity  ✅ complete (local surface)
 
-Plan: use `jarvis connect gdrive` OAuth, map Gmail/Calendar/Drive/Tasks tools
-to the gateway (`channel:send` = high, deletes = critical/high), test with a
-dedicated account. Blocked: requires user OAuth consent.
+Implemented:
+
+- `openjarvis/nico/google.py` — validated operations over the existing Google
+  connectors: bounded Gmail search; upcoming/search Calendar events;
+  accept/decline invitation; Drive metadata search and text-like document
+  reads; task listing. No email-send or Drive-write operation was added.
+- `openjarvis/tools/google.py` — nine registered tools
+  (`google_gmail_search`, `google_gmail_archive`, `google_gmail_trash`,
+  `google_calendar_upcoming`, `google_calendar_search`,
+  `google_calendar_respond`, `google_drive_search`, `google_drive_read`,
+  `google_tasks_list`) with external-output injection fencing.
+- Gateway tiers: all reads are **read-only** and auto-approved by the default
+  `low` ceiling; archive and Calendar RSVP are **medium**; Gmail trash is
+  **high**. Archive, trash and RSVP also set `requires_confirmation`, so no
+  write path runs without an explicit approval even outside the NICO profile.
+- `nico google gmail {search,archive,trash}`, `nico google calendar
+  {upcoming,search,respond}`, `nico google drive {search,read}` and `nico
+  google tasks list`. Every command dispatches through `ToolExecutor`, so the
+  same gateway and capability checks apply as an agent call.
+- Connector additions: `GmailConnector.search_messages`, `list_events`,
+  `upcoming_events`, `search_events`, `GDriveConnector.search_files`,
+  `read_document`, and `GoogleTasksConnector.list_tasks`. The existing OAuth
+  scopes already cover the implemented reads plus Gmail modify and Calendar
+  RSVP; Drive remains read-only.
+- Data-boundary audit classifies all nine tools as connector-network surfaces.
+
+Acceptance evidence: 23 NICO Google tests plus 7 connector-operation tests
+(`tests/nico/test_google.py`, `tests/connectors/test_google_operations.py`)
+pass. They cover bounded queries, query escaping, connection refusal, binary
+Drive refusal, excluded completed tasks, gateway denial before the tool body,
+single-use approval then execution, write risk tiers and real prompt-injection
+fencing of email output. The combined NICO + Google connector + OAuth +
+data-boundary + connect-CLI run is **503 passed, 5 skipped**; NICO alone is
+**241 passed**. Regression is the same **61 failed / 2,808 passed / 188
+skipped** (the nine extra passes are the new tools' audit checks). The live
+CLI run showed `nico google --help` and a clean
+`gmail is not connected. Run `nico connect gmail` first.` refusal.
+
+Not done: no live Google OAuth consent or API call was executed because no
+Google account/client credentials were provided on this host. Consequently no
+real mailbox read, archive, trash, Calendar RSVP, Drive read or Tasks list was
+verified. Gmail send is deliberately absent rather than approximated.
 
 ## Phase 9 — GitHub integration
 

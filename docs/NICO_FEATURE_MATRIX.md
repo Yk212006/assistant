@@ -16,7 +16,7 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | 5 | Local AI orchestration | **Done** (local surface) | `nico/models.py` discovery/pull/switch/unload with gateway tiers and a RAM/VRAM fit guard; `orchestrator` and `native_react` refuse missing/oversized models before inference; 13 lifecycle tests; live gated switch/pull, live unload, and a real two-tool `qwen2.5:3b` orchestration (391 → 410) |
 | 6 | Windows automation | **Done** (Windows local surface) | `nico/desktop.py` + `tools/desktop.py` + `nico desktop {info,windows,screen,open}`; read-only inspection, gateway-gated screen/open actions, opt-in screen awareness, executable/sensitive-path refusals; 192 NICO tests and live capture/approval runs |
 | 7 | Browser automation & research | **Done** (local surface) | Playwright/Chromium installed; `security/browser_guard.py` URL/request/download/form guards; `nico/research.py` + `nico web {search,fetch,research}` citation reports; 218 NICO tests, live Chromium navigation/DOM/download/SSRF/screenshot and live 3-source research run |
-| 8 | Google productivity | Foundation only | `connectors/`, `channel-gmail` extra, `jarvis connect gdrive` exist; OAuth needs a user account — not tested |
+| 8 | Google productivity | **Partial** | `nico/google.py`, nine gateway tools and `nico google …` commands over the existing OAuth connectors; 30 Google tests pass; live OAuth/API run blocked by no Google consent on this host |
 | 9 | GitHub integration | Foundation only | `tools/git_tool.py`, GitHub-facing skills/CLI exist; no dedicated-repository test run |
 | 10 | WhatsApp | Foundation only | `channels/whatsapp_baileys_bridge` exists; dual-account architecture not built or tested |
 | 11 | Shopping & Home Assistant | Not started | No Amazon/Flipkart or Home Assistant integration in the foundation |
@@ -96,10 +96,20 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | Research reports use stable numeric citations and deduplicated sources | `test_parse_results_numbers_and_deduplicates_sources`, `test_report_has_stable_citation_numbers`; live 3-source `nico web research` run |
 | Research never invents a bibliography when search is empty | `test_empty_report_does_not_invent_claims` |
 | Search/fetch/research run through the gateway and tool executor | `test_research_runs_through_the_gated_tool`, `test_cli_web_research_prints_markdown` |
+| Google reads are read-only and bounded | `test_gmail_search_validates_and_bounds`, `test_document_to_dict_bounds_content_and_is_json_safe`, connector `list_events`/`search_files` tests |
+| Gmail archive is medium and denied before the tool body without approval | `test_medium_archive_is_denied_before_the_tool_body_runs` |
+| An approved Gmail archive runs once and a replay is denied | `test_approved_archive_executes_once` |
+| Gmail trash is high and Calendar RSVP is medium | `test_trash_and_calendar_response_have_their_own_risk_tiers` |
+| Google writes cannot run without explicit confirmation outside NICO | `requires_confirmation=True` on archive/trash/respond; tests exercise direct denial |
+| Google output is treated as untrusted and injection-fenced | `test_google_tool_output_is_external_and_injection_fenced` |
+| Missing Google credentials fail with the exact connect command | `test_missing_google_connection_is_explicit`, live `nico google gmail search` refusal |
+| Drive binary files are refused; Google Docs export as text | `test_drive_read_exports_a_google_document`, `test_drive_read_refuses_binary_types` |
+| Completed Tasks are excluded by default | `test_tasks_list_excludes_completed_by_default` |
+| `nico google …` is registered on the shared CLI | live `nico google --help` (gmail/calendar/drive/tasks groups) |
 
 ## Not claimed
 
-No phase beyond 7 is NICO-complete. Nothing in the matrix above is marked
+No phase beyond 8 is NICO-complete. Nothing in the matrix above is marked
 "Done" on the strength of a file existing: every Done row has an executed test
 or an executed command behind it. External-account and mobile rows remain
 external acceptance dependencies. Voice is marked Done for the local surface
@@ -113,4 +123,7 @@ the local policy/research surface only: downloads are always blocked rather
 than a user-approved save flow, uploads and CAPTCHA/login automation are not
 implemented, cookies/profiles are not persisted, and the live acceptance run
 exercised navigation, DOM guards, subresource blocking, downloads and research
-but not a GUI screenshot.
+but not a GUI screenshot. Google is marked Partial: policy, CLI, connector
+operations, gateway denials/approvals and injection fencing are tested offline,
+but no live OAuth consent or Google API request was possible without a user
+account and client credentials.

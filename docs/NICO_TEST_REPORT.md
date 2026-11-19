@@ -8,7 +8,7 @@ Host: Windows 11, `.venv` Python 3.11.9
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-792 passed, 3 skipped in 47.68s
+801 passed, 3 skipped in 38.36s
 ```
 
 ```
@@ -22,7 +22,7 @@ All checks passed!
 
 | Metric | Baseline (pre-work) | Final |
 |---|---|---|
-| Passed | 651 | **792** |
+| Passed | 651 | **801** |
 | Failed | 0 | **0** |
 | Skipped | 3 | 3 |
 | Ruff errors in touched packages | clean | clean |
@@ -48,9 +48,9 @@ was deleted, weakened, skipped or xfailed in this session.
 | `tests/nico/test_briefing.py` | 10 | 08:00–00:00 window, wrapped quiet hours, hourly gating, non-padded empty hour, cron registration, allow-list delivery |
 | `tests/nico/test_home_assistant_automations.py` | 7 | Automation list/save/delete, shape validation, shell/restart refusal, risk tiers |
 | `tests/nico/test_price_watch.py` | 9 | Price capture, history, drops, target met, pause, cart plan totals, missing URLs, no-order guarantee |
-| `tests/nico/test_recovery.py` | 9 | Health probe, restart once, cooldown, bounded retries, journal, stop flag, URL validation, CLI surface |
+| `tests/nico/test_recovery.py` | 18 | Health probe, restart once, non-default port reuse in the restart command, host/port parsing (default, https, IPv6), failed attempts consuming the budget, journal, stop flag, URL validation, CLI surface |
 | `tests/nico/test_model_select.py` | 12 | Complexity/size/context/fit scoring, preference and loaded-model bias, concurrency, critical-resource refusal, monitor thresholds/thread |
-| **Total new** | **141** | 651 + 141 = 792 |
+| **Total new** | **150** | 651 + 150 = 801 |
 
 Existing suites that were extended rather than replaced:
 `test_github.py`, `test_home_assistant.py`, `test_shopping.py` — expectations
@@ -96,6 +96,12 @@ were widened to include the new tools and their true risk tiers.
    still starting. The supervisor now waits for readiness after a restart
    before judging the result, and treats a successful probe as healthy for
    every following tick.
+10. **The watchdog restarted on the configured port, not the watched one.**
+   `nico start` was invoked without `--host/--port`, so watching port 8898
+   would have restarted on 8000 and the probe would never recover. Restarts
+   now reuse the host and port from the watched URL; tests cover the
+   restart command, the `subprocess` arguments, port defaults, https and
+   IPv6, and a live kill/restart on 8898.
 
 ## What was not run
 

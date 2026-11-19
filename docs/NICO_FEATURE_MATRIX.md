@@ -45,7 +45,7 @@ an external account or hardware.
 | PWA backend: auth, chat, dashboard, history | **LIVE VERIFIED** (web leg) | Real server: 401/403 checks, 11 health checks, `qwen2.5:3b` reply `PWA OK`, replayed history; 3 tests |
 | HTTPS mobile transport | **PASS** (test harness LIVE VERIFIED) | `nico/tls.py`, real TLS `/healthz` round-trip |
 | Hourly 08:00–00:00 briefings | **PASS** (build/schedule) / **ACCOUNT REQUIRED** (WhatsApp delivery) | `nico/briefing.py`, 10 tests, live status command |
-| Server daemon reliability and crash recovery | **LIVE VERIFIED** | `nico start/status/stop` on `/health` 200; `nico watchdog` restarted a killed daemon in 20 s; journal + budget; 9 tests |
+| Server daemon reliability and crash recovery | **LIVE VERIFIED** | `nico start/status/stop` on `/health` 200; `nico watchdog` restarted a killed daemon in 20 s; journal + budget; 18 tests |
 | Home Assistant automation CRUD | **HARDWARE REQUIRED** | 7 new tests; shell/restart refusal; `nico home automations/automation-save/automation-delete` |
 | Shopping wishlist, price history, cart plan | **ACCOUNT REQUIRED** | `nico/price_watch.py`, 9 tests; no checkout tool by design |
 | Native iOS/Android apps | **NOT IMPLEMENTED** (out of scope) | Requirement is PWA + WhatsApp only |
@@ -53,7 +53,7 @@ an external account or hardware.
 | Telephony/SMS fallback | **NOT IMPLEMENTED** | No compliant provider selected/authorized |
 | Cloud model providers | **PARTIAL** (existing, off by default) | `local_only=true`; untested here by design |
 
-Totals for this branch: `tests/nico` **792 passed, 3 skipped**; `ruff check`
+Totals for this branch: `tests/nico` **801 passed, 3 skipped**; `ruff check`
 and `ruff format --check` clean on the touched packages.
 
 ## Verified NICO capabilities

@@ -29,7 +29,7 @@ Status vocabulary is the one required by the assignment: **PASS**,
 | 14 | Remote transport security | **PASS** (TLS) / **HARDWARE REQUIRED** (Tailscale client) | Self-signed certificate with SANs, TLS 1.2+, HTTPS server, real HTTPS `/healthz` round-trip in tests |
 | 15 | Security & RBAC | **PASS** | Six roles, inheritance, allow/deny globs, integration grants, revocation, lockdown, audit, gateway enforcement; 14 tests |
 | 16 | Backup, SSD, power | **PASS** (schedule/simulation) / **HARDWARE REQUIRED** (UPS, SSD) | Scheduled backups with verify/rotate, power monitoring with dry-run shutdown and SQLite checkpoint; 11 tests |
-| 17 | Windows service & reliability | **LIVE VERIFIED** (recovery) / **HARDWARE REQUIRED** (cold boot, soak) | Server extra installed additively; `start/status/stop` live on `/health` 200; killed daemon restarted by `nico watchdog` in 20 s; 9 tests |
+| 17 | Windows service & reliability | **LIVE VERIFIED** (recovery) / **HARDWARE REQUIRED** (cold boot, soak) | Server extra installed additively; `start/status/stop` live on `/health` 200; killed daemon restarted by `nico watchdog` in 20 s; restarts reuse the watched host/port; 18 tests |
 | 18 | Dashboard & management UI | **PASS** | Dashboard endpoint returns live model/system/health/approvals/scheduler/backup/integration/security data; every exposed control maps to an existing CLI/API action |
 | 19 | Installer & deployment | **PASS** (existing) / **HARDWARE REQUIRED** (clean machine) | `nico install status/apply/uninstall/update`, `nico doctor`, daemon `start/stop/status`, `nico backup` restore already implemented and tested; no clean-machine rehearsal |
 

@@ -172,7 +172,7 @@ successfully against real state.
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-792 passed, 3 skipped in 47.68s
+801 passed, 3 skipped in 38.36s
 
 ## 9b. Mobile PWA backend — LIVE VERIFIED (web leg)
 
@@ -243,5 +243,11 @@ The first watchdog version counted a failed `nico start` ("already running"
 while the server was still booting) as an error on the next tick. It now waits
 for readiness after a restart before judging the result; the journal above is
 from the corrected run.
+
+A second live run watched `http://127.0.0.1:8898`, killed the daemon and
+confirmed the replacement came back on 8898 (`nico status` reported
+`http://127.0.0.1:8898`, journal one restart, health 200 after 26 s).
+Restarts now pass `--host`/`--port` parsed from the watched URL, so a
+non-default port no longer falls back to the configured default.
 
 Not live: cold boot, power-loss recovery and a multi-hour soak.

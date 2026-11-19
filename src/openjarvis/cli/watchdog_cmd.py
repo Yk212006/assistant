@@ -3,32 +3,25 @@
 from __future__ import annotations
 
 import json
-from typing import Any
 
 import click
 
-
-def _config() -> Any:
-    from openjarvis.core.config import load_config
-
-    return load_config()
-
-
-def _server_url(config: Any) -> str:
-    server = getattr(config, "server", None)
-    host = str(getattr(server, "host", "127.0.0.1") or "127.0.0.1")
-    port = int(getattr(server, "port", 8000) or 8000)
-    if host in {"0.0.0.0", "::"}:
-        host = "127.0.0.1"
-    return f"http://{host}:{port}"
+from openjarvis.cli.daemon_cmd import _bound_address, _server_url
+from openjarvis.nico.recovery import (
+    DEFAULT_INTERVAL,
+    DEFAULT_MAX_RESTARTS,
+    RecoverySupervisor,
+)
 
 
 @click.command("watchdog")
 @click.option(
-    "--url", default="", help="Server base URL; defaults to server.host/port."
+    "--url", default="", help="Server base URL; defaults to the running/configured one."
 )
-@click.option("--interval", type=float, default=15.0, show_default=True)
-@click.option("--max-restarts", type=int, default=10, show_default=True)
+@click.option("--interval", type=float, default=DEFAULT_INTERVAL, show_default=True)
+@click.option(
+    "--max-restarts", type=int, default=DEFAULT_MAX_RESTARTS, show_default=True
+)
 @click.option("--once", is_flag=True, help="Probe once and exit.")
 @click.option("--json", "as_json", is_flag=True)
 def watchdog(
@@ -40,13 +33,11 @@ def watchdog(
 ) -> None:
     """Watch the server and restart it after a crash.
 
-    Uses `nico start` for the restart, so all normal launch checks still apply.
-    Stop the watchdog with Ctrl+C; it never stops the server itself.
+    Restarts go through `nico start` on the same host and port that is being
+    watched, so all normal launch checks still apply. Stop the watchdog with
+    Ctrl+C; it never stops the server itself.
     """
-    from openjarvis.nico.recovery import RecoverySupervisor
-
-    config = _config()
-    target = url or _server_url(config)
+    target = url or _server_url(*_bound_address())
     try:
         supervisor = RecoverySupervisor(target, max_restarts=max_restarts)
     except ValueError as exc:
@@ -65,7 +56,7 @@ def watchdog(
 
     click.echo(
         f"Watching {target} every {interval:g}s "
-        f"(max {max_restarts} restarts, journal at {supervisor._journal})"
+        f"(max {max_restarts} restarts, journal at {supervisor.journal})"
     )
     try:
         reports = supervisor.run(interval=interval)

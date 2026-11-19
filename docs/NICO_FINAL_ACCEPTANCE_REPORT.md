@@ -1,10 +1,11 @@
 # NICO Final Acceptance Report
 
-**Verdict: NOT RELEASE-READY.** Phases 0–10 are implemented and tested
+**Verdict: NOT RELEASE-READY.** Phases 0–11 are implemented and tested
 (voice, model orchestration, the Windows desktop surface, browser/research,
-Google Workspace, GitHub and WhatsApp on their local/offline surfaces).
-Phases 11–15 are not implemented, and live Google OAuth/API, GitHub API and
-WhatsApp account acceptance remain blocked.
+Google Workspace, GitHub, WhatsApp, Home Assistant and read-only shopping on
+their local/offline surfaces). Phases 12–15 are not implemented, and live
+Google OAuth/API, GitHub API, WhatsApp account and home/shopping service
+acceptance remain blocked.
 The launch checklist in the assignment therefore cannot be satisfied yet, and
 this report does not claim otherwise.
 
@@ -29,9 +30,10 @@ this report does not claim otherwise.
 | 8 | Google productivity | **Partial (offline)** | 23 NICO Google tests + 7 connector-operation tests + live CLI help/not-connected refusal | 0 | 0 | live OAuth/API account, email send (deliberately absent) |
 | 9 | GitHub integration | **Partial (offline)** | 34 NICO GitHub tests + 16 connector tests + live CLI help/not-connected refusal | 0 | 0 | live GitHub token/test repository |
 | 10 | WhatsApp | **Partial (policy + bridge)** | 41 NICO WhatsApp tests + compiled bridge with live QR handshake + live CLI/approval runs | 0 | 0 | linked WhatsApp account, live send/receive |
-| 11–15 | **Not implemented** | — | — | — | listed in §6 |
+| 11 | Shopping & Home Assistant | **Partial (offline)** | 53 NICO tests + 15 connector tests + live CLI/approval runs | 0 | 0 | Home Assistant instance, Amazon/Flipkart API keys |
+| 12–15 | **Not implemented** | — | — | — | listed in §6 |
 
-NICO suite: **316 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
+NICO suite: **369 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
 
 Regression parity (same suites, same machine):
 
@@ -46,6 +48,7 @@ Regression parity (same suites, same machine):
 | With NICO changes, same suites (Phase 8) | 61 | 2,808 | 188 |
 | With NICO changes, same suites (Phase 9) | 61 | 2,823 | 188 |
 | With NICO changes, same suites (Phase 10) | 61 | 2,827 | 188 |
+| With NICO changes, same suites (Phase 11) | 61 | 2,832 | 188 |
 | Unmodified `6cb61b9` (`memory tools`) | 41 | 1,208 | 59 |
 | With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
@@ -120,6 +123,12 @@ this host, exactly as it did in the baseline.
 | WhatsApp second-layer refusal (live) | approve the pending request, retry the send | approval consumed; `WhatsApp is not enabled`; no message sent |
 | WhatsApp bridge build (live) | `npx tsc --noEmit`, `npm run build` | both exit 0 |
 | WhatsApp QR handshake (live) | `node dist/bridge.js` + `WhatsAppBaileysChannel` | real `{"type":"qr"}` event, QR received by the Python channel, clean disconnect |
+| Home Assistant CLI surface (live) | `nico home --help` | setup/status/control/lock groups registered |
+| Home Assistant disconnected state (live) | `nico home status` | exit 1, `Run \`nico home setup\` first`; no request |
+| Home Assistant control approval (live) | `nico home control light.kitchen turn_on` | exit 1, medium approval pending (`approval 931a125db024`) |
+| Home Assistant second-layer refusal (live) | approve that request, retry | approval consumed; `home_assistant is not connected`; exit 1 |
+| Shopping CLI surface (live) | `nico shop --help`, `nico shop search "coffee grinder"` | groups registered; search exits 1 with the exact credential keys needed |
+| Shopping/HA offline acceptance | connector + NICO tests with mocked HTTP | 68 passed (53 NICO + 15 connector) |
 
 ## 3. Files created / modified
 
@@ -135,6 +144,11 @@ Created:
   `src/openjarvis/tools/github.py`, `src/openjarvis/cli/github_cmd.py`
 - `src/openjarvis/nico/whatsapp.py`, `src/openjarvis/tools/whatsapp.py`,
   `src/openjarvis/cli/whatsapp_cmd.py`
+- `src/openjarvis/connectors/home_assistant.py`,
+  `src/openjarvis/nico/home_assistant.py`,
+  `src/openjarvis/tools/home_assistant.py`, `src/openjarvis/cli/home_cmd.py`
+- `src/openjarvis/connectors/shopping.py`, `src/openjarvis/nico/shopping.py`,
+  `src/openjarvis/tools/shopping.py`, `src/openjarvis/cli/shop_cmd.py`
 - `src/openjarvis/security/permission_gateway.py`, `security/memory_privacy.py`,
   `security/browser_guard.py`
 - `src/openjarvis/cli/web_cmd.py`
@@ -145,6 +159,8 @@ Created:
 - `tests/nico/test_google.py`, `tests/connectors/test_google_operations.py`
 - `tests/nico/test_github.py`, `tests/connectors/test_github.py`
 - `tests/nico/test_whatsapp.py`
+- `tests/nico/test_home_assistant.py`, `tests/nico/test_shopping.py`,
+  `tests/connectors/test_home_assistant.py`, `tests/connectors/test_shopping.py`
 - `docs/NICO_BASELINE_AUDIT.md`, `NICO_ARCHITECTURE.md`, `NICO_FEATURE_MATRIX.md`,
   `NICO_IMPLEMENTATION_ROADMAP.md`, `NICO_TEST_STRATEGY.md`, this report
 
@@ -196,6 +212,9 @@ Modified (additive, no behaviour change unless `[nico]` is enabled):
 - `src/openjarvis/channels/whatsapp_baileys.py` — Windows `npm.cmd` resolution
 - `src/openjarvis/channels/whatsapp_baileys_bridge/src/bridge.ts` — silent Baileys logger, bounded reconnect backoff, Baileys rc14
 - `src/openjarvis/cli/__init__.py`, `src/openjarvis/tools/__init__.py`, `src/openjarvis/security/permission_gateway.py`, `src/openjarvis/security/capabilities.py` — WhatsApp CLI/tool/risk/capability registration
+- `src/openjarvis/core/credentials.py` — `home_assistant` and `shopping` credential groups
+- `src/openjarvis/connectors/__init__.py` — Home Assistant and shopping auto-registration
+- `src/openjarvis/security/permission_gateway.py`, `src/openjarvis/security/capabilities.py`, `src/openjarvis/security/data_boundary_audit.py` — Home Assistant/shopping risk, capability and boundary registration
 
 ## 4. Defects found and fixed during implementation
 
@@ -286,7 +305,7 @@ Residual risks (accepted for now, must be closed before release):
 | Google account + OAuth consent | live Gmail, Calendar, Drive and Tasks acceptance (Phase 8 implementation and offline tests are complete) |
 | Dedicated GitHub repository | GitHub workflows (Phase 9) |
 | Two WhatsApp accounts | WhatsApp integration (Phase 10) |
-| Home Assistant instance; Amazon/Flipkart accounts | Phases 11 |
+| Home Assistant instance; Amazon/Flipkart accounts | live Phase 11 reads/control and catalogue search (implementation and offline tests are complete) |
 | A human speaking a wake-word request (audio hardware and the speech extras are installed and verified; only a live human utterance and barge-in remain) | voice acceptance beyond the synthesized round-trip |
 | Rust toolchain | PyO3 native build, Tauri desktop |
 | iOS/Android toolchains | native mobile clients (Phase 13) |
@@ -328,6 +347,10 @@ uv run nico google gmail search "is:unread"
 uv run nico google calendar upcoming --days 7
 uv run nico google drive search "quarterly report"
 uv run nico google tasks list
+uv run nico home setup --url http://homeassistant.local:8123
+uv run nico home status --domain light
+uv run nico home control light.kitchen turn_on --data '{"brightness": 120}'
+uv run nico shop search "coffee grinder"
 ```
 
 To enable NICO permanently, add to `%USERPROFILE%\.openjarvis\config.toml`:
@@ -365,8 +388,9 @@ Without `[nico]`, `jarvis` behaves exactly as before.
 
 ## 8. Remaining work (in order)
 
-Phase 9 GitHub → 10 WhatsApp → 11 shopping/Home Assistant → 12
-autonomy → 13 mobile → 14 remote/backup → 15 installer and release packaging.
+Phase 12 autonomy → 13 mobile → 14 remote/backup → 15 installer and release
+packaging. Home Assistant and read-only shopping (Phase 11) are implemented but
+were not exercised against live services; no cart or purchase action exists.
 Details and dependencies: `NICO_IMPLEMENTATION_ROADMAP.md`. Phase 5's remaining
 local gaps are listed in §1 and the roadmap: a real large-model download,
 adaptive per-task routing, live native-ReAct multi-step reliability on a 3B

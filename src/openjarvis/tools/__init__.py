@@ -38,6 +38,8 @@ _BUILTIN_TOOL_MODULES = (
     "google",
     "github",
     "whatsapp",
+    "home_assistant",
+    "shopping",
     "apply_patch",
     "git_tool",
     "db_query",

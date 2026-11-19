@@ -259,10 +259,19 @@ GITHUB_TOOLS = {
     "github_search_issues",
     "github_set_issue_state",
 }
+HOME_ASSISTANT_TOOLS = {
+    "home_assistant_control",
+    "home_assistant_lock",
+    "home_assistant_status",
+}
+SHOPPING_TOOLS = {
+    "shopping_product",
+    "shopping_search",
+}
 CONNECTOR_NETWORK_TOOLS = {
     "digest_collect",
     "execute_pending_actions",
-} | GOOGLE_WORKSPACE_TOOLS | GITHUB_TOOLS
+} | GOOGLE_WORKSPACE_TOOLS | GITHUB_TOOLS | HOME_ASSISTANT_TOOLS | SHOPPING_TOOLS
 CLOUD_MEDIA_TOOLS = {"audio_transcribe", "image_generate", "text_to_speech"}
 CLOUD_TTS_BACKENDS = {"cartesia", "elevenlabs", "openai", "openai_tts"}
 # Local knowledge chunks scanned by an inference engine (Deep Research path).

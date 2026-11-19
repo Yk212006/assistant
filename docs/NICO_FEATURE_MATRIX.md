@@ -19,7 +19,7 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | 8 | Google productivity | **Partial** | `nico/google.py`, nine gateway tools and `nico google …` commands over the existing OAuth connectors; 30 Google tests pass; live OAuth/API run blocked by no Google consent on this host |
 | 9 | GitHub integration | **Partial** | `nico/github.py`, fifteen gateway tools and `nico github …` over the existing token connector; 50 GitHub tests pass; live API run blocked by no GitHub token/test repository on this host |
 | 10 | WhatsApp | **Partial** | `nico/whatsapp.py` dual-account policy, 41 tests and a compiled bridge with a live QR handshake; login/send blocked because no WhatsApp account was linked |
-| 11 | Shopping & Home Assistant | Not started | No Amazon/Flipkart or Home Assistant integration in the foundation |
+| 11 | Shopping & Home Assistant | **Partial (offline)** | Home Assistant connector with tiered control and read-only Amazon/Flipkart search; 53 NICO tests + 15 connector tests; live services blocked by no Home Assistant instance or shopping API keys |
 | 12 | Scheduler & autonomy | Foundation only | `scheduler/`, `daemon/`, `proactive` + `ApprovalStore` exist; NICO autonomy tiers not wired to the new gateway |
 | 13 | Mobile apps (iOS/Android) | Not started | No native client; Tauri desktop shell exists but cannot build here (no Rust) |
 | 14 | Remote access, backup, reliability | Not started | No Tailscale integration, encrypted backup or restore test |
@@ -124,6 +124,17 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | `[[nico.whatsapp_accounts]]` parses from the same config.toml | `test_whatsapp_accounts_are_parsed_from_toml` |
 | The Baileys bridge builds and emits a real QR event | `npm run build`, live `{"type":"qr"}` and Python channel QR receipt |
 | `nico whatsapp …` is registered on the shared CLI | `test_whatsapp_cli_group_is_registered`; live `nico whatsapp --help` |
+| Home Assistant entity ids and service names cannot inject API paths or arbitrary services | `test_entity_ids_are_validated`, `test_unknown_services_and_payload_fields_are_rejected` |
+| Routine controls are medium risk and denied before the connector runs | `test_medium_control_is_denied_before_the_connector_runs` |
+| One approval authorizes exactly one device action | `test_approved_control_executes_once` |
+| Locks and alarms are a separate high-risk tool with no payload (no codes) | `test_control_refuses_locks_and_secure_refuses_routine_devices`, `test_secure_control_accepts_a_lock_and_rejects_any_payload`, `test_lock_is_high_risk_and_needs_its_own_approval` |
+| Service payloads are a bounded allow-list per domain | `test_payload_values_are_bounded`, `test_routine_control_sends_only_validated_fields` |
+| Home Assistant reads are filtered and bounded | `test_states_are_filtered_and_bounded` |
+| Shopping search/product are read-only and provider-validated | `test_default_provider_and_bounds`, `test_explicit_provider_must_be_configured`, `test_shopping_is_read_only_with_canonical_capabilities` |
+| Shopping queries and item ids are bounded | `test_queries_are_bounded`, `test_item_ids_are_validated` |
+| Amazon requests are SigV4-signed and Flipkart responses parse | `test_amazon_signing_is_deterministic_and_complete`, `test_flipkart_product_parsing` |
+| No cart or purchase operation exists; checkout is manual | tool set is exactly `shopping_search` + `shopping_product`; `test_shopping_is_read_only_with_canonical_capabilities` |
+| Both CLI groups are registered | `test_home_cli_group_is_registered`, `test_cli_groups_are_registered`; live `nico home --help`, `nico shop --help` |
 
 ## Not claimed
 
@@ -150,4 +161,7 @@ fencing are tested offline, but no GitHub token or test repository was
 available, so no live repository, issue or pull-request request was executed.
 WhatsApp is Partial for the same reason: policy, allow-lists, dual-account
 routing, gateway approval and the compiled bridge's QR handshake are verified,
-but no account was linked, so no message was sent or received.
+but no account was linked, so no message was sent or received. Shopping and
+Home Assistant are offline-verified for the same reason: no HA instance or
+shopping API credentials were available, and no purchase/cart action exists by
+design because neither service exposes a public checkout API.

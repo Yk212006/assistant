@@ -356,7 +356,43 @@ The bridge was exercised live: it compiles, emits `{"type":"qr"}` on a clean
 stdout (Baileys logging is silenced), reconnects with bounded backoff, and the
 Python channel receives the QR. Linking an account remains a user step.
 
-## 13. Health layer (`openjarvis/nico/health.py`)
+## 13. Home and shopping layers
+
+### Home Assistant (`openjarvis/nico/home_assistant.py`)
+
+`connectors/home_assistant.py` owns the local REST access and stores the base
+URL and long-lived token in `credentials.toml` (`[home_assistant]`).
+`NicoHomeAssistant` validates `domain.object_id` entity ids and splits control
+into two tools so approval scope matches physical impact:
+
+| Operation | Tool | Risk | Allowed |
+|---|---|---|---|
+| Entity/service reads | `home_assistant_status` | **read-only** | Every state, filtered by domain/text |
+| Routine device control | `home_assistant_control` | **medium** | light, switch, input_boolean, fan, media_player, cover, climate, scene, script |
+| Locks and alarms | `home_assistant_lock` | **high** | lock, unlock, open, arm/disarm |
+
+Service payloads are a per-domain allow-list (`brightness` 0-255,
+`temperature` 5-35, `position` 0-100, `volume_level` 0-1, an HVAC mode set,
+short strings, a three-channel RGB tuple). Unknown fields are rejected before
+any HTTP call, and lock/alarm calls accept no payload at all. `nico home setup`
+verifies `GET /api/` before writing credentials; `nico home
+status|control|lock` dispatches through `ToolExecutor`.
+
+### Shopping (`openjarvis/nico/shopping.py`)
+
+`connectors/shopping.py` reads the Amazon Product Advertising API 5.0 (SigV4
+signed with `AMAZON_ACCESS_KEY` / `AMAZON_SECRET_KEY` / `AMAZON_PARTNER_TAG`)
+and the Flipkart Affiliate API (`FLIPKART_AFFILIATE_ID` /
+`FLIPKART_AFFILIATE_TOKEN`). `NicoShopping` validates the provider, query
+length, item id and result bound. `shopping_search` and `shopping_product` are
+both read-only and return title, price, currency, brand, availability and URL.
+
+There is deliberately no cart or purchase tool. Neither provider exposes a
+public cart/checkout API; automating a purchase would require storing payment
+credentials and defeating bot protections, so checkout stays a manual browser
+action from the returned product URL.
+
+## 14. Health layer (`openjarvis/nico/health.py`)
 
 `run_health_checks(config)` returns typed checks (`ok` / `warn` / `fail` /
 `skipped`) for identity, engine locality, model, live Ollama reachability and
@@ -367,7 +403,7 @@ opt-in, and hardware/disk. Missing optional dependencies are reported as
 `skipped`, never as `ok`; the desktop check warns when PowerShell is
 unavailable. `nico health` exits non-zero when a required check fails.
 
-## 14. CLI surface
+## 15. CLI surface
 
 `nico` is a second console script over the same Click group:
 `nico ask`, `nico chat`, `nico model`, `nico memory`, `nico serve`, `nico
@@ -382,10 +418,11 @@ is the Windows surface described in §8, and `nico web {search,fetch,research}`
 is the gated browser/research surface described in §9. `nico google
 gmail|calendar|drive|tasks …` is the Google surface described in §10, and
 `nico github repo|issue|pr|commit …` is the GitHub surface described in §11,
-and `nico whatsapp {status,contacts,send}` is the WhatsApp surface described in
-§12.
+`nico whatsapp {status,contacts,send}` is the WhatsApp surface described in
+§12, and `nico home {setup,status,control,lock}` / `nico shop {search,show}`
+are the home and shopping surfaces described in §13.
 
-## 15. Deliberate non-decisions
+## 16. Deliberate non-decisions
 
 - No second agent runtime, tool registry, memory system or config file.
 - No silent cloud fallback; no weakening of existing guardrails to make an

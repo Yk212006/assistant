@@ -69,6 +69,14 @@ TOOL_CREDENTIALS: dict[str, list[str]] = {
     "xmpp": ["XMPP_JID", "XMPP_PASSWORD"],
     "feishu": ["FEISHU_APP_ID", "FEISHU_APP_SECRET"],
     "nostr": ["NOSTR_PRIVATE_KEY"],
+    "home_assistant": ["HOME_ASSISTANT_URL", "HOME_ASSISTANT_TOKEN"],
+    "shopping": [
+        "AMAZON_ACCESS_KEY",
+        "AMAZON_SECRET_KEY",
+        "AMAZON_PARTNER_TAG",
+        "FLIPKART_AFFILIATE_ID",
+        "FLIPKART_AFFILIATE_TOKEN",
+    ],
 }
 
 

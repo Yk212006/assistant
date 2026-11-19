@@ -429,11 +429,59 @@ Not done: no WhatsApp account was linked because scanning the QR needs the
 user's phone, so no live message was sent or received and the allow-list was
 not exercised against a real account. Login remains a user step.
 
-## Phase 11 — Shopping and Home Assistant
+## Phase 11 — Shopping and Home Assistant  ✅ complete (offline acceptance)
 
-Plan: new connectors (Amazon/Flipkart read-only search/cart, purchase =
-critical), Home Assistant REST/WebSocket integration with device control at
-medium/high risk. Not started.
+Implemented:
+
+- `openjarvis/connectors/home_assistant.py` — local REST access with a
+  long-lived token stored in `credentials.toml`. Reads every entity state,
+  one entity, the service catalogue and calls one service. Entity states are
+  normalized into the shared `Document` shape with bounded scalar attributes.
+- `openjarvis/nico/home_assistant.py` — entity-id and service validation, a
+  small per-domain payload allow-list with bounded values, and two separate
+  risk tiers:
+  - **medium**: lights, switches, input booleans, fans, media players, covers,
+    climate, scenes and scripts;
+  - **high**: locks and alarm panels, reachable only through the separate
+    `home_assistant_lock` tool, so a medium-risk approval can never unlock a
+    door. Lock/alarm calls accept no payload, so codes are never sent.
+- `openjarvis/tools/home_assistant.py` — `home_assistant_status`
+  (**read-only**), `home_assistant_control` (medium, confirmation), and
+  `home_assistant_lock` (high, confirmation).
+- `openjarvis/connectors/shopping.py` — read-only Amazon Product Advertising
+  API 5.0 (AWS SigV4) and Flipkart Affiliate API search/product lookup.
+- `openjarvis/nico/shopping.py` and `openjarvis/tools/shopping.py` — validated
+  queries, provider selection, bounded results, and two **read-only** tools:
+  `shopping_search` and `shopping_product`.
+- `nico home {setup,status,control,lock}` and `nico shop {search,show}` dispatch
+  through `ToolExecutor`. `nico home setup` verifies `GET /api/` before saving
+  the URL and token.
+- Capability, risk, credential and data-boundary registries classify all five
+  tools; Home Assistant and shopping outputs are non-local and injection-fenced.
+
+No cart or purchase action exists. Amazon and Flipkart expose no public cart or
+checkout API for this use; automating checkout would require storing payment
+credentials and working around bot protections. `shopping_search` and
+`shopping_product` return product URLs so checkout remains a manual browser
+action. The roadmap's earlier "cart/purchase" note is therefore deliberately
+not implemented rather than simulated.
+
+Acceptance evidence: 53 new NICO tests across
+`tests/nico/test_home_assistant.py` and `tests/nico/test_shopping.py`, plus 15
+connector tests. They cover entity/service/payload validation, medium/high
+separation, lock payload refusal, read filtering, provider selection, query and
+item-id bounds, Amazon signing, Flipkart parsing, gateway denial before any
+connector call, single-use approvals, capabilities, boundary classes, injection
+fencing and both CLI groups. NICO alone is **369 passed**; the combined NICO +
+connector + data-boundary + connect run is **592 passed, 4 skipped**. Regression
+is the same **61 failed / 2,832 passed / 188 skipped**. Live CLI: `home
+status` and `shop search` exit 1 with setup/credential instructions; `home
+control` exits 1 with a medium approval request, approving it and retrying
+consumes the approval and then refuses at the unconnected connector.
+
+Not done: no Home Assistant instance or Amazon/Flipkart API keys were available
+on this host, so no live entity was read or controlled and no live catalogue was
+queried. Those paths are verified against mocked HTTP only.
 
 ## Phase 12 — Scheduler and autonomy
 

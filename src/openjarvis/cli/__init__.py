@@ -128,6 +128,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.github_cmd import github as nico_github
     from openjarvis.cli.google_cmd import google
     from openjarvis.cli.gui_cmd import gui
+    from openjarvis.cli.home_cmd import home as nico_home
     from openjarvis.cli.host_cmd import host
     from openjarvis.cli.init_cmd import init
     from openjarvis.cli.memory_cmd import memory
@@ -140,6 +141,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.registry_cmd import registry
     from openjarvis.cli.scheduler_cmd import scheduler
     from openjarvis.cli.self_update_cmd import self_update
+    from openjarvis.cli.shop_cmd import shop as nico_shop
     from openjarvis.cli.serve import serve
     from openjarvis.cli.skill_cmd import skill
     from openjarvis.cli.telemetry_cmd import telemetry
@@ -186,6 +188,8 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(google, "google")
     cli.add_command(nico_github, "github")
     cli.add_command(nico_whatsapp, "whatsapp")
+    cli.add_command(nico_home, "home")
+    cli.add_command(nico_shop, "shop")
     cli.add_command(registry, "registry")
     cli.add_command(config, "config")
     cli.add_command(connect, "connect")

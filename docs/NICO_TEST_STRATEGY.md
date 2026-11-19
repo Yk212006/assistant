@@ -34,7 +34,7 @@
 
 | Category | Count | Where |
 |---|---|---|
-| Passed | 316 | `tests/nico` |
+| Passed | 369 | `tests/nico` |
 | Failed | 0 | — |
 | Skipped | 0 (within `tests/nico`) | — |
 | Blocked | 0 | — |
@@ -53,6 +53,7 @@ Existing foundation suites (regression evidence):
 | With NICO changes, same suites (Phase 8) | 61 | 2,808 | 188 |
 | With NICO changes, same suites (Phase 9) | 61 | 2,823 | 188 |
 | With NICO changes, same suites (Phase 10) | 61 | 2,827 | 188 |
+| With NICO changes, same suites (Phase 11) | 61 | 2,832 | 188 |
 | Unmodified `6cb61b9` (`tests/memory tests/tools`) | 41 | 1,208 | 59 |
 | With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
@@ -102,6 +103,12 @@ uv run nico github commit list owner/repo
 uv run nico whatsapp status                # configuration; never opens the bridge
 uv run nico whatsapp contacts              # allow-listed contacts
 uv run nico whatsapp send +15551234567 "hello" --account assistant
+uv run nico home setup --url http://homeassistant.local:8123   # verifies /api/ first
+uv run nico home status --domain light
+uv run nico home control light.kitchen turn_on --data '{"brightness": 120}'
+uv run nico home lock lock.front_door unlock
+uv run nico shop search "coffee grinder" --provider amazon
+uv run nico shop show B000TEST --provider amazon
 ```
 
 ## Security test checklist (Phase 2)
@@ -249,6 +256,21 @@ uv run nico whatsapp send +15551234567 "hello" --account assistant
 | The bridge compiles, speaks the JSON protocol and produces a QR | `tsc --noEmit`, `npm run build`, live QR event + Python channel receipt |
 | The CLI exposes status/contacts/send | `test_whatsapp_cli_group_is_registered`; live `nico whatsapp --help` |
 
+## Home and shopping test checklist (Phase 11)
+
+| Requirement | Test |
+|---|---|
+| Entity ids and services are validated before any HTTP call | `test_entity_ids_are_validated`, `test_unknown_services_and_payload_fields_are_rejected`, `test_validation_never_reaches_the_connector` |
+| Routine controls are medium and denied before the connector runs | `test_medium_control_is_denied_before_the_connector_runs` |
+| One approval authorizes exactly one device action | `test_approved_control_executes_once` |
+| Locks/alarms need the separate high-risk tool and accept no codes | `test_lock_is_high_risk_and_needs_its_own_approval`, `test_secure_control_accepts_a_lock_and_rejects_any_payload` |
+| Payloads are a bounded per-domain allow-list | `test_payload_values_are_bounded`, `test_routine_control_sends_only_validated_fields` |
+| Reads are filtered and bounded | `test_states_are_filtered_and_bounded` |
+| Shopping is read-only and provider/query/id validated | `test_shopping_is_read_only_with_canonical_capabilities`, `test_queries_are_bounded`, `test_item_ids_are_validated` |
+| Amazon signing and Flipkart parsing are real | `test_amazon_signing_is_deterministic_and_complete`, `test_flipkart_product_parsing` |
+| Home Assistant and shopping output is injection-fenced | `test_home_assistant_output_is_external_and_injection_fenced`, `test_product_output_is_external_and_injection_fenced` |
+| Both CLI groups exist | `test_home_cli_group_is_registered`, `test_cli_groups_are_registered`; live `--help` |
+
 ## Known testing limitations on this host
 
 - No Rust toolchain → PyO3 capability backend and Tauri desktop cannot be built
@@ -271,6 +293,10 @@ uv run nico whatsapp send +15551234567 "hello" --account assistant
   available, so only offline connector/API mocks and gateway flows were run.
   For WhatsApp, the bridge was compiled and driven to a real QR event, but no
   phone was available to link the account, so no message was sent or received.
+  No Home Assistant instance or Amazon/Flipkart API credentials were available,
+  so those connector paths were exercised only against mocked HTTP; there is
+  also no cart/purchase tool because neither provider exposes a public checkout
+  API.
 - Windows desktop support captures the primary monitor only, does not click,
   type, focus or move windows, and does not request UAC elevation. The safe
   document-open path is unit-tested; acceptance launched no GUI document.

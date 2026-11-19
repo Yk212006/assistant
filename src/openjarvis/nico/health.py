@@ -65,6 +65,36 @@ class HealthReport:
         return json.dumps(self.to_dict(), indent=2)
 
 
+def _check_desktop(config: Any) -> HealthCheck:
+    """Report whether the Windows desktop surface and screen opt-in exist."""
+    import os
+
+    if os.name != "nt":
+        return HealthCheck(
+            "desktop",
+            SKIPPED,
+            "Windows desktop operations are unavailable on this platform",
+            required=False,
+        )
+    powershell = shutil.which("powershell") or shutil.which("pwsh")
+    if powershell is None:
+        return HealthCheck(
+            "desktop",
+            WARN,
+            "Windows desktop detected, but PowerShell is not on PATH; "
+            "window listing and screen capture are unavailable",
+            required=False,
+        )
+    awareness = bool(getattr(getattr(config, "nico", None), "screen_awareness", False))
+    return HealthCheck(
+        "desktop",
+        OK,
+        "Windows desktop available; screen awareness "
+        + ("enabled" if awareness else "disabled (opt-in)"),
+        required=False,
+    )
+
+
 def _writable(directory: Path) -> bool:
     try:
         directory.mkdir(parents=True, exist_ok=True)
@@ -146,6 +176,7 @@ def run_health_checks(
     report.checks.append(
         _check_model_lifecycle(config, model, probe_network, timeout)
     )
+    report.checks.append(_check_desktop(config))
 
     gateway = _gateway_status(config)
     report.checks.append(gateway)

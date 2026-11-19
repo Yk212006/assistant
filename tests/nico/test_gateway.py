@@ -58,6 +58,38 @@ def test_protected_path_write_escalates_to_critical():
     assert risk is RiskLevel.CRITICAL
 
 
+def test_windows_desktop_risk_tiers():
+    assert classify_risk(ActionRequest("desktop_system", {})) is RiskLevel.READ_ONLY
+    assert classify_risk(ActionRequest("desktop_windows", {})) is RiskLevel.READ_ONLY
+    assert classify_risk(ActionRequest("desktop_screen", {})) is RiskLevel.MEDIUM
+    assert (
+        classify_risk(ActionRequest("desktop_open", {"path": "C:\\notes.txt"}))
+        is RiskLevel.MEDIUM
+    )
+
+
+def test_windows_system_destruction_escalates_to_critical():
+    for command in (
+        "Clear-Disk -Number 1",
+        "Format-Volume -DriveLetter D",
+        "Stop-Computer -Force",
+        "wmic logicaldisk where name='C:' delete",
+        "sc delete SomeService",
+    ):
+        risk = classify_risk(ActionRequest("shell_exec", {"command": command}))
+        assert risk is RiskLevel.CRITICAL, command
+
+
+def test_openjarvis_config_write_is_protected():
+    risk = classify_risk(
+        ActionRequest(
+            "file_write",
+            {"path": "C:\\Users\\yatin\\.openjarvis\\config.toml", "content": "x"},
+        )
+    )
+    assert risk is RiskLevel.CRITICAL
+
+
 def test_unknown_tool_defaults_to_medium():
     assert classify_risk(ActionRequest("totally_new_tool", {})) is RiskLevel.MEDIUM
 

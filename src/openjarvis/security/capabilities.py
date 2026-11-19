@@ -35,6 +35,9 @@ class Capability(str, Enum):
 
     FILE_READ = "file:read"
     FILE_WRITE = "file:write"
+    DESKTOP_READ = "desktop:read"
+    DESKTOP_CONTROL = "desktop:control"
+    SCREEN_CAPTURE = "screen:capture"
     NETWORK_FETCH = "network:fetch"
     CODE_EXECUTE = "code:execute"
     MEMORY_READ = "memory:read"
@@ -256,6 +259,10 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "code_interpreter": [Capability.CODE_EXECUTE],
     "code_interpreter_docker": [Capability.CODE_EXECUTE],
     "db_query": [Capability.CODE_EXECUTE],
+    "desktop_open": [Capability.DESKTOP_CONTROL],
+    "desktop_screen": [Capability.SCREEN_CAPTURE],
+    "desktop_system": [Capability.DESKTOP_READ],
+    "desktop_windows": [Capability.DESKTOP_READ],
     "digest_collect": [Capability.MEMORY_READ, Capability.NETWORK_FETCH],
     "docker_shell_exec": [Capability.CODE_EXECUTE],
     "execute_pending_actions": [

@@ -22,6 +22,11 @@ EXPECTED_TOOLS = {
     "file_read",
     # file_write.py
     "file_write",
+    # desktop.py
+    "desktop_system",
+    "desktop_windows",
+    "desktop_screen",
+    "desktop_open",
     # web_search.py
     "web_search",
     # weather.py

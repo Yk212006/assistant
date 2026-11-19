@@ -14,7 +14,7 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | 3 | Memory & personalisation | **Done** (local surface) | Scoped `NicoMemory` over the existing fact store: kinds, user/project isolation, ranked recall, summaries, correction, deletion, export/import, verified backup/restore, credential rejection on every write path; 48 memory tests |
 | 4 | Voice & audio | **Done** (local surface) | `nico/voice.py` (wake word, push-to-talk, local-only profile, device reporting) + `nico/voice_session.py` (hands-free loop) + `nico voice`; real mic capture, Kokoro synthesis, faster-whisper round-trip, spoken reply through the gateway and 42 tests on this machine |
 | 5 | Local AI orchestration | **Done** (local surface) | `nico/models.py` discovery/pull/switch/unload with gateway tiers and a RAM/VRAM fit guard; `orchestrator` and `native_react` refuse missing/oversized models before inference; 13 lifecycle tests; live gated switch/pull, live unload, and a real two-tool `qwen2.5:3b` orchestration (391 → 410) |
-| 6 | Windows automation | Foundation only | `shell_exec`, `sandbox/`, `subprocess_sandbox` exist; gateway classifies them, but no real desktop-control workflow has been validated |
+| 6 | Windows automation | **Done** (Windows local surface) | `nico/desktop.py` + `tools/desktop.py` + `nico desktop {info,windows,screen,open}`; read-only inspection, gateway-gated screen/open actions, opt-in screen awareness, executable/sensitive-path refusals; 192 NICO tests and live capture/approval runs |
 | 7 | Browser automation & research | Foundation only | `tools/browser.py` (Playwright), `web_search`, injection scanner exist; Playwright browsers not installed, no workflow test |
 | 8 | Google productivity | Foundation only | `connectors/`, `channel-gmail` extra, `jarvis connect gdrive` exist; OAuth needs a user account — not tested |
 | 9 | GitHub integration | Foundation only | `tools/git_tool.py`, GitHub-facing skills/CLI exist; no dedicated-repository test run |
@@ -79,12 +79,24 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | Orchestrator and native ReAct are bound to the lifecycle | `test_agents_refuse_a_missing_model_when_nico_is_active`, `test_agents_run_when_the_local_model_is_ready` |
 | Health reports model install/fit | live `nico health` → `model_lifecycle: ok` |
 | Real multi-step local orchestration | live `ask -a orchestrator --tools calculator` → `calculator 391.0`, `calculator 410.0`, final 410, `turns: 2` |
+| Windows system and window inspection is read-only | `test_desktop_info_is_read_only_and_reports_opt_in`, live `nico desktop info` and `nico desktop windows` (4 visible windows) |
+| Screen awareness is off by default and refuses before capture | `test_screen_capture_is_refused_when_awareness_is_off`, live `nico desktop screen` and `nico ask --screen` refusals |
+| Screen capture is a gateway-gated medium action | `test_windows_desktop_risk_tiers`, live pending `desktop_screen` → approval → 1536×864 PNG |
+| `ask --screen` uses the same screen policy and gateway | live `nico ask --screen` created a separate `nico.ask` pending request instead of capturing |
+| Desktop open refuses executables, sensitive files and paths outside `security.allowed_dirs` | `test_open_refuses_executables`, `test_open_refuses_sensitive_files`, `test_open_respects_allowed_directories`; live approved `.exe` refusal |
+| Desktop open uses the Windows shell association for allowed documents | `test_open_document_uses_shell_association` |
+| Windows destructive commands escalate to critical | `test_windows_system_destruction_escalates_to_critical`, `test_openjarvis_config_write_is_protected` |
+| Desktop tools are classified in the data-boundary audit | `tests/security/test_data_boundary_audit.py` (201 passed, 4 skipped) |
 
 ## Not claimed
 
-No phase beyond 5 is NICO-complete. Nothing in the matrix above is marked
+No phase beyond 6 is NICO-complete. Nothing in the matrix above is marked
 "Done" on the strength of a file existing: every Done row has an executed test
 or an executed command behind it. External-account and mobile rows remain
 external acceptance dependencies. Voice is marked Done for the local surface
 only: a wake-word conversation driven by a real human voice, barge-in during
-playback, and a second audio device configuration were not exercised.
+playback, and a second audio device configuration were not exercised. Windows
+desktop support is marked Done for the local inspection/capture/open surface
+only: it captures the primary monitor, does not click or type into windows, does
+not focus or move windows, and the safe-document open is unit-tested rather
+than launched in a GUI during acceptance.

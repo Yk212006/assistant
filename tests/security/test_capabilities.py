@@ -73,6 +73,9 @@ class TestCapability:
         expected = {
             "file:read",
             "file:write",
+            "desktop:read",
+            "desktop:control",
+            "screen:capture",
             "network:fetch",
             "code:execute",
             "memory:read",

@@ -1,8 +1,8 @@
 # NICO Final Acceptance Report
 
-**Verdict: NOT RELEASE-READY.** Phases 0–5 are implemented, tested and verified
-on this machine (voice and model orchestration on their local surfaces).
-Phases 6–15 are not implemented. The launch checklist in the assignment
+**Verdict: NOT RELEASE-READY.** Phases 0–6 are implemented, tested and verified
+on this machine (voice, model orchestration and the Windows desktop surface on
+their local surfaces). Phases 7–15 are not implemented. The launch checklist in the assignment
 therefore cannot be satisfied yet, and this report does not claim otherwise.
 
 - Date: 2026-11-18
@@ -21,9 +21,10 @@ therefore cannot be satisfied yet, and this report does not claim otherwise.
 | 3 Memory & personalisation | **Complete (local surface)** | 48 memory tests + live CLI run | 0 | 0 | embedding backend, encryption at rest |
 | 4 Voice & audio | **Complete (local surface)** | 42 voice tests + live audio round-trip | 0 | 0 | human-voice session, barge-in, per-device selection |
 | 5 Local AI orchestration | **Complete (local surface)** | 13 model lifecycle tests + live gated switch/pull/unload + real two-tool orchestration | 0 | 0 | real large-model download, adaptive selection, native ReAct reliability |
-| 6–15 | **Not implemented** | — | — | — | listed in §6 |
+| 6 | Windows desktop automation | **Complete (Windows local surface)** | desktop policy tests + live info/windows/screen/approval/refusal runs | 0 | 0 | mouse/keyboard injection, multi-monitor, UAC |
+| 7–15 | **Not implemented** | — | — | — | listed in §6 |
 
-NICO suite: **179 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
+NICO suite: **192 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
 
 Regression parity (same suites, same machine):
 
@@ -33,24 +34,26 @@ Regression parity (same suites, same machine):
 | With NICO changes, same suites (Phase 3) | 61 | 2,790 | 188 |
 | With NICO changes, same suites (Phase 4) | 61 | 2,791 | 188 |
 | With NICO changes, same suites (Phase 5) | 61 | 2,791 | 188 |
+| With NICO changes, same suites (Phase 6) | 61 | 2,799 | 188 |
 | Unmodified `6cb61b9` (`memory tools`) | 41 | 1,208 | 59 |
 | With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
 No OpenJarvis test was deleted, weakened or skipped, and no baseline failure was
-introduced by this work: the Phase 5 run fails exactly the same 61 tests as the
-unmodified tree, and one additional test passes because the newly installed
-speech extras make it runnable.
+introduced by this work: the Phase 6 run fails exactly the same 61 tests as the
+unmodified tree. The extra passes are the newly parameterized desktop-tool
+classification checks and the speech-extra test that the installed extras make
+runnable.
 
 ## 2. What was actually executed (evidence)
 
 | Verification | Command | Result |
 |---|---|---|
-| NICO suite | `uv run pytest tests/nico -q` | 179 passed |
+| NICO suite | `uv run pytest tests/nico -q` | 192 passed |
 | Lint | `uv run ruff check …` | clean |
 | Regression | `uv run pytest tests/cli tests/tools tests/security tests/core -q` | identical to baseline |
 | Entry point | `uv run nico --version` | `nico, version 0.0.1.dev4+unknown.g6cb61b9e2…` |
 | Identity | `uv run nico --quiet about` | `NICO — Your personal AI, on your own hardware.` / `ollama / qwen2.5:3b (local-only)` / `NICO profile: enabled` |
-| Health (live) | `uv run nico --quiet health` | 9 ok, 0 warnings, 0 failures, 1 skipped (audio stack not installed) |
+| Health (live) | `uv run nico --quiet health --no-network` | 9 ok, 0 warnings, 0 failures, 2 skipped (Ollama probe and model lifecycle skipped) |
 | Local inference | `uv run nico --quiet ask "…state your name…"` | `I am NICO, running locally on your computer.` |
 | Real tool gating | real `shell_exec` tool through `ToolExecutor` | denied (high) → approved → executed `nico-gate-ok` → replay denied → `rm -rf /` classified critical and denied |
 | Memory store/list/recall | `nico memory personal`, `nico memory recall coffee` | 3 scoped entries listed (`user:yatin`), preference + summary ranked for "coffee" |
@@ -72,17 +75,27 @@ speech extras make it runnable.
 | Oversized model refused through the CLI (live) | `nico ask -a orchestrator -m gemma4:12b …` | exit 1, `Model error: … does not fit … 9.6 GB … 9.4 GB …`; no inference |
 | Multi-step orchestration (live) | `nico ask -a orchestrator --tools calculator "…17*23…+19…"` | `calculator` twice: `391.0`, `410.0`; final answer 410; `turns: 2` |
 | Model lifecycle health (live) | `nico health --json` | 11 ok, 0 warn, 0 fail, 0 skipped; `model_lifecycle: ok` |
+| Windows host/screen info (live) | `nico desktop info --json` | Windows 10.0.26200, AMD64, 8 CPUs, one 1536×864 monitor, 235.84 GB free |
+| Visible windows (live) | `nico desktop windows --json` | 4 real windows: Settings, Freebuff, Microsoft Edge and SystemSettings |
+| Screen awareness off (live) | `nico desktop screen` | exit 1, "Screen awareness is off", no capture |
+| Screen capture (live) | enable `screen_awareness`, `nico desktop screen` | medium pending request; after approval, 164,532-byte PNG, 1536×864 |
+| `ask --screen` policy (live) | `nico ask --screen` | awareness off → clean refusal; awareness on → separate `nico.ask` medium pending request, no capture |
+| Desktop executable refusal (live) | approve a user-space `.exe`, then `nico desktop open <exe>` | medium approval consumed; tool refused executable suffix |
+| Protected path escalation (live) | `nico desktop open C:\Windows\System32\notepad.exe` | classified critical because `C:\Windows` is protected |
+| Desktop health (live) | `nico health --json --no-network` | 9 ok, 0 warn, 0 fail, 2 skipped; `desktop: ok` |
 
 ## 3. Files created / modified
 
 Created:
 
 - `src/openjarvis/nico/__init__.py`, `identity.py`, `profile.py`, `health.py`,
-  `cli.py`, `memory.py`, `voice.py`, `voice_session.py`, `models.py`
+  `cli.py`, `memory.py`, `voice.py`, `voice_session.py`, `models.py`,
+  `desktop.py`
+- `src/openjarvis/tools/desktop.py`, `src/openjarvis/cli/desktop_cmd.py`
 - `src/openjarvis/security/permission_gateway.py`, `security/memory_privacy.py`
 - `tests/nico/conftest.py`, `test_gateway.py`, `test_gateway_bypass.py`,
   `test_identity.py`, `test_config.py`, `test_health_cli.py`, `test_memory.py`,
-  `test_voice.py`, `test_models.py`
+  `test_voice.py`, `test_models.py`, `test_desktop.py`
 - `docs/NICO_BASELINE_AUDIT.md`, `NICO_ARCHITECTURE.md`, `NICO_FEATURE_MATRIX.md`,
   `NICO_IMPLEMENTATION_ROADMAP.md`, `NICO_TEST_STRATEGY.md`, this report
 
@@ -107,7 +120,12 @@ Modified (additive, no behaviour change unless `[nico]` is enabled):
 - `src/openjarvis/cli/model.py` — gated pull, `model status/use/unload`, fit reporting
 - `src/openjarvis/cli/ask.py` — clean `NicoModelError` message instead of a traceback
 - `src/openjarvis/nico/health.py` — `model_lifecycle` health check
-- `src/openjarvis/security/permission_gateway.py` — `model_pull` high, `model_switch` medium, `model_unload` low
+- `src/openjarvis/security/permission_gateway.py` — `model_pull` high, `model_switch` medium, `model_unload` low; desktop tiers and Windows destructive/protected patterns
+- `src/openjarvis/security/capabilities.py` — `desktop:read`, `desktop:control`, `screen:capture` canonical capabilities
+- `src/openjarvis/security/data_boundary_audit.py` — desktop tools classified as local-access surfaces
+- `src/openjarvis/cli/_screen.py` — capture destination passed by environment variable, optional output path
+- `src/openjarvis/cli/ask.py` — `--screen` routed through `capture_for_ask()` and the NICO screen policy
+- `src/openjarvis/nico/health.py` — `desktop` health check with PowerShell availability
 
 ## 4. Defects found and fixed during implementation
 
@@ -122,6 +140,10 @@ Modified (additive, no behaviour change unless `[nico]` is enabled):
 | A refused NICO configuration surfaced as a Python traceback instead of a message | same live run | `nico` CLI converts `NicoConfigurationError` into a Click/system message + `test_cli_reports_a_refused_config_as_a_message` |
 | Installing torch for local TTS made `import openjarvis.cli` load numpy, because the storage package imports optional backends to register them and `colbert_backend` imported torch before checking for `colbert-ai` | regression suite: `test_importing_cli_does_not_import_numpy` failed (it passes on the unmodified tree) | `colbert_backend` now checks for the `colbert-ai` package before importing torch; `import openjarvis.cli` is numpy- and torch-free again and the test passes |
 | The model guard could not see Ollama's exact model size because `ask` wraps the engine in `GuardrailsEngine` (`_engine`) and `InstrumentedEngine` (`_inner`); a 12B model was underestimated and loaded | live oversized-model run loaded `gemma4:12b` instead of refusing it | lifecycle unwraps both decorator layers before reading `/api/tags`, and a regression test covers a decorated engine; the same CLI command now refuses with exit 1 and no inference |
+| Screen-capture output was interpolated into a PowerShell command string, so a crafted output path could inject PowerShell | security review of the existing `_screen.py` while adding the desktop layer | destination is passed through `NICO_CAPTURE_PATH`; the script is fixed and the path never becomes command text |
+| The four new desktop tools had no data-boundary classification, so the regression suite failed its audit invariant | full regression run: 62 failures instead of 61 | all four were added to `LOCAL_ACCESS_TOOLS`; the audit's 201 tests pass |
+| `desktop screen` errors lost the literal `[nico]` tag when printed through Rich | live awareness-off run showed `Set  screen_awareness` | messages now say `nico.screen_awareness`, which is unambiguous and markup-safe |
+| An empty `desktop_open` path resolved to the current directory and could open it | code review before live validation | empty paths are rejected before path resolution |
 
 ## 5. Security findings and posture
 
@@ -141,6 +163,11 @@ Implemented and adversarially tested:
   never echoes the matched value into logs or errors;
 - universal enforcement through `ToolExecutor`, including lazily created
   executors and the direct-operation helper;
+- Windows desktop actions are narrow: read-only inspection, opt-in screen
+  capture, allow-listed document opens, executable/script refusal, sensitive
+  file refusal, and `security.allowed_dirs` enforcement;
+- Windows destructive commands and writes to `~/.openjarvis` escalate to
+  critical, and screen capture no longer interpolates a path into PowerShell;
 - local-only mode refuses cloud engines loudly instead of falling back.
 
 Residual risks (accepted for now, must be closed before release):
@@ -149,8 +176,9 @@ Residual risks (accepted for now, must be closed before release):
    to bypass `ToolExecutor`; the gateway guards the dispatch boundary, not the
    object. Spoken output has the same shape: it is gated by asking the gateway
    for `text_to_speech`, but a caller could synthesize directly through the TTS
-   backend, bypassing that request. Sandboxing/process isolation is a Phase 6/14
-   item.
+   backend, bypassing that request. Sandboxing/process isolation remains a
+   Phase 14 item; Phase 6 constrains the exposed desktop operations but does not
+   turn the Python process into a security boundary.
 2. Approval delivery is local (CLI) only; no authenticated remote channel yet.
 3. Without the PyO3 extension the capability backend runs its Python fallback;
    behaviour is equivalent but not native-accelerated.
@@ -196,6 +224,10 @@ uv run nico model status             # installed models + RAM/VRAM fit
 uv run nico model use qwen2.5:3b     # gated switch, persisted
 uv run nico model pull qwen2.5:0.5b  # gated download (fit + high-risk approval)
 uv run nico model unload             # release the active loaded model
+uv run nico desktop info              # read-only Windows host/screen info
+uv run nico desktop windows           # visible windows (read-only)
+uv run nico desktop screen            # requires screen_awareness and approval
+uv run nico desktop open <path>       # safe document/folder open, approval
 ```
 
 To enable NICO permanently, add to `%USERPROFILE%\.openjarvis\config.toml`:
@@ -216,6 +248,7 @@ voice_backend = "kokoro"        # local backend while local_only = true
 wake_word = "nico"
 wake_word_required = true
 push_to_talk_hotkey = "ctrl+alt+n"
+screen_awareness = false          # opt in before `desktop screen`/`ask --screen`
 ```
 
 Memory commands:
@@ -232,9 +265,9 @@ Without `[nico]`, `jarvis` behaves exactly as before.
 
 ## 8. Remaining work (in order)
 
-Phase 6 Windows automation → Phase 7 browser → 8 Google → 9 GitHub → 10
-WhatsApp → 11 shopping/Home Assistant → 12 autonomy → 13 mobile → 14
-remote/backup → 15 installer and release packaging. Details and dependencies:
+Phase 7 browser → 8 Google → 9 GitHub → 10 WhatsApp → 11 shopping/Home
+Assistant → 12 autonomy → 13 mobile → 14 remote/backup → 15 installer and
+release packaging. Details and dependencies:
 `NICO_IMPLEMENTATION_ROADMAP.md`. Phase 5's remaining local gaps are listed in
 §1 and the roadmap: a real large-model download, adaptive per-task routing,
 live native-ReAct multi-step reliability on a 3B model, and rollback.

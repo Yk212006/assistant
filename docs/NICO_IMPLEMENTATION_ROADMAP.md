@@ -162,7 +162,7 @@ Implemented:
 Acceptance evidence: 13 new lifecycle tests (`tests/nico/test_models.py`),
 including wrapper unwrapping, exact size, fit refusal, pull/switch approval,
 single-use approval, persistence and both agent bindings; NICO suite **179
-passed**. Live on this machine with a temporary `OPENJARVIS_HOME`:
+passed at that phase** (192 after Phase 6). Live on this machine with a temporary `OPENJARVIS_HOME`:
 `model status` reported `qwen2.5:3b` at 1.8 GB needing about 3.6 GB of 9.4 GB
 available on CPU, and `gemma4:12b` at 7.0 GB needing about 9.6 GB — correctly
 `fits: false`; `model use` was blocked as a medium action with a pending
@@ -184,12 +184,54 @@ is the verified live path, and both agents share the same lifecycle guard);
 per-model context/VRAM tuning; and automatic rollback to a previously active
 model after a failed switch.
 
-## Phase 6 — Windows desktop automation
+## Phase 6 — Windows desktop automation  ✅ complete (Windows local surface)
 
-Plan: expose `shell_exec`/file tools through constrained Windows-specific
-operations, keep the gateway tier mapping (code execution = high, destructive =
-critical), make screen awareness opt-in (`nico.screen_awareness`, default
-false), and test both allowed and denied operations.
+Implemented:
+
+- `openjarvis/nico/desktop.py` — constrained Windows policy and operations:
+  read-only host/disk/screen information, visible-window enumeration through a
+  fixed PowerShell query, primary-screen capture, and document/folder opening.
+  Opening is restricted to an allow-list of document and media suffixes, refuses
+  sensitive files, and refuses paths outside `security.allowed_dirs`; protected
+  locations such as `C:\\Windows` still escalate to critical at the gateway.
+- `openjarvis/tools/desktop.py` — four registered tools: `desktop_system` and
+  `desktop_windows` are read-only; `desktop_screen` and `desktop_open` are
+  medium-risk actions with canonical `desktop:read`, `screen:capture` and
+  `desktop:control` capabilities.
+- `nico desktop info|windows|screen|open` commands. The CLI authorizes through
+  the same gateway as `ToolExecutor`, so a denied request never reaches the
+  operation. `ask --screen` now uses `capture_for_ask()` and is subject to the
+  same opt-in and gateway checks.
+- Screen awareness is opt-in (`[nico] screen_awareness`, default `false`). A
+  NICO profile refuses `desktop screen` and `ask --screen` before capture when
+  it is off; turning it on still requires a medium-risk approval per capture.
+- Windows-specific destructive patterns were added to the gateway
+  (`Clear-Disk`, `Format-Volume`, `Initialize-Disk`, `Remove-Partition`,
+  `Stop-Computer`, `Restart-Computer`, Defender preference changes,
+  `wmic … delete`, `sc delete`, `rd /s`), and `~\.openjarvis` joins the
+  protected write paths.
+- The screen-capture destination is passed through `NICO_CAPTURE_PATH` rather
+  than interpolated into the PowerShell command text, removing a command
+  injection path. Empty desktop paths are rejected.
+
+Acceptance evidence: 192 NICO tests pass; the data-boundary audit classifies
+all four desktop tools (201 passed, 4 skipped); full regression is the same 61
+pre-existing environment-bound failures with **2,799 passed / 188 skipped**.
+Live on this Windows 11 host: `desktop info` reported 8 CPUs, one 1536×864
+monitor and 235.84 GB free; `desktop windows` returned four real visible
+windows; `desktop screen` refused with awareness off, then after enabling it
+created a medium-risk pending request, and after approval produced a
+1536×864 PNG (164,532 bytes); `ask --screen` with awareness on created a
+separate `nico.ask` pending request instead of capturing, and with awareness
+off refused cleanly; `desktop open C:\\Windows\\System32\\notepad.exe` was
+classified critical because of the protected path, while a user-space `.exe`
+was medium then refused by the tool after approval. `nico health --no-network`
+reported 9 ok / 0 warn / 0 fail / 2 skipped with `desktop: ok`.
+
+Not done: mouse/keyboard injection, click/type/focus operations, multi-monitor
+selection, UAC elevation, and launching a GUI document during acceptance. The
+Windows `subprocess_sandbox` still uses POSIX process-group calls, so its
+pre-existing failures remain; desktop operations do not depend on it.
 
 ## Phase 7 — Browser automation and research
 

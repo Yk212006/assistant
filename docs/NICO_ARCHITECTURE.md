@@ -41,7 +41,7 @@ Logical layers from the specification map onto existing packages:
 | Memory | `memory/`, `sessions/`, `traces/`, `tools/storage` |
 | Speech & audio | `speech/` (`faster-whisper`, Kokoro), `tools/audio_tool.py` |
 | Integrations | `connectors/`, `channels/`, `tools/browser.py`, MCP |
-| Windows automation | `tools/shell_exec.py`, `sandbox/`, `security/subprocess_sandbox.py` |
+| Windows automation | `nico/desktop.py`, `tools/desktop.py`, `cli/desktop_cmd.py`, `tools/shell_exec.py`, `sandbox/`, `security/subprocess_sandbox.py` |
 | Scheduling & monitoring | `scheduler/`, `daemon/`, `proactive/` |
 | Notification | `channels/`, `tools/proactive_tools.py` |
 | Mobile | not implemented |
@@ -111,9 +111,11 @@ prompt-injected):
 2. **escalation to critical** when an execution-capable tool's code/command
    argument matches destructive patterns (`rm -rf`, `del /s`, `format`,
    `mkfs`, `diskpart`, `Remove-Item -Recurse`, `shutdown`, `taskkill /f`,
-   `dd if=`, `powershell -enc`, …);
+   `dd if=`, `powershell -enc`, `Clear-Disk`, `Format-Volume`, `Stop-Computer`,
+   `wmic … delete`, `sc delete`, `rd /s`, …);
 3. **escalation to critical** for writes aimed at protected locations
-   (`C:\Windows`, `C:\Program Files`, `/etc/passwd`, `/boot`, `~/.ssh`, …).
+   (`C:\Windows`, `C:\Program Files`, `/etc/passwd`, `/boot`, `~/.ssh`,
+   `~/.openjarvis`, …).
 
 ### Decision flow
 
@@ -153,6 +155,10 @@ the scheduler, `security/runtime.execute_secured_tool()` and lazy in-`run()`
 executors all funnel through `ToolExecutor`, one installation covers every
 agent. That is the "no agent can bypass the gateway" property, and it is tested
 adversarially in `tests/nico/test_gateway_bypass.py`.
+
+The CLI desktop commands call `authorize_desktop_action()` directly before
+their operation, because they do not construct a `ToolExecutor`; this is the
+same gateway, audit trail and single-use approval path.
 
 ## 5. Memory layer (`openjarvis/nico/memory.py`)
 
@@ -227,17 +233,39 @@ missing or oversized local model is reported before inference. There is no
 silent substitution and no cloud fallback; `ask` converts the error into a
 message rather than a traceback.
 
-## 8. Health layer (`openjarvis/nico/health.py`)
+## 8. Windows desktop layer (`openjarvis/nico/desktop.py`)
+
+The desktop layer is deliberately narrow. It does not expose a generic
+automation or input-injection API:
+
+| Operation | Tool | Risk | Policy |
+|---|---|---|---|
+| OS/CPU/disk/screen information | `desktop_system` | **read-only** | No side effects |
+| Visible top-level windows | `desktop_windows` | **read-only** | Fixed `Get-Process` PowerShell query |
+| Primary-screen capture | `desktop_screen` | **medium** | Requires `nico.screen_awareness = true` and gateway approval |
+| Open a document/folder/media file | `desktop_open` | **medium** | Allow-listed suffixes; refuses executables, scripts, shortcuts, sensitive files and paths outside `security.allowed_dirs`; protected paths escalate to critical |
+
+`nico desktop info|windows|screen|open` and the four registered tools share the
+same implementation. `nico ask --screen` calls `capture_for_ask()`, so it now
+requires the opt-in setting and a gateway decision before reading the screen.
+The capture destination is passed to PowerShell through
+`NICO_CAPTURE_PATH`, never interpolated into the command text. Window listing
+uses a fixed script, not a user-supplied command. Screen capture writes a PNG
+and returns its path; it never sends the image to a tool result, model or cloud
+service by itself.
+
+## 9. Health layer (`openjarvis/nico/health.py`)
 
 `run_health_checks(config)` returns typed checks (`ok` / `warn` / `fail` /
 `skipped`) for identity, engine locality, model, live Ollama reachability and
 model presence, gateway installation, audit-log writability, state-directory
 writability, speech (installed backends plus real input/output device counts),
-model lifecycle (installed and fits), and hardware/disk. Missing optional
-dependencies are reported as `skipped`, never as `ok`; `nico health` exits
-non-zero when a required check fails.
+model lifecycle (installed and fits), desktop availability and the screen
+opt-in, and hardware/disk. Missing optional dependencies are reported as
+`skipped`, never as `ok`; the desktop check warns when PowerShell is
+unavailable. `nico health` exits non-zero when a required check fails.
 
-## 9. CLI surface
+## 10. CLI surface
 
 `nico` is a second console script over the same Click group:
 `nico ask`, `nico chat`, `nico model`, `nico memory`, `nico serve`, `nico
@@ -247,9 +275,10 @@ alias). NICO adds `nico about`, `nico health`, `nico permissions
 {pending,approve,deny,revoke,rules,history}`, `nico memory
 {personal,recall,export,import,backup,restore}` and the lifecycle extensions
 `nico model {status,use,unload,pull}`. The startup banner switches to the NICO
-wordmark when the identity is active.
+wordmark when the identity is active. `nico desktop {info,windows,screen,open}`
+is the Windows surface described in §8.
 
-## 10. Deliberate non-decisions
+## 11. Deliberate non-decisions
 
 - No second agent runtime, tool registry, memory system or config file.
 - No silent cloud fallback; no weakening of existing guardrails to make an

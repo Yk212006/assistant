@@ -21,10 +21,10 @@
 
 | Level | Scope | NICO status |
 |---|---|---|
-| 1. Unit | identity, persona, config, risk classification, decision flow, memory scopes/ranking, wake word, hotkey parsing, model fit/lifecycle | **Covered** — 179 tests in `tests/nico/` |
-| 2. Integration | config → profile → gateway → executor; CLI → gateway; memory → CLI; voice → STT/TTS/gateway; model engine → fit → gateway → persistence; agents → lifecycle | **Covered** — `test_config.py`, `test_health_cli.py`, `test_gateway_bypass.py`, `test_memory.py`, `test_voice.py`, `test_models.py` |
-| 3. Security | denial, expiry, replay, cross-agent reuse, revocation, fail-closed, critical confirmation, credential rejection, speech-output gating | **Covered** — 12 adversarial tests in `test_gateway_bypass.py` + 21 in `test_gateway.py` + 9 privacy tests in `test_memory.py` + 2 voice-output gating tests |
-| 4. End-to-end workflows | speak/ask/research/email/calendar/GitHub/WhatsApp/shopping/Home Assistant/mobile | **Partial** — `nico about`, `nico health`, `nico permissions`, model status/switch/pull-gate/unload, a local-model question, a voice turn (synthesized → transcribed → model → spoken) and a two-tool orchestration task are executed; the external-account workflows are not |
+| 1. Unit | identity, persona, config, risk classification, decision flow, memory scopes/ranking, wake word, hotkey parsing, model fit/lifecycle, desktop path/screen policy | **Covered** — 192 tests in `tests/nico/` |
+| 2. Integration | config → profile → gateway → executor; CLI → gateway; memory → CLI; voice → STT/TTS/gateway; model engine → fit → gateway → persistence; agents → lifecycle; desktop tools/CLI → gateway → Windows operations | **Covered** — `test_config.py`, `test_health_cli.py`, `test_gateway_bypass.py`, `test_memory.py`, `test_voice.py`, `test_models.py`, `test_desktop.py` |
+| 3. Security | denial, expiry, replay, cross-agent reuse, revocation, fail-closed, critical confirmation, credential rejection, speech-output gating, desktop executable/sensitive-path refusal | **Covered** — 12 adversarial tests in `test_gateway_bypass.py` + 24 in `test_gateway.py` + 9 privacy tests in `test_memory.py` + 2 voice-output gating tests + 10 desktop policy tests |
+| 4. End-to-end workflows | speak/ask/research/email/calendar/GitHub/WhatsApp/shopping/Home Assistant/mobile | **Partial** — `nico about`, `nico health`, `nico permissions`, model status/switch/pull-gate/unload, a local-model question, a voice turn (synthesized → transcribed → model → spoken), a two-tool orchestration task, and live Windows desktop info/windows/screen/open-gate runs are executed; the external-account workflows are not |
 | 5. System | start the whole assistant and use it | **Partial** — CLI entry point, health checks and a hands-free voice loop; no mobile, no Home Assistant |
 | 6. Recovery | restart, crash, network loss, approval persistence | **Partial** — approvals persist in SQLite and expire correctly (unit-tested); no restart/offline workstation test |
 | 7. Performance | latency, RAM/CPU of local inference | **Not measured** — no benchmark run recorded |
@@ -34,7 +34,7 @@
 
 | Category | Count | Where |
 |---|---|---|
-| Passed | 179 | `tests/nico` |
+| Passed | 192 | `tests/nico` |
 | Failed | 0 | — |
 | Skipped | 0 (within `tests/nico`) | — |
 | Blocked | 0 | — |
@@ -48,6 +48,7 @@ Existing foundation suites (regression evidence):
 | With NICO changes, same suites (Phase 3) | 61 | 2,790 | 188 |
 | With NICO changes, same suites (Phase 4) | 61 | 2,791 | 188 |
 | With NICO changes, same suites (Phase 5) | 61 | 2,791 | 188 |
+| With NICO changes, same suites (Phase 6) | 61 | 2,799 | 188 |
 | Unmodified `6cb61b9` (`tests/memory tests/tools`) | 41 | 1,208 | 59 |
 | With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
@@ -75,6 +76,10 @@ uv run nico model status                # installed models + RAM/VRAM fit
 uv run nico model use <model>           # gated switch, persisted
 uv run nico model unload [model]        # release a loaded model
 uv run nico model pull <model>          # gated download with fit preflight
+uv run nico desktop info                # read-only Windows host/screen information
+uv run nico desktop windows             # visible windows (read-only)
+uv run nico desktop screen              # opt-in primary-screen PNG, medium approval
+uv run nico desktop open <path>         # safe document/folder open, medium approval
 ```
 
 ## Security test checklist (Phase 2)
@@ -146,6 +151,21 @@ uv run nico model pull <model>          # gated download with fit preflight
 | Orchestrator and native ReAct both run the guard | `test_agents_refuse_a_missing_model_when_nico_is_active`, `test_agents_run_when_the_local_model_is_ready` |
 | CLI status emits machine-readable fit data | `test_model_status_cli_emits_json` |
 
+## Windows desktop test checklist (Phase 6)
+
+| Requirement | Test |
+|---|---|
+| System/window inspection is read-only | `test_desktop_info_is_read_only_and_reports_opt_in`, `test_window_list_parses_powershell_json`; live `desktop info` / `desktop windows` |
+| Screen awareness is off by default | `test_screen_capture_is_refused_when_awareness_is_off`; live `desktop screen` refusal |
+| Explicit opt-in allows the capture path | `test_screen_capture_runs_after_explicit_opt_in`; live approval + 1536×864 PNG |
+| Screen/open actions use the gateway tiers | `test_windows_desktop_risk_tiers`; live pending/approve flows |
+| `ask --screen` obeys the same policy | live `ask --screen` with awareness off and with a pending `nico.ask` approval |
+| Executables and scripts are refused | `test_open_refuses_executables`; live approved `.exe` refusal |
+| Sensitive files and paths outside the allow-list are refused | `test_open_refuses_sensitive_files`, `test_open_respects_allowed_directories` |
+| Allowed document opens use the Windows association | `test_open_document_uses_shell_association` |
+| Windows destructive commands and protected config paths escalate | `test_windows_system_destruction_escalates_to_critical`, `test_openjarvis_config_write_is_protected` |
+| New desktop tools are classified by the data-boundary audit | `tests/security/test_data_boundary_audit.py` |
+
 ## Known testing limitations on this host
 
 - No Rust toolchain → PyO3 capability backend and Tauri desktop cannot be built
@@ -162,3 +182,9 @@ uv run nico model pull <model>          # gated download with fit preflight
   embedding-backed semantic recall therefore needs a caller-supplied scorer.
 - No Google/GitHub/WhatsApp/Home Assistant accounts or instances → those
   workflows remain external acceptance dependencies.
+- Windows desktop support captures the primary monitor only, does not click,
+  type, focus or move windows, and does not request UAC elevation. The safe
+  document-open path is unit-tested; acceptance launched no GUI document.
+- `security/subprocess_sandbox.py` still uses POSIX `os.setsid`/`killpg`, so
+  its Windows tests remain in the pre-existing baseline failure set; desktop
+  operations do not depend on it.

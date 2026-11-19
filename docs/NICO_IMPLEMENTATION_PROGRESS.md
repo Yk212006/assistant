@@ -13,7 +13,7 @@ Status vocabulary is the one required by the assignment: **PASS**,
 | Phase | Area | Status | Evidence |
 |---|---|---|---|
 | 0 | Baseline & repository validation | **PASS** | `NICO_BASELINE_REPORT.md`; 651 passed / 3 skipped pre-work |
-| 1 | Configuration and provider reliability | **PASS** (diagnostics) / **ACCOUNT REQUIRED** (Ollama models) | `nico/provider.py`, `cli/provider_cmd.py`, 7 tests; live `nico provider status` reproduces the real broken `llamacpp` config |
+| 1 | Configuration, provider and model selection | **LIVE VERIFIED** | `nico/provider.py`, `nico/model_select.py`, `nico/resources.py`; live repair (`llamacpp` → Ollama), healthy status, real `qwen2.5:3b` inference, 7 + 12 tests |
 | 2 | Task planning / agents | **PASS** (existing engine preserved) | Existing orchestrator, native_react and autonomy engine untouched; new scheduler/briefing task path uses the same planner and gateway |
 | 3 | Memory & semantic search | **PASS** (existing) | Unchanged `nico/memory.py`; 48 existing tests still pass |
 | 4 | Voice experience | **PASS** (existing) | Unchanged faster-whisper/Kokoro stack; 42 existing tests still pass; live device verification already recorded in the prior audit |
@@ -46,6 +46,8 @@ Status vocabulary is the one required by the assignment: **PASS**,
 | `src/openjarvis/nico/tls.py` | Self-signed certificate generation and TLS context |
 | `src/openjarvis/nico/briefing.py` | Hourly briefing collection, rendering, delivery, scheduling |
 | `src/openjarvis/nico/price_watch.py` | Wishlist, price history, target alerts, cart preparation |
+| `src/openjarvis/nico/resources.py` | CPU/RAM/disk/VRAM sampling, thresholds, background monitor |
+| `src/openjarvis/nico/model_select.py` | Deterministic local-model choice from complexity, memory, context, workload and preference |
 | `src/openjarvis/cli/{desktop,provider,roles,power,briefing}_cmd.py` | CLI surfaces for the above |
 
 ## Files extended

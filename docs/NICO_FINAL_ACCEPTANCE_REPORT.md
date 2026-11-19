@@ -17,7 +17,7 @@ Measured proof:
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-769 passed, 3 skipped in 38.91s
+781 passed, 3 skipped in 49.91s
 ```
 
 `ruff check` and `ruff format --check` are clean across
@@ -33,7 +33,7 @@ deleted, weakened or skipped.
 | Desktop clipboard, process list, window list, installed-app index | **LIVE VERIFIED** | Real Win32 run: clipboard round-trip, 276 processes, 4 windows, 142 apps |
 | Desktop keyboard/mouse/clipboard tooling with risk tiers | **PASS** | 17 unit tests + explicit permission tiers; interactive injection not aimed at your session |
 | Desktop file search/read/write/copy/move/rename/guarded delete | **PASS** | Containment tests; delete default-off and CRITICAL |
-| Provider diagnosis and safe repair planning | **LIVE VERIFIED** | Reproduced the real `llamacpp`/no-model defect; no silent change |
+| Provider repair, model selection and resource monitoring | **LIVE VERIFIED** | Repaired `llamacpp` → Ollama with a timestamped backup; status healthy; real `qwen2.5:3b` reply through `nico ask`; selection refused the 12B model on measured memory without switching |
 | RBAC roles, inheritance, revocation, lockdown, audit | **LIVE VERIFIED** (policy) / **PASS** (enforcement) | Real policy file read; 14 tests; gateway enforcement before approval |
 | Browser downloads and uploads | **PASS** | 9 new tests; download denied by default, upload fail-closed |
 | Google writes (Gmail/Calendar/Drive/Tasks) | **ACCOUNT REQUIRED** | 13 new + 23 existing tests; OAuth consent missing |
@@ -69,7 +69,7 @@ deleted, weakened or skipped.
 ## Acceptance criteria review
 
 - Original working functionality intact: **yes** — baseline 651 tests still pass
-  inside the 769.
+  inside the 781.
 - Partial features completed or given a real dependency: **yes** — Google,
   GitHub, WhatsApp, HA, shopping, desktop, browser, backups, TLS, RBAC.
 - Missing features implemented or bounded with a verified limitation: **yes** —
@@ -131,8 +131,10 @@ refuses to send otherwise.
 
 ## How to close the remaining gaps
 
-1. Run `nico provider repair`, then `nico model use qwen2.5:3b` after
-   `nico provider status` reports Ollama healthy. Nothing switches silently.
+1. The provider is already repaired and healthy here (`provider status` shows
+   Ollama and `nico ask` answered with `qwen2.5:3b`). If the config is reset,
+   `nico provider status` then `nico provider repair --apply` restores Ollama
+   with a timestamped backup; nothing switches silently.
 2. Connect Google: `nico connect gmail` (or the existing OAuth flow), then run
    Workflow D/E against your own account.
 3. Provide a GitHub token and a throwaway repository, then run Workflow F; start

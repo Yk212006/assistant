@@ -46,6 +46,10 @@ hardware/voice device paths); they are not tests disabled for convenience.
    engine `llamacpp`, model `(none)`, no health probe, and a suggestion to
    switch to Ollama or start the engine server. Nothing silently changed the
    provider.
+   *Resolved later in this branch*: `nico provider repair --apply` kept a
+   timestamped backup and switched to Ollama; `provider status` now reports
+   healthy and a real `qwen2.5:3b` inference succeeded. See
+   `NICO_LIVE_VERIFICATION_REPORT.md`.
 2. **Desktop input was incomplete.** Keyboard/mouse/clipboard plumbing was
    absent, and there was no window manager, process control, app index or file
    management surface. The pre-existing `desktop` tools only covered

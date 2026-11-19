@@ -486,9 +486,9 @@ class GitHubConnector(GitHubNotificationsConnector):
                 "direction": "desc",
             },
         )
-        return [
-            _pull_request_document(repo, item) for item in _payload_list(payload)
-        ][:max_results]
+        return [_pull_request_document(repo, item) for item in _payload_list(payload)][
+            :max_results
+        ]
 
     def get_pull_request(self, repo: str, number: int) -> Document:
         repo = _validated_repo(repo)
@@ -515,8 +515,7 @@ class GitHubConnector(GitHubNotificationsConnector):
             {"per_page": max(1, min(int(max_results), 100))},
         )
         return [
-            _pull_file_document(repo, number, item)
-            for item in _payload_list(payload)
+            _pull_file_document(repo, number, item) for item in _payload_list(payload)
         ][:max_results]
 
     def close_pull_request(self, repo: str, number: int) -> Document:
@@ -581,9 +580,9 @@ class GitHubConnector(GitHubNotificationsConnector):
             f"/repos/{repo}/commits",
             {"per_page": max(1, min(int(max_results), 100))},
         )
-        return [
-            _commit_document(repo, item) for item in _payload_list(payload)
-        ][:max_results]
+        return [_commit_document(repo, item) for item in _payload_list(payload)][
+            :max_results
+        ]
 
     def mcp_tools(self) -> List[ToolSpec]:
         """GitHub operations are exposed as gateway tools, not MCP specs."""
@@ -614,7 +613,9 @@ class GitHubConnector(GitHubNotificationsConnector):
         )
         return _repo_document(payload or {})
 
-    def list_branches(self, repo: str, *, max_results: int = 50) -> List[Dict[str, Any]]:
+    def list_branches(
+        self, repo: str, *, max_results: int = 50
+    ) -> List[Dict[str, Any]]:
         """List branch names in one repository."""
         repo = _validated_repo(repo)
         token = self._load_token()
@@ -624,7 +625,10 @@ class GitHubConnector(GitHubNotificationsConnector):
             {"per_page": max(1, min(int(max_results), 100))},
         )
         return [
-            {"name": str(item.get("name", "")), "sha": str((item.get("commit") or {}).get("sha", ""))}
+            {
+                "name": str(item.get("name", "")),
+                "sha": str((item.get("commit") or {}).get("sha", "")),
+            }
             for item in _payload_list(payload)
             if item.get("name")
         ]
@@ -635,9 +639,7 @@ class GitHubConnector(GitHubNotificationsConnector):
         """Create a branch pointing at *from_branch*'s head commit."""
         repo = _validated_repo(repo)
         token = self._load_token()
-        reference = _github_api_get(
-            token, f"/repos/{repo}/git/ref/heads/{from_branch}"
-        )
+        reference = _github_api_get(token, f"/repos/{repo}/git/ref/heads/{from_branch}")
         sha = str(((reference or {}).get("object") or {}).get("sha", ""))
         if not sha:
             raise ValueError(f"Branch {from_branch!r} has no head commit")
@@ -670,9 +672,7 @@ class GitHubConnector(GitHubNotificationsConnector):
         repo = _validated_repo(repo)
         cleaned_path = str(path or "").strip().lstrip("/")
         segments = cleaned_path.split("/")
-        if not cleaned_path or any(
-            segment in {"", ".", ".."} for segment in segments
-        ):
+        if not cleaned_path or any(segment in {"", ".", ".."} for segment in segments):
             raise ValueError("A safe repository file path is required")
         data = content.encode("utf-8") if isinstance(content, str) else bytes(content)
         token = self._load_token()
@@ -694,10 +694,13 @@ class GitHubConnector(GitHubNotificationsConnector):
         }
         if sha:
             body["sha"] = sha
-        payload = _github_api_send(
-            token, "PUT", f"/repos/{repo}/contents/{quote(cleaned_path)}", body
-        ) or {}
-        commit = (payload.get("commit") or {})
+        payload = (
+            _github_api_send(
+                token, "PUT", f"/repos/{repo}/contents/{quote(cleaned_path)}", body
+            )
+            or {}
+        )
+        commit = payload.get("commit") or {}
         return {
             "path": cleaned_path,
             "branch": branch,
@@ -744,12 +747,15 @@ class GitHubConnector(GitHubNotificationsConnector):
         """Submit an approving, change-requesting or comment review."""
         repo = _validated_repo(repo)
         token = self._load_token()
-        payload = _github_api_send(
-            token,
-            "POST",
-            f"/repos/{repo}/pulls/{int(number)}/reviews",
-            {"event": event, "body": body},
-        ) or {}
+        payload = (
+            _github_api_send(
+                token,
+                "POST",
+                f"/repos/{repo}/pulls/{int(number)}/reviews",
+                {"event": event, "body": body},
+            )
+            or {}
+        )
         return {
             "review_id": payload.get("id"),
             "state": str(payload.get("state", event)),

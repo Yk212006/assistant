@@ -215,9 +215,7 @@ class HomeAssistantConnector(BaseConnector):
         payload = _ha_request(url, token, "GET", "/api/states")
         if not isinstance(payload, list):
             raise ValueError("Unexpected Home Assistant response: expected a list")
-        return [
-            _state_document(item) for item in payload if isinstance(item, dict)
-        ]
+        return [_state_document(item) for item in payload if isinstance(item, dict)]
 
     def state(self, entity_id: str) -> Document:
         """Return one entity state."""
@@ -268,9 +266,7 @@ class HomeAssistantConnector(BaseConnector):
             return []
         if not isinstance(payload, list):
             raise ValueError("Unexpected Home Assistant response: expected a list")
-        return [
-            _state_document(item) for item in payload if isinstance(item, dict)
-        ]
+        return [_state_document(item) for item in payload if isinstance(item, dict)]
 
     # -- connector protocol ------------------------------------------------
 

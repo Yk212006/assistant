@@ -34,7 +34,7 @@ an external account or hardware.
 | Area | Status | Evidence |
 |---|---|---|
 | Windows desktop input, windows, processes, apps, files | **PASS** (clipboard **LIVE VERIFIED**) | `nico/desktop_control.py`, 12 tools, 17 tests; live clipboard round-trip, 276 processes, 4 windows, 142 apps |
-| Provider diagnosis and repair planning | **PASS** (live defect reproduced) | `nico/provider.py`, 7 tests; live `nico provider status` on the broken `llamacpp` config |
+| Provider repair, model selection, resource monitor | **LIVE VERIFIED** | `nico/provider.py`, `model_select.py`, `resources.py`; live repair with backup, healthy Ollama, real `qwen2.5:3b` reply, 19 tests |
 | Gmail/Calendar/Drive/Tasks writes | **ACCOUNT REQUIRED** | 13 new + 23 existing tests; no OAuth consent |
 | GitHub repo/branch/commit/PR/review/delete | **ACCOUNT REQUIRED** | 7 new + 38 existing tests; no token or throwaway repo |
 | WhatsApp voice notes and durable dedupe | **ACCOUNT REQUIRED** | 7 new tests; no linked phone |
@@ -52,7 +52,7 @@ an external account or hardware.
 | Telephony/SMS fallback | **NOT IMPLEMENTED** | No compliant provider selected/authorized |
 | Cloud model providers | **PARTIAL** (existing, off by default) | `local_only=true`; untested here by design |
 
-Totals for this branch: `tests/nico` **769 passed, 3 skipped**; `ruff check`
+Totals for this branch: `tests/nico` **781 passed, 3 skipped**; `ruff check`
 and `ruff format --check` clean on the touched packages.
 
 ## Verified NICO capabilities

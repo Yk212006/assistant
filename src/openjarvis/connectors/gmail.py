@@ -746,11 +746,11 @@ class GmailConnector(BaseConnector):
             message.add_alternative(body, subtype="html")
         else:
             message.set_content(body)
-        return self._call_with_refresh(_gmail_api_create_draft, _gmail_encode_raw(message))
+        return self._call_with_refresh(
+            _gmail_api_create_draft, _gmail_encode_raw(message)
+        )
 
-    def search_messages(
-        self, query: str, *, max_results: int = 20
-    ) -> List[Document]:
+    def search_messages(self, query: str, *, max_results: int = 20) -> List[Document]:
         """Return messages matching a Gmail search query.
 
         Gmail's search syntax is passed through unchanged. The connector's

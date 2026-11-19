@@ -640,9 +640,7 @@ class GCalendarConnector(BaseConnector):
             body,
         )
 
-    def delete_event(
-        self, event_id: str, *, calendar_id: str = "primary"
-    ) -> str:
+    def delete_event(self, event_id: str, *, calendar_id: str = "primary") -> str:
         """Delete one event and return its id."""
         call_with_refresh(
             _gcal_api_event_delete, self._credentials_path, calendar_id, event_id

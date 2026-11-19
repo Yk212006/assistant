@@ -1868,6 +1868,11 @@ class NicoConfig:
     briefing_sources: str = ""
     # Local wishlist/price-history store. Empty uses ~/.openjarvis.
     price_watch_path: str = ""
+    # Resource thresholds used by the monitor and model selection.
+    resource_ram_warn_percent: float = 85.0
+    resource_ram_critical_percent: float = 95.0
+    resource_cpu_warn_percent: float = 90.0
+    resource_disk_warn_percent: float = 92.0
     # Memory owner identity. Scopes personal memories as ``user:<id>`` so the
     # CLI, server and agents all read the same memories.
     user_id: str = "local-user"
@@ -1892,9 +1897,7 @@ class NicoConfig:
     # Ids of handled WhatsApp messages, persisted so a bridge restart cannot
     # act on the same message twice.
     whatsapp_seen_file: str = ""
-    whatsapp_accounts: List[NicoWhatsAppAccountConfig] = field(
-        default_factory=list
-    )
+    whatsapp_accounts: List[NicoWhatsAppAccountConfig] = field(default_factory=list)
     # Phone access: an installable mobile web app plus a WhatsApp chat bridge.
     # Off by default. Either surface needs `nico mobile pair` first; the code is
     # stored only as a digest, and remote approvals stay explicit.

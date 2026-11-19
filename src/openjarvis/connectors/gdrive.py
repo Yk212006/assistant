@@ -67,6 +67,7 @@ def _parse_drive_time(value: str) -> datetime:
             pass
     return datetime.now()
 
+
 # ---------------------------------------------------------------------------
 # Module-level API functions (easy to patch in tests)
 # ---------------------------------------------------------------------------
@@ -212,9 +213,7 @@ def _gdrive_api_patch_metadata(
 
 def _gdrive_api_get_file(token: str, file_id: str) -> Dict[str, Any]:
     """Fetch metadata for one Drive file."""
-    fields = (
-        "id,name,mimeType,modifiedTime,owners,webViewLink,size,description"
-    )
+    fields = "id,name,mimeType,modifiedTime,owners,webViewLink,size,description"
     resp = httpx.get(
         f"{_GDRIVE_API_BASE}/files/{file_id}",
         headers={"Authorization": f"Bearer {token}"},

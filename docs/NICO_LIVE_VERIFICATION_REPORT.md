@@ -40,6 +40,54 @@ Suggestions:
 This reproduces the audit's configuration defect without changing it. No model
 inference was run, because no valid local model is configured on this host.
 
+## 2b. Provider repair and real inference — LIVE VERIFIED
+
+The dry run showed the intended change, then the repair was applied with its
+automatic timestamped backup:
+
+```
+./.venv/Scripts/nico.exe provider repair --apply
+Updated C:\Users\yatin\.openjarvis\config.toml
+NICO will not switch providers again on its own.
+
+./.venv/Scripts/nico.exe provider status
+Engine:   ollama (local)
+Host:     http://localhost:11434
+Reachable: yes
+Model:    qwen2.5:3b
+Installed:
+  qwen2.5:3b
+  gemma4:12b
+Status:   healthy
+```
+
+A real inference then ran through NICO on this machine:
+
+```
+./.venv/Scripts/nico.exe ask "Reply with exactly: NICO READY"
+NICO READY
+```
+
+## 2c. Resource monitor and model selection — LIVE VERIFIED
+
+```
+./.venv/Scripts/nico.exe provider resources
+Level: ok
+CPU:   25%   RAM: 70% (11300/16126 MB)
+Disk:  52% (230.1 GB free)
+
+./.venv/Scripts/nico.exe provider select --task low
+Selected qwen2.5:3b (score 0.71)
+Context required: 4096 tokens
+- ...
+- already loaded
+rejected gemma4:12b: needs about 9.6 GB but only 9.4 GB is available on the cpu device
+NICO did not switch models; run `nico model use <model>` to apply.
+```
+
+The selection engine refused the 12B model on measured memory rather than
+guessing, and it never switched the active model.
+
 ## 3. RBAC — LIVE VERIFIED (real policy file)
 
 ```

@@ -71,9 +71,7 @@ def _amazon_headers(
         "x-amz-target": target,
     }
     signed_headers = ";".join(sorted(headers))
-    canonical_headers = "".join(
-        f"{name}:{headers[name]}\n" for name in sorted(headers)
-    )
+    canonical_headers = "".join(f"{name}:{headers[name]}\n" for name in sorted(headers))
     canonical_request = "\n".join(
         (
             "POST",
@@ -310,9 +308,7 @@ class ShoppingConnector(BaseConnector):
             access_key,
             secret_key,
             payload,
-            target=(
-                "com.amazon.paapi5.v1.ProductAdvertisingAPIv1.SearchItems"
-            ),
+            target=("com.amazon.paapi5.v1.ProductAdvertisingAPIv1.SearchItems"),
             path="/paapi5/searchitems",
         )
         data = _shopping_request(

@@ -1,0 +1,99 @@
+# NICO Test Report
+
+Date: 2026-11-19
+Branch: `feature/nico-complete-remediation`
+Host: Windows 11, `.venv` Python 3.11.9
+
+## Final measured result
+
+```
+./.venv/Scripts/python.exe -m pytest tests/nico -q
+769 passed, 3 skipped in 38.91s
+```
+
+```
+./.venv/Scripts/python.exe -m ruff check src/openjarvis/nico src/openjarvis/tools \
+    src/openjarvis/cli src/openjarvis/security tests/nico
+All checks passed!
+
+./.venv/Scripts/python.exe -m ruff format --check <same paths>
+229 files already formatted
+```
+
+| Metric | Baseline (pre-work) | Final |
+|---|---|---|
+| Passed | 651 | **769** |
+| Failed | 0 | **0** |
+| Skipped | 3 | 3 |
+| Ruff errors in touched packages | clean | clean |
+| Ruff format drift | none | none |
+
+The three skips are the same environment-gated tests as the baseline; no test
+was deleted, weakened, skipped or xfailed in this session.
+
+## New test files and counts (measured with `--collect-only`)
+
+| File | Tests | Covers |
+|---|---|---|
+| `tests/nico/test_desktop_control.py` | 17 | SendInput key codes, clipboard, apps/processes/windows, file guards, delete confirmation |
+| `tests/nico/test_google_writes.py` | 13 | Gmail send/draft/reply/forward/labels, Calendar CRUD/availability, Drive upload/move/trash, Tasks CRUD |
+| `tests/nico/test_rbac.py` | 14 | Roles, inheritance, globs, integration grants, revoke/restore, lockdown, audit, gateway enforcement |
+| `tests/nico/test_power_backup_schedule.py` | 11 | Battery/UPS evaluation, dry-run shutdown, journal, due/interval schedule, verify/rotate |
+| `tests/nico/test_provider.py` | 7 | Unreachable engine, missing model, cloud-in-local-only refusal, repair backup/apply gate |
+| `tests/nico/test_browser_transfers.py` | 9 | Download gate, directory containment, upload allow-list, fail-closed empty list |
+| `tests/nico/test_dashboard.py` | 2 | Snapshot shape and endpoint payload |
+| `tests/nico/test_tls.py` | 5 | Certificate SANs, TLS 1.2 context, real HTTPS `/healthz` round-trip |
+| `tests/nico/test_whatsapp_voice.py` | 7 | Voice-note media, size cap, local-only transcription, durable dedupe |
+| `tests/nico/test_github_code.py` | 7 | Repo/branch create, file put/commit limits, PR create/review, branch delete, risk tiers |
+| `tests/nico/test_briefing.py` | 10 | 08:00–00:00 window, wrapped quiet hours, hourly gating, non-padded empty hour, cron registration, allow-list delivery |
+| `tests/nico/test_home_assistant_automations.py` | 7 | Automation list/save/delete, shape validation, shell/restart refusal, risk tiers |
+| `tests/nico/test_price_watch.py` | 9 | Price capture, history, drops, target met, pause, cart plan totals, missing URLs, no-order guarantee |
+| **Total new** | **118** | 651 + 118 = 769 |
+
+Existing suites that were extended rather than replaced:
+`test_github.py`, `test_home_assistant.py`, `test_shopping.py` — expectations
+were widened to include the new tools and their true risk tiers.
+
+## Regressions found and fixed during this session
+
+1. **`nico/github.py` referenced helpers that did not exist.**
+   `_REPO_NAME`, `_BRANCH_NAME`, `_FILE_LIMIT`, `_clean_branch` and
+   `_clean_path` were added before any test run. Without them the module raised
+   `NameError` on import.
+2. **`tools/github.py` could not serialise a single-object result.**
+   The shared action base now handles both `Document` and plain dict results.
+3. **Existing GitHub tests asserted a closed tool set.** The
+   `capabilities.py`, `data_boundary_audit.py` and risk tables were extended so
+   the new tools are genuinely canonical, not exempted; the tests then assert
+   the wider set.
+4. **Home Assistant `FakeHA` lacked `is_connected`.** The module correctly
+   refused to run; the fixture was corrected rather than the production check.
+5. **A real 64-bit clipboard bug was found only by live execution.**
+   `GlobalAlloc`/`GlobalLock`/`GetClipboardData` were declared without
+   `restype`, so ctypes truncated the HGLOBAL and `GlobalLock` failed. Fixed in
+   `_kernel32()`/`_user32()` with explicit `c_void_p` signatures; the live
+   round-trip then returned `nico-live-check-42` unchanged.
+6. **PowerShell line-length fix risked breaking the app index.** The
+   `Get-ChildItem` pipeline was split into a multi-line `ForEach-Object` block
+   and is exercised by `test_desktop_control`; the live index returned 142
+   apps after the change.
+
+## What was not run
+
+- Full OpenJarvis suite outside `tests/nico`: unchanged by this work and still
+  environment-bound (optional extras, network/licence probes).
+- Live Google, GitHub, WhatsApp, Home Assistant and shopping calls: no account
+  or instance was authorized in this session.
+- Native iPhone/Android device runs: no device was attached.
+- 24-hour soak, cold-boot service test, real UPS cable-pull, real Tailscale
+  tailnet traversal.
+- Interactive keyboard/mouse injection into a user-visible window. Key codes
+  and the SendInput path are unit tested, and clipboard input is live tested,
+  but no synthetic keystrokes were aimed at your desktop session.
+
+## Honest classification
+
+Implementation and automated testing are **PASS** for every module above.
+Anything requiring an external account, a linked phone, an HA instance, a UPS,
+an SSD, Tailscale or a physical phone is reported as **ACCOUNT REQUIRED** or
+**HARDWARE REQUIRED**, never as live-verified.

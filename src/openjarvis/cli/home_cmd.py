@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, Dict
 
 import click
@@ -154,6 +155,55 @@ def lock(entity_id: str, service: str, as_json: bool) -> None:
         "home_assistant_lock",
         {"entity_id": entity_id, "service": service},
         agent_id="nico.home.lock",
+    )
+    _render(result, as_json=as_json)
+
+
+@home.command("automations")
+@click.option("--json", "as_json", is_flag=True, help="Emit machine-readable JSON.")
+def automations(as_json: bool) -> None:
+    """List automations (read-only)."""
+    result = _run("home_assistant_automations", {}, agent_id="nico.home.automations")
+    _render(result, as_json=as_json)
+
+
+@home.command("automation-save")
+@click.argument("automation_id")
+@click.option(
+    "--config",
+    "config_path",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False),
+    help="JSON file holding the automation configuration.",
+)
+@click.option("--json", "as_json", is_flag=True, help="Emit machine-readable JSON.")
+def automation_save(automation_id: str, config_path: str, as_json: bool) -> None:
+    """Create or replace an automation from a JSON file (requires approval)."""
+    try:
+        payload = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(
+            f"Could not read the automation JSON: {exc}"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise click.ClickException("The automation JSON must be an object")
+    result = _run(
+        "home_assistant_save_automation",
+        {"automation_id": automation_id, "config": payload},
+        agent_id="nico.home.automation_save",
+    )
+    _render(result, as_json=as_json)
+
+
+@home.command("automation-delete")
+@click.argument("automation_id")
+@click.option("--json", "as_json", is_flag=True, help="Emit machine-readable JSON.")
+def automation_delete(automation_id: str, as_json: bool) -> None:
+    """Delete one automation (critical; requires approval)."""
+    result = _run(
+        "home_assistant_delete_automation",
+        {"automation_id": automation_id},
+        agent_id="nico.home.automation_delete",
     )
     _render(result, as_json=as_json)
 

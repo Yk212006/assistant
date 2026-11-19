@@ -25,6 +25,36 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | 14 | Remote access, backup, reliability | **Done** (local surface) | `nico/remote.py` (bind policy, Tailscale detection, revocable device tokens) + `nico/backup.py` (AES-256-GCM or DPAPI, hashed manifest, verified restore); 76 tests; live refusal/allow checks, live token issue→use→revoke, live AES and DPAPI backup→restore into fresh homes. Tailscale not installed here, so no live tailnet bind |
 | 15 | Deployment & installer | **Done** (local surface) | `nico/installer.py` + `nico install {status,apply,uninstall,update}` + `deploy/windows/nico-install.ps1`; 41 tests; live status, dry-run, apply/config+shim, shim execution, uninstall (state kept), purge, and a PowerShell `-DryRun`. Real logon-task registration left to the user; clean-machine install untested |
 
+## Remediation addendum (2026-11-19)
+
+Statuses here follow the assignment's vocabulary. "PASS" means implemented,
+integrated and tested on this machine; it does not mean live-verified against
+an external account or hardware.
+
+| Area | Status | Evidence |
+|---|---|---|
+| Windows desktop input, windows, processes, apps, files | **PASS** (clipboard **LIVE VERIFIED**) | `nico/desktop_control.py`, 12 tools, 17 tests; live clipboard round-trip, 276 processes, 4 windows, 142 apps |
+| Provider diagnosis and repair planning | **PASS** (live defect reproduced) | `nico/provider.py`, 7 tests; live `nico provider status` on the broken `llamacpp` config |
+| Gmail/Calendar/Drive/Tasks writes | **ACCOUNT REQUIRED** | 13 new + 23 existing tests; no OAuth consent |
+| GitHub repo/branch/commit/PR/review/delete | **ACCOUNT REQUIRED** | 7 new + 38 existing tests; no token or throwaway repo |
+| WhatsApp voice notes and durable dedupe | **ACCOUNT REQUIRED** | 7 new tests; no linked phone |
+| Browser downloads and uploads | **PASS** | 9 new tests, download denied by default, upload fail-closed |
+| RBAC roles, inheritance, revocation, lockdown | **PASS** (policy file LIVE VERIFIED) | `nico/rbac.py`, 14 tests, gateway enforcement before approval |
+| Scheduled backups, verification, rotation | **PASS** (SSD **HARDWARE REQUIRED**) | `nico/backup_schedule.py`, 11 tests |
+| UPS evaluation and safe shutdown | **PASS** (battery LIVE VERIFIED, UPS **HARDWARE REQUIRED**) | `nico/power.py`; live `AC 94%` via WMI; dry-run default |
+| PWA dashboard endpoint and status sheet | **PASS** | `nico/dashboard.py`, 2 tests, live route wiring |
+| HTTPS mobile transport | **PASS** (test harness LIVE VERIFIED) | `nico/tls.py`, real TLS `/healthz` round-trip |
+| Hourly 08:00–00:00 briefings | **PASS** (build/schedule) / **ACCOUNT REQUIRED** (WhatsApp delivery) | `nico/briefing.py`, 10 tests, live status command |
+| Home Assistant automation CRUD | **HARDWARE REQUIRED** | 7 new tests; shell/restart refusal; `nico home automations/automation-save/automation-delete` |
+| Shopping wishlist, price history, cart plan | **ACCOUNT REQUIRED** | `nico/price_watch.py`, 9 tests; no checkout tool by design |
+| Native iOS/Android apps | **NOT IMPLEMENTED** (out of scope) | Requirement is PWA + WhatsApp only |
+| Marketplace order placement | **NOT IMPLEMENTED** (provider limitation) | No checkout API; cart plan stops at review |
+| Telephony/SMS fallback | **NOT IMPLEMENTED** | No compliant provider selected/authorized |
+| Cloud model providers | **PARTIAL** (existing, off by default) | `local_only=true`; untested here by design |
+
+Totals for this branch: `tests/nico` **769 passed, 3 skipped**; `ruff check`
+and `ruff format --check` clean on the touched packages.
+
 ## Verified NICO capabilities
 
 | Capability | Test |

@@ -854,9 +854,11 @@ class Installer:
         head = self._run(["git", "-C", str(repo), "rev-parse", "--short", "HEAD"])
         status = self._run(["git", "-C", str(repo), "status", "--porcelain"])
         dirty = bool((status.stdout or "").strip())
+        # Both steps must target the reported checkout. `uv sync` alone would
+        # resync whatever directory the caller happens to be in.
         steps = [
             ["git", "-C", str(repo), "pull", "--ff-only"],
-            ["uv", "sync"],
+            ["uv", "sync", "--project", str(repo)],
         ]
         if dry_run or not apply:
             return {

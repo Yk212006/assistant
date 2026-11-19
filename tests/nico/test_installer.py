@@ -499,6 +499,56 @@ def test_update_check_lists_steps_without_running_them() -> None:
     assert not any("pull" in call for call in runner.calls)
 
 
+def test_update_apply_runs_both_steps_against_the_repo() -> None:
+    repo = Path(installer_module.__file__).resolve().parents[3]
+    runner = FakeRunner(
+        {
+            "rev-parse": CommandResult(argv=[], returncode=0, stdout="abc1234\n"),
+            "status": CommandResult(argv=[], returncode=0, stdout=""),
+        }
+    )
+    installer = make_installer(
+        InstallPaths(
+            Path("/tmp/x"), Path("/tmp/y"), Path("/tmp/x/bin"), Path("/tmp/z")
+        ),
+        runner=runner,
+    )
+
+    report = installer.update(apply=True)
+
+    assert report["applied"] is True
+    expected = [
+        ["git", "-C", str(repo), "pull", "--ff-only"],
+        ["uv", "sync", "--project", str(repo)],
+    ]
+    assert [step["command"] for step in report["steps"]] == expected
+    # Executed, in order, against the reported checkout - not the caller's cwd.
+    assert runner.calls[-2:] == expected
+    assert all(step["status"] == "ok" for step in report["steps"])
+
+
+def test_update_apply_stops_when_the_pull_fails() -> None:
+    runner = FakeRunner(
+        {
+            "rev-parse": CommandResult(argv=[], returncode=0, stdout="abc1234\n"),
+            "status": CommandResult(argv=[], returncode=0, stdout=""),
+            "pull": CommandResult(argv=[], returncode=1, stderr="diverged"),
+        }
+    )
+    installer = make_installer(
+        InstallPaths(
+            Path("/tmp/x"), Path("/tmp/y"), Path("/tmp/x/bin"), Path("/tmp/z")
+        ),
+        runner=runner,
+    )
+
+    report = installer.update(apply=True)
+
+    assert report["applied"] is False
+    assert [step["status"] for step in report["steps"]] == ["failed"]
+    assert not any("sync" in call for call in runner.calls)
+
+
 def test_update_apply_refuses_a_dirty_checkout() -> None:
     runner = FakeRunner(
         {

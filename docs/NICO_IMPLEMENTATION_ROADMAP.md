@@ -385,11 +385,49 @@ repository, issue or pull-request request was executed. Merging was not
 performed against GitHub; approval and replay behaviour is verified against
 mocked connector calls.
 
-## Phase 10 — WhatsApp
+## Phase 10 — WhatsApp  ✅ complete (local policy surface; login blocked)
 
-Plan: dual-account bridge using the existing Baileys bridge, message approval
-via the gateway, contact allow-lists. Blocked: dedicated accounts and platform
-constraints.
+Implemented:
+
+- `openjarvis/nico/whatsapp.py` — dual-account routing over the existing
+  Baileys channel. Every account has its own auth directory and a
+  `user`/`assistant` role; duplicate ids, shared or missing auth directories
+  and unknown roles are refused.
+- Contact allow-list for both directions: phone numbers are normalized to
+  E.164 digits; an empty allow-list denies every contact; group messages are
+  denied unless `[nico] whatsapp_allow_groups = true`.
+- `openjarvis/tools/whatsapp.py` — `whatsapp_status` (**read-only**) and
+  `whatsapp_send` (**high**, `requires_confirmation`, `channel:send`).
+- `nico whatsapp {status,contacts,send}`. `send` dispatches through
+  `ToolExecutor`, so the CLI cannot skip the gateway.
+- Configuration in the same `config.toml`: `[nico] whatsapp_enabled`,
+  `whatsapp_allowlist`, `whatsapp_allow_groups` and
+  `[[nico.whatsapp_accounts]]` entries.
+- Bridge defects found by live execution and fixed: Baileys' default logger
+  no longer writes JSON logs into the stdout protocol; reconnects use bounded
+  exponential backoff instead of a hot loop; Baileys was updated to
+  `7.0.0-rc.14`; and the Python channel resolves the Windows `npm.cmd` shim
+  instead of failing with `FileNotFoundError`.
+- Data-boundary audit classifies `whatsapp_send` as a channel-outbound surface
+  and `whatsapp_status` as a local-access tool.
+
+Acceptance evidence: 41 NICO WhatsApp tests pass. They cover contact
+normalization, empty-allow-list denial, group gating, dual-account routing,
+per-account auth requirements, message bounds, inbound filtering, risk tiers,
+confirmation flags, gateway denial before the channel factory, single-use
+approval then execution, and TOML account parsing. NICO alone is **316
+passed**; the combined NICO + data-boundary + connect-CLI run is **524 passed,
+4 skipped**. Regression is the same **61 failed / 2,827 passed / 188 skipped**.
+Live runs: `nico whatsapp --help`; `status` (disabled, empty allow-list,
+default account); `send` denied pending a high-risk approval; after approving
+that request, the policy layer refused with `WhatsApp is not enabled`. The
+bridge compiles cleanly (`tsc --noEmit` and `npm run build` exit 0), emitted a
+real `{"type":"qr"}` event, and the Python `WhatsAppBaileysChannel` received
+that QR and disconnected cleanly.
+
+Not done: no WhatsApp account was linked because scanning the QR needs the
+user's phone, so no live message was sent or received and the allow-list was
+not exercised against a real account. Login remains a user step.
 
 ## Phase 11 — Shopping and Home Assistant
 

@@ -21,10 +21,10 @@
 
 | Level | Scope | NICO status |
 |---|---|---|
-| 1. Unit | identity, persona, config, risk classification, decision flow, memory scopes/ranking, wake word, hotkey parsing, model fit/lifecycle, desktop path/screen policy, browser URL/request/download/form policy, research citation parsing, Google query/id validation and document shaping, GitHub repository/number/query/label validation and document shaping | **Covered** — 275 tests in `tests/nico/` |
-| 2. Integration | config → profile → gateway → executor; CLI → gateway; memory → CLI; voice → STT/TTS/gateway; model engine → fit → gateway → persistence; agents → lifecycle; desktop tools/CLI → gateway → Windows operations; browser/web → gateway → executor → real Chromium/search; Google and GitHub tools/CLI → gateway → connectors (mocked APIs) | **Covered** — `test_config.py`, `test_health_cli.py`, `test_gateway_bypass.py`, `test_memory.py`, `test_voice.py`, `test_models.py`, `test_desktop.py`, `test_browser_guard.py`, `test_research.py`, `test_google.py`, `test_github.py` |
-| 3. Security | denial, expiry, replay, cross-agent reuse, revocation, fail-closed, critical confirmation, credential rejection, speech-output gating, desktop executable/sensitive-path refusal, browser SSRF/redirect/subresource blocking, download cancellation, form-field and screenshot-path guards, injection fencing, Google and GitHub write approval and read/write risk tiers | **Covered** — 12 adversarial tests in `test_gateway_bypass.py` + 24 in `test_gateway.py` + 9 privacy tests in `test_memory.py` + 2 voice-output gating tests + 10 desktop policy tests + 26 browser/research tests + 4 Google and 5 GitHub gateway/security tests |
-| 4. End-to-end workflows | speak/ask/research/email/calendar/GitHub/WhatsApp/shopping/Home Assistant/mobile | **Partial** — `nico about`, `nico health`, `nico permissions`, model status/switch/pull-gate/unload, a local-model question, a voice turn (synthesized → transcribed → model → spoken), a two-tool orchestration task, live Windows desktop info/windows/screen/open-gate runs, a real Chromium page load with DOM/download/SSRF guards, a live 3-source `nico web research` run, and offline Google and GitHub tool/gateway workflows are executed; live Google OAuth, live GitHub API calls and the other external-account workflows are not |
+| 1. Unit | identity, persona, config, risk classification, decision flow, memory scopes/ranking, wake word, hotkey parsing, model fit/lifecycle, desktop path/screen policy, browser URL/request/download/form policy, research citation parsing, Google query/id validation and document shaping, GitHub repository/number/query/label validation and document shaping, WhatsApp contact/account/message validation and inbound filtering | **Covered** — 316 tests in `tests/nico/` |
+| 2. Integration | config → profile → gateway → executor; CLI → gateway; memory → CLI; voice → STT/TTS/gateway; model engine → fit → gateway → persistence; agents → lifecycle; desktop tools/CLI → gateway → Windows operations; browser/web → gateway → executor → real Chromium/search; Google and GitHub tools/CLI → gateway → connectors (mocked APIs) | **Covered** — `test_config.py`, `test_health_cli.py`, `test_gateway_bypass.py`, `test_memory.py`, `test_voice.py`, `test_models.py`, `test_desktop.py`, `test_browser_guard.py`, `test_research.py`, `test_google.py`, `test_github.py`, `test_whatsapp.py` |
+| 3. Security | denial, expiry, replay, cross-agent reuse, revocation, fail-closed, critical confirmation, credential rejection, speech-output gating, desktop executable/sensitive-path refusal, browser SSRF/redirect/subresource blocking, download cancellation, form-field and screenshot-path guards, injection fencing, Google/GitHub write approval, WhatsApp allow-list and send gating, read/write risk tiers | **Covered** — 12 adversarial tests in `test_gateway_bypass.py` + 24 in `test_gateway.py` + 9 privacy tests in `test_memory.py` + 2 voice-output gating tests + 10 desktop policy tests + 26 browser/research tests + 4 Google + 5 GitHub and 5 WhatsApp gateway/security tests |
+| 4. End-to-end workflows | speak/ask/research/email/calendar/GitHub/WhatsApp/shopping/Home Assistant/mobile | **Partial** — `nico about`, `nico health`, `nico permissions`, model status/switch/pull-gate/unload, a local-model question, a voice turn (synthesized → transcribed → model → spoken), a two-tool orchestration task, live Windows desktop info/windows/screen/open-gate runs, a real Chromium page load with DOM/download/SSRF guards, a live 3-source `nico web research` run, offline Google and GitHub tool/gateway workflows are executed, and the WhatsApp bridge is compiled and driven through a real QR handshake; live Google OAuth, live GitHub API calls, a linked WhatsApp account and the other external-account workflows are not |
 | 5. System | start the whole assistant and use it | **Partial** — CLI entry point, health checks and a hands-free voice loop; no mobile, no Home Assistant |
 | 6. Recovery | restart, crash, network loss, approval persistence | **Partial** — approvals persist in SQLite and expire correctly (unit-tested); no restart/offline workstation test |
 | 7. Performance | latency, RAM/CPU of local inference | **Not measured** — no benchmark run recorded |
@@ -34,11 +34,11 @@
 
 | Category | Count | Where |
 |---|---|---|
-| Passed | 275 | `tests/nico` |
+| Passed | 316 | `tests/nico` |
 | Failed | 0 | — |
 | Skipped | 0 (within `tests/nico`) | — |
 | Blocked | 0 | — |
-| Not executed | human-voice wake-word session, barge-in, browser uploads/CAPTCHA/login, live GUI screenshot, mobile, live Google OAuth/API calls, live GitHub API calls, Home Assistant, performance, encrypted-at-rest memory | listed as external dependencies |
+| Not executed | human-voice wake-word session, barge-in, browser uploads/CAPTCHA/login, live GUI screenshot, mobile, live Google OAuth/API calls, live GitHub API calls, linked WhatsApp account/message send, Home Assistant, performance, encrypted-at-rest memory | listed as external dependencies |
 
 Existing foundation suites (regression evidence):
 
@@ -52,6 +52,7 @@ Existing foundation suites (regression evidence):
 | With NICO changes, same suites (Phase 7) | 61 | 2,799 | 188 |
 | With NICO changes, same suites (Phase 8) | 61 | 2,808 | 188 |
 | With NICO changes, same suites (Phase 9) | 61 | 2,823 | 188 |
+| With NICO changes, same suites (Phase 10) | 61 | 2,827 | 188 |
 | Unmodified `6cb61b9` (`tests/memory tests/tools`) | 41 | 1,208 | 59 |
 | With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
@@ -98,6 +99,9 @@ uv run nico github repo list
 uv run nico github issue list owner/repo --state open
 uv run nico github pr list owner/repo
 uv run nico github commit list owner/repo
+uv run nico whatsapp status                # configuration; never opens the bridge
+uv run nico whatsapp contacts              # allow-listed contacts
+uv run nico whatsapp send +15551234567 "hello" --account assistant
 ```
 
 ## Security test checklist (Phase 2)
@@ -231,6 +235,20 @@ uv run nico github commit list owner/repo
 | Every tool has a canonical capability and a connector-network classification | `test_tools_have_canonical_capabilities`, `test_tools_are_classified_as_connector_network_surfaces` |
 | The CLI exposes repo/issue/pr/commit groups | `test_github_cli_group_is_registered`; live `nico github --help` |
 
+## WhatsApp test checklist (Phase 10)
+
+| Requirement | Test |
+|---|---|
+| Contacts are normalized; an empty allow-list denies all traffic | `test_normalize_contact_accepts_phone_formats`, `test_empty_allowlist_denies_everyone` |
+| Two accounts route independently with separate auth directories | `test_dual_accounts_are_routed_independently`, `test_accounts_require_unique_ids_and_auth_dirs` |
+| Inbound messages outside the allow-list and group messages are dropped | `test_filter_inbound_blocks_unknown_senders_and_own_messages`, `test_filter_inbound_blocks_groups_unless_allowed` |
+| Sends are denied before any channel work until approved | `test_gateway_denial_never_creates_a_channel` |
+| One approval authorizes exactly one send | `test_approved_send_executes_once` |
+| Unlisted contacts and oversized messages never reach the bridge | `test_send_rejects_unlisted_contact_before_creating_a_channel`, `test_send_bounds_message_text` |
+| Accounts parse from `[[nico.whatsapp_accounts]]` | `test_whatsapp_accounts_are_parsed_from_toml` |
+| The bridge compiles, speaks the JSON protocol and produces a QR | `tsc --noEmit`, `npm run build`, live QR event + Python channel receipt |
+| The CLI exposes status/contacts/send | `test_whatsapp_cli_group_is_registered`; live `nico whatsapp --help` |
+
 ## Known testing limitations on this host
 
 - No Rust toolchain → PyO3 capability backend and Tauri desktop cannot be built
@@ -251,6 +269,8 @@ uv run nico github commit list owner/repo
   executed against Google; only offline connector/API mocks and gateway flows
   were verified. The same applies to GitHub: no token or test repository was
   available, so only offline connector/API mocks and gateway flows were run.
+  For WhatsApp, the bridge was compiled and driven to a real QR event, but no
+  phone was available to link the account, so no message was sent or received.
 - Windows desktop support captures the primary monitor only, does not click,
   type, focus or move windows, and does not request UAC elevation. The safe
   document-open path is unit-tested; acceptance launched no GUI document.

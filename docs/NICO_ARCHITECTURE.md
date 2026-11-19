@@ -332,7 +332,31 @@ prompt-injection scanner and fences HIGH/CRITICAL findings. `nico github
 repo|issue|pr|commit …` dispatches through `ToolExecutor`, so the CLI cannot
 skip the gateway. No repository, branch, issue or pull-request delete exists.
 
-## 12. Health layer (`openjarvis/nico/health.py`)
+## 12. WhatsApp layer (`openjarvis/nico/whatsapp.py`, `openjarvis/tools/whatsapp.py`)
+
+WhatsApp stays on the existing Baileys channel and Node bridge. The NICO layer
+adds policy: dual accounts, allow-lists and bounded messages.
+
+| Operation | Tool | Risk | Limits |
+|---|---|---|---|
+| Account/allow-list status | `whatsapp_status` | **read-only** | Never opens the bridge |
+| Send one message | `whatsapp_send` | **high** | One allow-listed contact, 4,096 chars, explicit confirmation |
+
+Each `[[nico.whatsapp_accounts]]` entry has an id, its own `auth_dir`, a
+`display_name`, a `user`/`assistant` role and an `enabled` flag. Two entries
+mean two independent sessions; duplicate ids and missing auth directories are
+refused. `[nico] whatsapp_allowlist` accepts phone numbers in any common format
+and normalizes them to E.164 digits. An empty list denies every contact in both
+directions. Group messages are dropped unless `whatsapp_allow_groups = true`,
+and even then the sender must be allow-listed. Inbound text is bounded; outbound
+sends pass through `whatsapp_send`, so the gateway's high-risk approval is
+required. `nico whatsapp status|contacts|send` uses the same executor path.
+
+The bridge was exercised live: it compiles, emits `{"type":"qr"}` on a clean
+stdout (Baileys logging is silenced), reconnects with bounded backoff, and the
+Python channel receives the QR. Linking an account remains a user step.
+
+## 13. Health layer (`openjarvis/nico/health.py`)
 
 `run_health_checks(config)` returns typed checks (`ok` / `warn` / `fail` /
 `skipped`) for identity, engine locality, model, live Ollama reachability and
@@ -343,7 +367,7 @@ opt-in, and hardware/disk. Missing optional dependencies are reported as
 `skipped`, never as `ok`; the desktop check warns when PowerShell is
 unavailable. `nico health` exits non-zero when a required check fails.
 
-## 13. CLI surface
+## 14. CLI surface
 
 `nico` is a second console script over the same Click group:
 `nico ask`, `nico chat`, `nico model`, `nico memory`, `nico serve`, `nico
@@ -357,9 +381,11 @@ wordmark when the identity is active. `nico desktop {info,windows,screen,open}`
 is the Windows surface described in §8, and `nico web {search,fetch,research}`
 is the gated browser/research surface described in §9. `nico google
 gmail|calendar|drive|tasks …` is the Google surface described in §10, and
-`nico github repo|issue|pr|commit …` is the GitHub surface described in §11.
+`nico github repo|issue|pr|commit …` is the GitHub surface described in §11,
+and `nico whatsapp {status,contacts,send}` is the WhatsApp surface described in
+§12.
 
-## 14. Deliberate non-decisions
+## 15. Deliberate non-decisions
 
 - No second agent runtime, tool registry, memory system or config file.
 - No silent cloud fallback; no weakening of existing guardrails to make an

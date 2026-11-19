@@ -1,0 +1,487 @@
+"""NICO WhatsApp policy — dual accounts, contact allow-lists and gated sends.
+
+The foundation already ships a bidirectional Baileys channel
+(:class:`openjarvis.channels.whatsapp_baileys.WhatsAppBaileysChannel`) that
+speaks a JSON-line protocol to a Node bridge. This module does not replace it;
+it adds the policy NICO needs on top:
+
+* several WhatsApp sessions (accounts), each with its own auth directory, so
+  the user's number and a dedicated assistant number never share credentials;
+* a contact allow-list consulted for both outbound sends and inbound messages;
+* bounded message text and explicit refusals instead of best-effort behaviour;
+* group messages denied by default.
+
+An empty allow-list denies every contact in both directions. Silence is never
+treated as permission, and the permission gateway remains the authority for
+whether an outbound send runs at all.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Dict, Iterable, List, Optional
+
+from openjarvis.channels._stubs import ChannelStatus
+from openjarvis.core.paths import get_config_dir
+
+logger = logging.getLogger("openjarvis.nico.whatsapp")
+
+MAX_MESSAGE_CHARS = 4096
+_CONTACT_DIGITS = re.compile(r"^\d{7,15}$")
+_ACCOUNT_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+class NicoWhatsAppError(RuntimeError):
+    """Raised when a WhatsApp operation is invalid or cannot run."""
+
+
+class WhatsAppNotConfiguredError(NicoWhatsAppError):
+    """Raised when WhatsApp is disabled or has no usable account."""
+
+
+class WhatsAppNotAllowedError(NicoWhatsAppError):
+    """Raised when a contact is not in the allow-list."""
+
+
+class WhatsAppUnavailableError(NicoWhatsAppError):
+    """Raised when the bridge is not connected or refuses a send."""
+
+
+def _field(item: Any, name: str, default: Any = None) -> Any:
+    """Read one account field from either a config object or a mapping."""
+    if isinstance(item, Mapping):
+        return item.get(name, default)
+    return getattr(item, name, default)
+
+
+def normalize_contact(value: Any) -> str:
+    """Return the E.164 digits for a phone number or WhatsApp JID.
+
+    Accepts ``+1 (555) 123-4567``, ``15551234567`` and
+    ``15551234567@s.whatsapp.net``. Anything that is not a plausible phone
+    number is refused rather than guessed at.
+    """
+    text = str(value or "").strip()
+    if not text:
+        raise NicoWhatsAppError("A WhatsApp contact is required.")
+    if "@" in text:
+        text = text.split("@", 1)[0]
+    if ":" in text:
+        text = text.split(":", 1)[0]
+    digits = re.sub(r"[\s+\-().]", "", text)
+    if not _CONTACT_DIGITS.fullmatch(digits):
+        raise NicoWhatsAppError(
+            "A WhatsApp contact must be a phone number with 7-15 digits."
+        )
+    return digits
+
+
+def contact_jid(value: Any) -> str:
+    """Return the individual WhatsApp JID for *value*."""
+    return f"{normalize_contact(value)}@s.whatsapp.net"
+
+
+def is_group_jid(value: Any) -> bool:
+    """Return whether *value* is a WhatsApp group JID."""
+    return str(value or "").strip().lower().endswith("@g.us")
+
+
+def parse_allowlist(value: Any) -> List[str]:
+    """Normalize a config allow-list (comma string or iterable) to digits."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        candidates: Iterable[Any] = value.split(",")
+    elif isinstance(value, (list, tuple, set)):
+        candidates = value
+    else:
+        raise NicoWhatsAppError(
+            "The WhatsApp allow-list must be a comma-separated string or a list."
+        )
+    contacts: List[str] = []
+    for candidate in candidates:
+        text = str(candidate or "").strip()
+        if not text:
+            continue
+        try:
+            digits = normalize_contact(text)
+        except NicoWhatsAppError as exc:
+            raise NicoWhatsAppError(
+                f"Invalid WhatsApp allow-list entry {text!r}: {exc}"
+            ) from exc
+        if digits not in contacts:
+            contacts.append(digits)
+    return contacts
+
+
+def _clean_message(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        raise NicoWhatsAppError("A WhatsApp message is required.")
+    if len(text) > MAX_MESSAGE_CHARS:
+        raise NicoWhatsAppError(
+            f"The WhatsApp message is too long "
+            f"({len(text)} > {MAX_MESSAGE_CHARS} characters)."
+        )
+    if _CONTROL_CHARS.search(text):
+        raise NicoWhatsAppError("The WhatsApp message contains control characters.")
+    return text
+
+
+def _bounded_inbound(value: Any) -> str:
+    text = str(value or "").strip()
+    if len(text) <= MAX_MESSAGE_CHARS:
+        return text
+    return text[:MAX_MESSAGE_CHARS].rstrip() + "\n[truncated]"
+
+
+@dataclass(frozen=True, slots=True)
+class WhatsAppAccount:
+    """One configured WhatsApp session."""
+
+    id: str
+    auth_dir: str
+    display_name: str
+    role: str
+    enabled: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class InboundWhatsAppMessage:
+    """An allow-listed inbound message ready for the assistant."""
+
+    account_id: str
+    sender: str
+    sender_jid: str
+    text: str
+    conversation_id: str = ""
+    message_id: str = ""
+    is_group: bool = False
+
+
+class NicoWhatsApp:
+    """Dual-account WhatsApp routing with allow-list enforcement."""
+
+    def __init__(
+        self,
+        nico: Any = None,
+        baileys: Any = None,
+        *,
+        channel_factory: Any = None,
+    ) -> None:
+        if nico is None or baileys is None:
+            from openjarvis.core.config import load_config
+
+            config = load_config()
+            if nico is None:
+                nico = config.nico
+            if baileys is None:
+                baileys = getattr(config.channel, "whatsapp_baileys", None)
+        self._enabled = bool(getattr(nico, "whatsapp_enabled", False))
+        self._allow_groups = bool(getattr(nico, "whatsapp_allow_groups", False))
+        self._allowlist = parse_allowlist(
+            getattr(nico, "whatsapp_allowlist", "")
+        )
+        self._accounts = self._build_accounts(
+            getattr(nico, "whatsapp_accounts", None),
+            baileys,
+        )
+        self._channels: Dict[str, Any] = {}
+        self._factory = channel_factory or self._default_factory
+
+    # -- configuration -----------------------------------------------------
+
+    @staticmethod
+    def _build_accounts(raw_accounts: Any, baileys: Any) -> List[WhatsAppAccount]:
+        raw = list(raw_accounts or [])
+        if not raw:
+            auth_dir = str(getattr(baileys, "auth_dir", "") or "").strip()
+            if not auth_dir:
+                auth_dir = str(
+                    get_config_dir() / "whatsapp_baileys_bridge" / "auth"
+                )
+            name = str(getattr(baileys, "assistant_name", "") or "NICO").strip()
+            own_number = bool(
+                getattr(baileys, "assistant_has_own_number", False)
+            )
+            raw = [
+                {
+                    "id": "default",
+                    "auth_dir": auth_dir,
+                    "display_name": name,
+                    "role": "assistant" if own_number else "user",
+                    "enabled": True,
+                }
+            ]
+
+        accounts: List[WhatsAppAccount] = []
+        seen: set[str] = set()
+        for item in raw:
+            account_id = str(_field(item, "id", "") or "").strip().lower()
+            auth_dir = str(_field(item, "auth_dir", "") or "").strip()
+            display_name = str(
+                _field(item, "display_name", "") or account_id
+            ).strip()
+            role = str(_field(item, "role", "user") or "user").strip().lower()
+            enabled = bool(_field(item, "enabled", True))
+
+            if not _ACCOUNT_ID.fullmatch(account_id):
+                raise NicoWhatsAppError(
+                    "Each WhatsApp account needs an id of 1-32 lowercase "
+                    "letters, digits, '-' or '_'."
+                )
+            if account_id in seen:
+                raise NicoWhatsAppError(
+                    f"Duplicate WhatsApp account id: {account_id}"
+                )
+            if not auth_dir:
+                raise NicoWhatsAppError(
+                    f"WhatsApp account {account_id!r} needs its own auth_dir "
+                    "so two sessions never share credentials."
+                )
+            if role not in {"user", "assistant"}:
+                raise NicoWhatsAppError(
+                    f"WhatsApp account {account_id!r} role must be 'user' or "
+                    "'assistant'."
+                )
+            seen.add(account_id)
+            accounts.append(
+                WhatsAppAccount(
+                    id=account_id,
+                    auth_dir=auth_dir,
+                    display_name=display_name or account_id,
+                    role=role,
+                    enabled=enabled,
+                )
+            )
+        return accounts
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    @property
+    def allow_groups(self) -> bool:
+        return self._allow_groups
+
+    @property
+    def allowlist(self) -> List[str]:
+        return list(self._allowlist)
+
+    @property
+    def accounts(self) -> List[WhatsAppAccount]:
+        return list(self._accounts)
+
+    def is_allowed(self, contact: Any) -> bool:
+        try:
+            return normalize_contact(contact) in self._allowlist
+        except NicoWhatsAppError:
+            return False
+
+    # -- lifecycle ---------------------------------------------------------
+
+    def _default_factory(self, account: WhatsAppAccount) -> Any:
+        from openjarvis.channels.whatsapp_baileys import WhatsAppBaileysChannel
+
+        return WhatsAppBaileysChannel(
+            auth_dir=account.auth_dir,
+            assistant_name=account.display_name,
+            assistant_has_own_number=account.role == "assistant",
+        )
+
+    def _ensure_enabled(self) -> None:
+        if not self._enabled:
+            raise WhatsAppNotConfiguredError(
+                "WhatsApp is not enabled. Set nico.whatsapp_enabled = true and "
+                "list allowed contacts in nico.whatsapp_allowlist."
+            )
+
+    def _account(self, account_id: Any) -> WhatsAppAccount:
+        wanted = str(account_id or "default").strip().lower()
+        for account in self._accounts:
+            if account.id == wanted:
+                if not account.enabled:
+                    raise WhatsAppNotConfiguredError(
+                        f"WhatsApp account {wanted!r} is disabled."
+                    )
+                return account
+        raise NicoWhatsAppError(f"Unknown WhatsApp account: {wanted}")
+
+    def channel_for(self, account_id: Any = "default") -> Any:
+        """Return (and lazily create) the channel for one account."""
+        account = self._account(account_id)
+        channel = self._channels.get(account.id)
+        if channel is None:
+            channel = self._factory(account)
+            self._channels[account.id] = channel
+        return channel
+
+    def connect(self, account_id: Any = "default") -> str:
+        """Connect one account's bridge and return its status."""
+        self._ensure_enabled()
+        channel = self.channel_for(account_id)
+        channel.connect()
+        status = channel.status()
+        return getattr(status, "value", str(status))
+
+    def disconnect_all(self) -> None:
+        for channel in self._channels.values():
+            try:
+                channel.disconnect()
+            except Exception:  # pragma: no cover - best-effort cleanup
+                logger.debug("WhatsApp disconnect failed", exc_info=True)
+        self._channels.clear()
+
+    def status(self) -> Dict[str, Any]:
+        """Report configuration and connection state without connecting."""
+        accounts = []
+        for account in self._accounts:
+            channel = self._channels.get(account.id)
+            status = channel.status() if channel is not None else None
+            accounts.append(
+                {
+                    "id": account.id,
+                    "role": account.role,
+                    "display_name": account.display_name,
+                    "enabled": account.enabled,
+                    "connected": status == ChannelStatus.CONNECTED,
+                }
+            )
+        return {
+            "enabled": self._enabled,
+            "allow_groups": self._allow_groups,
+            "allowlist": list(self._allowlist),
+            "accounts": accounts,
+        }
+
+    # -- outbound ----------------------------------------------------------
+
+    def send(
+        self,
+        account_id: Any,
+        contact: Any,
+        message: Any,
+    ) -> Dict[str, Any]:
+        """Send one message to an allow-listed contact through one account."""
+        self._ensure_enabled()
+        account = self._account(account_id)
+        digits = normalize_contact(contact)
+        if digits not in self._allowlist:
+            raise WhatsAppNotAllowedError(
+                f"WhatsApp contact {digits} is not in nico.whatsapp_allowlist."
+            )
+        text = _clean_message(message)
+
+        channel = self.channel_for(account.id)
+        try:
+            if channel.status() != ChannelStatus.CONNECTED:
+                channel.connect()
+        except Exception as exc:
+            raise WhatsAppUnavailableError(
+                f"WhatsApp account {account.id!r} could not connect: "
+                f"{type(exc).__name__}"
+            ) from exc
+        if channel.status() != ChannelStatus.CONNECTED:
+            raise WhatsAppUnavailableError(
+                f"WhatsApp account {account.id!r} is not connected. Complete the "
+                "WhatsApp bridge login for that account first."
+            )
+        if not channel.send(
+            contact_jid(digits),
+            text,
+            conversation_id="",
+            metadata={"account": account.id, "source": "nico"},
+        ):
+            raise WhatsAppUnavailableError(
+                f"WhatsApp account {account.id!r} refused the message."
+            )
+        logger.info(
+            "WhatsApp message sent from %s to %s", account.id, digits
+        )
+        return {
+            "account": account.id,
+            "contact": digits,
+            "jid": contact_jid(digits),
+            "chars": len(text),
+        }
+
+    # -- inbound -----------------------------------------------------------
+
+    def filter_inbound(
+        self,
+        account_id: Any,
+        sender: Any,
+        text: Any,
+        *,
+        conversation_id: str = "",
+        message_id: str = "",
+        is_group: bool = False,
+        from_me: bool = False,
+    ) -> Optional[InboundWhatsAppMessage]:
+        """Return an inbound message only when it passes every gate.
+
+        Blocked senders, group messages (unless explicitly allowed), empty
+        text and messages from the linked account itself are dropped.
+        """
+        if not self._enabled:
+            return None
+        try:
+            account = self._account(account_id)
+        except NicoWhatsAppError:
+            return None
+        if from_me:
+            return None
+
+        group = bool(is_group) or is_group_jid(conversation_id)
+        if group and not self._allow_groups:
+            logger.info(
+                "Ignoring WhatsApp group message for account %s", account.id
+            )
+            return None
+        try:
+            digits = normalize_contact(sender)
+        except NicoWhatsAppError:
+            logger.info(
+                "Ignoring WhatsApp message with an invalid sender on account %s",
+                account.id,
+            )
+            return None
+        if digits not in self._allowlist:
+            logger.info(
+                "Ignoring WhatsApp message from a contact outside the allow-list"
+                " on account %s",
+                account.id,
+            )
+            return None
+        body = _bounded_inbound(text)
+        if not body:
+            return None
+        return InboundWhatsAppMessage(
+            account_id=account.id,
+            sender=digits,
+            sender_jid=contact_jid(digits),
+            text=body,
+            conversation_id=str(conversation_id or ""),
+            message_id=str(message_id or ""),
+            is_group=group,
+        )
+
+
+__all__ = [
+    "InboundWhatsAppMessage",
+    "MAX_MESSAGE_CHARS",
+    "NicoWhatsApp",
+    "NicoWhatsAppError",
+    "WhatsAppAccount",
+    "WhatsAppNotAllowedError",
+    "WhatsAppNotConfiguredError",
+    "WhatsAppUnavailableError",
+    "contact_jid",
+    "is_group_jid",
+    "normalize_contact",
+    "parse_allowlist",
+]

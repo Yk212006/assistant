@@ -1773,6 +1773,22 @@ class DigestConfig:
 
 
 @dataclass(slots=True)
+class NicoWhatsAppAccountConfig:
+    """One WhatsApp session available to NICO.
+
+    Each account owns its own Baileys auth directory, so two accounts mean two
+    independent WhatsApp sessions (for example the user's personal number and
+    a dedicated assistant number) that never share credentials.
+    """
+
+    id: str = ""
+    auth_dir: str = ""
+    display_name: str = ""
+    role: str = "user"  # "user" | "assistant"
+    enabled: bool = True
+
+
+@dataclass(slots=True)
 class NicoConfig:
     """NICO identity, local-first and permission-gateway settings.
 
@@ -1820,6 +1836,15 @@ class NicoConfig:
     memory_privacy_enabled: bool = True
     # Directory for encrypted/backed-up memory snapshots (empty = unset).
     memory_backup_dir: str = ""
+    # WhatsApp is opt-in. An empty allow-list allows no contact in either
+    # direction, so enabling WhatsApp without listing contacts never messages
+    # anyone by accident.
+    whatsapp_enabled: bool = False
+    whatsapp_allowlist: str = ""
+    whatsapp_allow_groups: bool = False
+    whatsapp_accounts: List[NicoWhatsAppAccountConfig] = field(
+        default_factory=list
+    )
 
 
 @dataclass
@@ -2614,6 +2639,7 @@ __all__ = [
     "MattermostChannelConfig",
     "MemoryConfig",
     "MetricsConfig",
+    "NicoWhatsAppAccountConfig",
     "OllamaEngineConfig",
     "OptimizeConfig",
     "RoutingLearningConfig",

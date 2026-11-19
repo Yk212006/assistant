@@ -230,7 +230,7 @@ BROWSER_TOOLS = {
 GENERIC_NETWORK_TOOLS = {"http_request"}
 WEATHER_TOOLS = {"get_weather"}
 MARKET_DATA_TOOLS = {"fx_macro_data"}
-CHANNEL_OUTBOUND_TOOLS = {"channel_send"}
+CHANNEL_OUTBOUND_TOOLS = {"channel_send", "whatsapp_send"}
 GOOGLE_WORKSPACE_TOOLS = {
     "google_calendar_respond",
     "google_calendar_search",
@@ -325,6 +325,7 @@ LOCAL_ACCESS_TOOLS = {
     "shell_exec",
     "skill_manage",
     "user_profile_manage",
+    "whatsapp_status",
 }
 
 

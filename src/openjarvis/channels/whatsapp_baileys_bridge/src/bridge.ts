@@ -20,7 +20,12 @@ import makeWASocket, {
   WASocket,
 } from "@whiskeysockets/baileys";
 import * as readline from "readline";
+import pino from "pino";
 import * as qrcodeTerminal from "qrcode-terminal";
+
+// Baileys' default logger writes JSON log lines to stdout, which would corrupt
+// the JSON-line protocol below. Keep its logs off stdout entirely.
+const silentLogger = pino({ level: "silent" });
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -52,11 +57,17 @@ async function main(): Promise<void> {
   const { state, saveCreds } = await useMultiFileAuthState(authDir);
 
   let sock: WASocket | null = null;
+  // A failed handshake must not spin: back off up to a minute between
+  // reconnect attempts instead of hammering WhatsApp in a tight loop.
+  let reconnectDelay = 1000;
+  let reconnectTimer: NodeJS.Timeout | null = null;
 
   function startSocket(): void {
+    reconnectTimer = null;
     sock = makeWASocket({
       auth: state,
       printQRInTerminal: false,
+      logger: silentLogger,
     });
 
     sock.ev.on("creds.update", saveCreds);
@@ -75,17 +86,23 @@ async function main(): Promise<void> {
       if (connection === "close") {
         const statusCode =
           (lastDisconnect?.error as any)?.output?.statusCode ??
-          DisconnectReason.unknown;
+          DisconnectReason.connectionClosed;
 
         if (statusCode === DisconnectReason.loggedOut) {
           emit({ type: "status", status: "disconnected" });
           emit({ type: "error", message: "Logged out from WhatsApp" });
         } else {
-          // Attempt reconnect for transient failures.
+          // Attempt a bounded, backed-off reconnect for transient failures.
           emit({ type: "status", status: "disconnected" });
-          startSocket();
+          if (reconnectTimer === null) {
+            reconnectTimer = setTimeout(() => {
+              startSocket();
+            }, reconnectDelay);
+            reconnectDelay = Math.min(reconnectDelay * 2, 60000);
+          }
         }
       } else if (connection === "open") {
+        reconnectDelay = 1000;
         emit({ type: "status", status: "connected" });
       }
     });
@@ -134,6 +151,10 @@ async function main(): Promise<void> {
         emit({ type: "error", message: `Send failed: ${err.message}` });
       }
     } else if (cmd.type === "disconnect") {
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       if (sock) {
         sock.end(undefined);
       }
@@ -143,6 +164,10 @@ async function main(): Promise<void> {
   });
 
   rl.on("close", () => {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
     if (sock) {
       sock.end(undefined);
     }

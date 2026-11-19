@@ -37,6 +37,7 @@ _BUILTIN_TOOL_MODULES = (
     "desktop",
     "google",
     "github",
+    "whatsapp",
     "apply_patch",
     "git_tool",
     "db_query",

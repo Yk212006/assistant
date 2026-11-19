@@ -1,10 +1,10 @@
 # NICO Final Acceptance Report
 
-**Verdict: NOT RELEASE-READY.** Phases 0–9 are implemented and tested
+**Verdict: NOT RELEASE-READY.** Phases 0–10 are implemented and tested
 (voice, model orchestration, the Windows desktop surface, browser/research,
-Google Workspace and GitHub on their local/offline surfaces). Phases 10–15 are
-not implemented, and live Google OAuth/API and GitHub API acceptance remain
-blocked.
+Google Workspace, GitHub and WhatsApp on their local/offline surfaces).
+Phases 11–15 are not implemented, and live Google OAuth/API, GitHub API and
+WhatsApp account acceptance remain blocked.
 The launch checklist in the assignment therefore cannot be satisfied yet, and
 this report does not claim otherwise.
 
@@ -28,9 +28,10 @@ this report does not claim otherwise.
 | 7 | Browser automation & research | **Complete (local surface)** | 26 browser/research tests + live Chromium/DOM/download/SSRF/screenshot and 3-source research runs | 0 | 0 | uploads, CAPTCHA/login, persistent profiles, GUI screenshot, model-synthesized prose |
 | 8 | Google productivity | **Partial (offline)** | 23 NICO Google tests + 7 connector-operation tests + live CLI help/not-connected refusal | 0 | 0 | live OAuth/API account, email send (deliberately absent) |
 | 9 | GitHub integration | **Partial (offline)** | 34 NICO GitHub tests + 16 connector tests + live CLI help/not-connected refusal | 0 | 0 | live GitHub token/test repository |
-| 10–15 | **Not implemented** | — | — | — | listed in §6 |
+| 10 | WhatsApp | **Partial (policy + bridge)** | 41 NICO WhatsApp tests + compiled bridge with live QR handshake + live CLI/approval runs | 0 | 0 | linked WhatsApp account, live send/receive |
+| 11–15 | **Not implemented** | — | — | — | listed in §6 |
 
-NICO suite: **275 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
+NICO suite: **316 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
 
 Regression parity (same suites, same machine):
 
@@ -44,6 +45,7 @@ Regression parity (same suites, same machine):
 | With NICO changes, same suites (Phase 7) | 61 | 2,799 | 188 |
 | With NICO changes, same suites (Phase 8) | 61 | 2,808 | 188 |
 | With NICO changes, same suites (Phase 9) | 61 | 2,823 | 188 |
+| With NICO changes, same suites (Phase 10) | 61 | 2,827 | 188 |
 | Unmodified `6cb61b9` (`memory tools`) | 41 | 1,208 | 59 |
 | With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
@@ -112,6 +114,12 @@ this host, exactly as it did in the baseline.
 | GitHub comment denial (offline) | `tests/nico/test_github.py::test_medium_comment_is_denied_before_the_body_runs` | pending medium approval, connector comment list remains empty |
 | GitHub approval + replay (offline) | `test_approved_merge_executes_once` | one merge after approval, replay denied |
 | GitHub output fencing (offline) | `test_github_output_is_external_and_injection_fenced` | `[UNTRUSTED EXTERNAL CONTENT]`, `injection_flagged=high` |
+| WhatsApp CLI surface (live) | `nico whatsapp --help` | status/contacts/send groups registered |
+| WhatsApp disabled state (live) | `nico whatsapp status` | disabled, 0 allow-listed contacts, default account not connected |
+| WhatsApp send approval (live) | `nico whatsapp send …` | exit 1, high-risk approval pending, no bridge opened |
+| WhatsApp second-layer refusal (live) | approve the pending request, retry the send | approval consumed; `WhatsApp is not enabled`; no message sent |
+| WhatsApp bridge build (live) | `npx tsc --noEmit`, `npm run build` | both exit 0 |
+| WhatsApp QR handshake (live) | `node dist/bridge.js` + `WhatsAppBaileysChannel` | real `{"type":"qr"}` event, QR received by the Python channel, clean disconnect |
 
 ## 3. Files created / modified
 
@@ -125,6 +133,8 @@ Created:
   `src/openjarvis/cli/google_cmd.py`
 - `src/openjarvis/connectors/github.py`, `src/openjarvis/nico/github.py`,
   `src/openjarvis/tools/github.py`, `src/openjarvis/cli/github_cmd.py`
+- `src/openjarvis/nico/whatsapp.py`, `src/openjarvis/tools/whatsapp.py`,
+  `src/openjarvis/cli/whatsapp_cmd.py`
 - `src/openjarvis/security/permission_gateway.py`, `security/memory_privacy.py`,
   `security/browser_guard.py`
 - `src/openjarvis/cli/web_cmd.py`
@@ -134,6 +144,7 @@ Created:
   `test_research.py`
 - `tests/nico/test_google.py`, `tests/connectors/test_google_operations.py`
 - `tests/nico/test_github.py`, `tests/connectors/test_github.py`
+- `tests/nico/test_whatsapp.py`
 - `docs/NICO_BASELINE_AUDIT.md`, `NICO_ARCHITECTURE.md`, `NICO_FEATURE_MATRIX.md`,
   `NICO_IMPLEMENTATION_ROADMAP.md`, `NICO_TEST_STRATEGY.md`, this report
 
@@ -180,7 +191,11 @@ Modified (additive, no behaviour change unless `[nico]` is enabled):
 - `src/openjarvis/server/connectors_router.py` — GitHub token validation route
 - `src/openjarvis/security/permission_gateway.py` — GitHub read/write risk tiers
 - `src/openjarvis/security/capabilities.py` — canonical `network:fetch` floor for GitHub tools
-- `src/openjarvis/security/data_boundary_audit.py` — all fifteen GitHub tools are connector-network surfaces
+- `src/openjarvis/security/data_boundary_audit.py` — all fifteen GitHub tools are connector-network surfaces; WhatsApp send/status boundary classes
+- `src/openjarvis/core/config.py` — `[nico]` WhatsApp fields and `[[nico.whatsapp_accounts]]` parsing
+- `src/openjarvis/channels/whatsapp_baileys.py` — Windows `npm.cmd` resolution
+- `src/openjarvis/channels/whatsapp_baileys_bridge/src/bridge.ts` — silent Baileys logger, bounded reconnect backoff, Baileys rc14
+- `src/openjarvis/cli/__init__.py`, `src/openjarvis/tools/__init__.py`, `src/openjarvis/security/permission_gateway.py`, `src/openjarvis/security/capabilities.py` — WhatsApp CLI/tool/risk/capability registration
 
 ## 4. Defects found and fixed during implementation
 

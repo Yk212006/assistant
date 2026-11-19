@@ -186,6 +186,8 @@ TOOL_RISK: Dict[str, RiskLevel] = {
     "think": RiskLevel.READ_ONLY,
     "user_profile_manage": RiskLevel.MEDIUM,
     "web_search": RiskLevel.LOW,
+    "whatsapp_send": RiskLevel.HIGH,
+    "whatsapp_status": RiskLevel.READ_ONLY,
 }
 
 UNKNOWN_TOOL_RISK = RiskLevel.MEDIUM

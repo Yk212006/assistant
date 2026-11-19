@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import subprocess
 import threading
@@ -121,12 +122,30 @@ class WhatsAppBaileysChannel(BaseChannel):
                 shutil.rmtree(dist_dst)
             shutil.copytree(dist_src, dist_dst)
 
-        # Run npm install if node_modules is missing.
+        # Run npm install if node_modules is missing. On Windows ``npm`` is a
+        # .cmd shim that CreateProcess cannot launch by name, so resolve the
+        # real path and route batch shims through cmd.exe.
         node_modules = runtime / "node_modules"
         if not node_modules.exists():
             logger.info("Running npm install in %s", runtime)
+            npm = shutil.which("npm")
+            if npm is None:
+                raise RuntimeError(
+                    "npm is required to install the WhatsApp bridge"
+                    " dependencies but 'npm' was not found on PATH."
+                )
+            command = [npm, "install", "--production"]
+            if os.name == "nt" and npm.lower().endswith((".cmd", ".bat")):
+                command = [
+                    os.environ.get("COMSPEC", "cmd.exe"),
+                    "/d",
+                    "/c",
+                    npm,
+                    "install",
+                    "--production",
+                ]
             subprocess.run(
-                ["npm", "install", "--production"],
+                command,
                 cwd=str(runtime),
                 check=True,
                 capture_output=True,

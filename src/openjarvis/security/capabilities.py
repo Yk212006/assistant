@@ -333,6 +333,8 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "think": [],
     "user_profile_manage": [Capability.FILE_READ, Capability.FILE_WRITE],
     "web_search": [Capability.NETWORK_FETCH],
+    "whatsapp_send": [Capability.CHANNEL_SEND],
+    "whatsapp_status": [],
 }
 
 _SAFE_BUILTIN_PROVENANCE = {

@@ -18,7 +18,7 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | 7 | Browser automation & research | **Done** (local surface) | Playwright/Chromium installed; `security/browser_guard.py` URL/request/download/form guards; `nico/research.py` + `nico web {search,fetch,research}` citation reports; 218 NICO tests, live Chromium navigation/DOM/download/SSRF/screenshot and live 3-source research run |
 | 8 | Google productivity | **Partial** | `nico/google.py`, nine gateway tools and `nico google …` commands over the existing OAuth connectors; 30 Google tests pass; live OAuth/API run blocked by no Google consent on this host |
 | 9 | GitHub integration | **Partial** | `nico/github.py`, fifteen gateway tools and `nico github …` over the existing token connector; 50 GitHub tests pass; live API run blocked by no GitHub token/test repository on this host |
-| 10 | WhatsApp | Foundation only | `channels/whatsapp_baileys_bridge` exists; dual-account architecture not built or tested |
+| 10 | WhatsApp | **Partial** | `nico/whatsapp.py` dual-account policy, 41 tests and a compiled bridge with a live QR handshake; login/send blocked because no WhatsApp account was linked |
 | 11 | Shopping & Home Assistant | Not started | No Amazon/Flipkart or Home Assistant integration in the foundation |
 | 12 | Scheduler & autonomy | Foundation only | `scheduler/`, `daemon/`, `proactive` + `ApprovalStore` exist; NICO autonomy tiers not wired to the new gateway |
 | 13 | Mobile apps (iOS/Android) | Not started | No native client; Tauri desktop shell exists but cannot build here (no Rust) |
@@ -114,6 +114,16 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | Missing GitHub credentials fail with the exact connect command | `test_missing_github_connection_is_explicit`; live `nico github repo list` refusal |
 | Every GitHub tool is a connector-network surface with a canonical capability floor | `test_tools_are_classified_as_connector_network_surfaces`, `test_tools_have_canonical_capabilities` |
 | `nico github …` is registered on the shared CLI | `test_github_cli_group_is_registered`; live `nico github --help` |
+| WhatsApp contacts are normalized and an empty allow-list denies everyone | `test_normalize_contact_accepts_phone_formats`, `test_empty_allowlist_denies_everyone` |
+| Two WhatsApp accounts route independently and never share auth directories | `test_dual_accounts_are_routed_independently`, `test_accounts_require_unique_ids_and_auth_dirs` |
+| Group messages are denied by default | `test_filter_inbound_blocks_groups_unless_allowed` |
+| WhatsApp sends are high risk and denied before the channel opens | `test_gateway_denial_never_creates_a_channel` |
+| One approval authorizes exactly one WhatsApp send | `test_approved_send_executes_once` |
+| Unlisted contacts are refused before any bridge work | `test_send_rejects_unlisted_contact_before_creating_a_channel` |
+| WhatsApp send/status have canonical capabilities and boundary classes | `test_tools_have_canonical_capabilities_and_boundary_classes` |
+| `[[nico.whatsapp_accounts]]` parses from the same config.toml | `test_whatsapp_accounts_are_parsed_from_toml` |
+| The Baileys bridge builds and emits a real QR event | `npm run build`, live `{"type":"qr"}` and Python channel QR receipt |
+| `nico whatsapp …` is registered on the shared CLI | `test_whatsapp_cli_group_is_registered`; live `nico whatsapp --help` |
 
 ## Not claimed
 
@@ -138,3 +148,6 @@ account and client credentials. GitHub is marked Partial for the same reason:
 validation, bounded reads, gateway denials/approvals, risk tiers and injection
 fencing are tested offline, but no GitHub token or test repository was
 available, so no live repository, issue or pull-request request was executed.
+WhatsApp is Partial for the same reason: policy, allow-lists, dual-account
+routing, gateway approval and the compiled bridge's QR handshake are verified,
+but no account was linked, so no message was sent or received.

@@ -1,0 +1,859 @@
+# ruff: noqa: E501 - the embedded HTML/CSS/JS is served verbatim.
+"""NICO mobile web app — a dependency-free phone client for the assistant.
+
+The desktop GUI ships as a React bundle and the API server needs the ``server``
+extra (FastAPI/uvicorn). Neither is a good fit for "open this on my phone", so
+this module serves a small installable web app from the Python standard
+library. It has no third-party dependencies, binds to loopback by default and
+answers only requests that present the pairing code from
+:class:`~openjarvis.nico.mobile.PairingStore`.
+
+Endpoints (all ``/v1/mobile/*`` routes require the pairing code in
+``Authorization: Bearer <code>`` or ``X-NICO-Pairing``):
+
+======================  =====================================================
+``GET  /``              the app (also ``/m`` and ``/m/``)
+``GET  /m/app.js``      client script
+``GET  /m/app.css``     client styles
+``GET  /m/manifest.webmanifest``, ``/m/sw.js``, ``/m/icon.svg``  PWA assets
+``GET  /healthz``       unauthenticated readiness probe
+``GET  /v1/mobile/status``
+``GET  /v1/mobile/conversations``
+``GET  /v1/mobile/history``
+``POST /v1/mobile/chat``
+``POST /v1/mobile/reset``
+``GET  /v1/mobile/approvals``
+``POST /v1/mobile/approvals/<id>/approve``
+``POST /v1/mobile/approvals/<id>/deny``
+``POST /v1/mobile/pair`` verify a code entered on the device
+======================  =====================================================
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import logging
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Dict, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
+
+from openjarvis.nico.mobile import (
+    MobileNotPairedError,
+    MobilePairingLockedError,
+    NicoMobileChat,
+    NicoMobileError,
+    PairingStore,
+)
+
+logger = logging.getLogger("openjarvis.nico.mobile.web")
+
+#: Hard cap on a request body; the app never sends anything close to this.
+MAX_BODY_BYTES = 64 * 1024
+
+_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Cache-Control": "no-store",
+}
+
+PAGE_CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; "
+    "img-src 'self' data:; connect-src 'self'; manifest-src 'self'; "
+    "worker-src 'self'; base-uri 'none'; form-action 'none'"
+)
+
+_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="NICO">
+<title>NICO</title>
+<link rel="manifest" href="/m/manifest.webmanifest">
+<link rel="icon" href="/m/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/m/icon.svg">
+<link rel="stylesheet" href="/m/app.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><span class="dot" id="dot"></span>NICO</div>
+  <div class="actions">
+    <button class="ghost" id="approvalsBtn" type="button">Approvals<span class="badge" id="approvalBadge" hidden>0</span></button>
+    <button class="ghost" id="newBtn" type="button">New</button>
+  </div>
+</header>
+<main id="messages" aria-live="polite"></main>
+<form id="composer" class="composer">
+  <textarea id="input" rows="1" maxlength="4096" placeholder="Ask NICO anything" autocomplete="off"></textarea>
+  <button id="sendBtn" type="submit">Send</button>
+</form>
+
+<section class="sheet" id="pairSheet" hidden>
+  <div class="sheet-body">
+    <h1>Pair this device</h1>
+    <p>Run <code>nico mobile pair</code> on the computer running NICO and enter the code it prints.</p>
+    <input id="pairInput" inputmode="latin" autocapitalize="characters" autocomplete="one-time-code" placeholder="XXXX-XXXX-XXXX">
+    <button id="pairBtn" type="button">Pair</button>
+    <p class="error" id="pairError" hidden></p>
+  </div>
+</section>
+
+<section class="sheet" id="approvalsSheet" hidden>
+  <div class="sheet-body">
+    <h1>Approvals</h1>
+    <p class="muted">NICO never runs these until you decide.</p>
+    <div id="approvalList"></div>
+    <button class="ghost wide" id="closeApprovals" type="button">Close</button>
+  </div>
+</section>
+
+<script src="/m/app.js" defer></script>
+</body>
+</html>
+"""
+
+_CSS = """:root {
+  --bg: #0b1220;
+  --panel: #131c2e;
+  --line: #223049;
+  --text: #e8eefc;
+  --muted: #8fa0bd;
+  --accent: #5b8cff;
+  --user: #1f3b6e;
+  --danger: #ff6b6b;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+}
+.bar {
+  position: sticky; top: 0; z-index: 5;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: max(10px, env(safe-area-inset-top)) 16px 10px;
+  background: rgba(11, 18, 32, .92);
+  border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(8px);
+}
+.brand { font-weight: 650; letter-spacing: .08em; display: flex; align-items: center; gap: 8px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #3f4f6b; }
+.dot.on { background: #43d17c; box-shadow: 0 0 8px #43d17c; }
+.dot.off { background: var(--danger); }
+.actions { display: flex; gap: 8px; }
+button {
+  font: inherit; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--accent); color: #fff; padding: 9px 14px; cursor: pointer;
+}
+button:disabled { opacity: .55; }
+.ghost { background: transparent; color: var(--text); }
+.wide { width: 100%; margin-top: 12px; }
+.badge {
+  display: inline-block; margin-left: 6px; min-width: 18px; padding: 0 5px;
+  border-radius: 9px; background: var(--danger); color: #fff; font-size: 12px;
+}
+#messages {
+  flex: 1; padding: 16px 14px 8px; display: flex; flex-direction: column; gap: 10px;
+  overflow-y: auto;
+}
+.bubble {
+  max-width: 86%; padding: 10px 13px; border-radius: 14px;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.bubble.user { align-self: flex-end; background: var(--user); border-bottom-right-radius: 4px; }
+.bubble.nico { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+.bubble.error { align-self: flex-start; background: #331b21; border: 1px solid #5c2733; color: #ffd0d0; }
+.muted { color: var(--muted); font-size: 14px; }
+.composer {
+  position: sticky; bottom: 0; display: flex; gap: 8px; padding: 10px 12px max(10px, env(safe-area-inset-bottom));
+  background: rgba(11, 18, 32, .96); border-top: 1px solid var(--line);
+}
+.composer textarea {
+  flex: 1; resize: none; max-height: 140px; padding: 11px 12px;
+  border-radius: 12px; border: 1px solid var(--line); background: var(--panel);
+  color: var(--text); font: inherit;
+}
+.sheet {
+  position: fixed; inset: 0; z-index: 20; display: flex; align-items: flex-end;
+  background: rgba(3, 7, 14, .7);
+}
+.sheet[hidden] { display: none; }
+.sheet-body {
+  width: 100%; max-height: 88dvh; overflow-y: auto;
+  background: var(--panel); border-top-left-radius: 18px; border-top-right-radius: 18px;
+  padding: 20px 18px max(20px, env(safe-area-inset-bottom));
+}
+.sheet-body h1 { font-size: 20px; margin: 0 0 8px; }
+.sheet-body input {
+  width: 100%; margin: 12px 0; padding: 12px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text);
+  font: inherit; letter-spacing: .12em; text-transform: uppercase;
+}
+.error { color: #ffb3b3; }
+.approval {
+  border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-top: 10px;
+}
+.approval h2 { font-size: 15px; margin: 0 0 4px; }
+.approval .row { display: flex; gap: 8px; margin-top: 10px; }
+.approval .row button { flex: 1; }
+.approval .deny { background: transparent; border-color: var(--danger); color: var(--danger); }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+"""
+
+_JS = """(function () {
+  'use strict';
+  var TOKEN_KEY = 'nico.pairing';
+  var CONV = 'web:main';
+  var messages = document.getElementById('messages');
+  var input = document.getElementById('input');
+  var sendBtn = document.getElementById('sendBtn');
+  var dot = document.getElementById('dot');
+  var pairSheet = document.getElementById('pairSheet');
+  var pairInput = document.getElementById('pairInput');
+  var pairError = document.getElementById('pairError');
+  var approvalsSheet = document.getElementById('approvalsSheet');
+  var approvalList = document.getElementById('approvalList');
+  var approvalBadge = document.getElementById('approvalBadge');
+  var busy = false;
+
+  function token() { return localStorage.getItem(TOKEN_KEY) || ''; }
+  function setToken(value) { localStorage.setItem(TOKEN_KEY, value); }
+
+  function api(path, options) {
+    options = options || {};
+    var headers = options.headers || {};
+    headers['Authorization'] = 'Bearer ' + token();
+    if (options.body) { headers['Content-Type'] = 'application/json'; }
+    return fetch(path, {
+      method: options.method || 'GET',
+      headers: headers,
+      body: options.body ? JSON.stringify(options.body) : undefined
+    }).then(function (response) {
+      if (response.status === 401) { showPairing(); throw new Error('unpaired'); }
+      return response.json().catch(function () { return {}; }).then(function (data) {
+        if (!response.ok) { throw new Error(data.error || ('HTTP ' + response.status)); }
+        return data;
+      });
+    });
+  }
+
+  function showPairing() {
+    dot.className = 'dot off';
+    pairSheet.hidden = false;
+  }
+
+  function hidePairing() {
+    pairSheet.hidden = true;
+    pairError.hidden = true;
+  }
+
+  function addBubble(role, text) {
+    var node = document.createElement('div');
+    node.className = 'bubble ' + role;
+    node.textContent = text;
+    messages.appendChild(node);
+    messages.scrollTop = messages.scrollHeight;
+    return node;
+  }
+
+  function loadHistory() {
+    return api('/v1/mobile/history?conversation_id=' + encodeURIComponent(CONV) + '&limit=60')
+      .then(function (data) {
+        messages.textContent = '';
+        (data.messages || []).forEach(function (row) {
+          addBubble(row.role === 'user' ? 'user' : 'nico', row.content);
+        });
+        if (!(data.messages || []).length) {
+          addBubble('nico', 'NICO is ready. This thread keeps its context, and any action that needs approval shows up under Approvals.');
+        }
+        dot.className = 'dot on';
+        hidePairing();
+      })
+      .catch(function (error) {
+        if (error.message !== 'unpaired') { addBubble('error', 'Could not load history: ' + error.message); }
+      });
+  }
+
+  function send(text) {
+    if (busy || !text.trim()) { return; }
+    busy = true;
+    sendBtn.disabled = true;
+    addBubble('user', text);
+    var pending = addBubble('nico', '…');
+    api('/v1/mobile/chat', { method: 'POST', body: { conversation_id: CONV, message: text } })
+      .then(function (data) {
+        pending.textContent = data.reply;
+        dot.className = 'dot on';
+        refreshBadge();
+      })
+      .catch(function (error) {
+        pending.className = 'bubble error';
+        pending.textContent = error.message === 'unpaired'
+          ? 'Pair this device to continue.'
+          : 'NICO could not answer: ' + error.message;
+      })
+      .finally(function () {
+        busy = false;
+        sendBtn.disabled = false;
+        messages.scrollTop = messages.scrollHeight;
+      });
+  }
+
+  function refreshBadge() {
+    return api('/v1/mobile/approvals').then(function (data) {
+      var count = (data.approvals || []).length;
+      approvalBadge.hidden = count === 0;
+      approvalBadge.textContent = String(count);
+    }).catch(function () {});
+  }
+
+  function renderApprovals(items) {
+    approvalList.textContent = '';
+    if (!items.length) {
+      var empty = document.createElement('p');
+      empty.className = 'muted';
+      empty.textContent = 'Nothing is waiting for approval.';
+      approvalList.appendChild(empty);
+      return;
+    }
+    items.forEach(function (item) {
+      var card = document.createElement('div');
+      card.className = 'approval';
+      var title = document.createElement('h2');
+      title.textContent = item.tool + ' · ' + item.risk;
+      var preview = document.createElement('p');
+      preview.className = 'muted';
+      preview.textContent = (item.preview || '{}').slice(0, 400);
+      var row = document.createElement('div');
+      row.className = 'row';
+      var approve = document.createElement('button');
+      approve.textContent = 'Approve';
+      var deny = document.createElement('button');
+      deny.className = 'deny';
+      deny.textContent = 'Deny';
+      function decide(verb) {
+        approve.disabled = true;
+        deny.disabled = true;
+        var confirmation = '';
+        if (verb === 'approve' && item.confirmation_required) {
+          confirmation = window.prompt('This is a critical action. Enter the confirmation code shown where it was requested:') || '';
+        }
+        api('/v1/mobile/approvals/' + encodeURIComponent(item.id) + '/' + verb, {
+          method: 'POST',
+          body: { confirmation: confirmation }
+        }).then(function () {
+          card.remove();
+          refreshBadge();
+        }).catch(function (error) {
+          approve.disabled = false;
+          deny.disabled = false;
+          window.alert(error.message);
+        });
+      }
+      approve.addEventListener('click', function () { decide('approve'); });
+      deny.addEventListener('click', function () { decide('deny'); });
+      row.appendChild(approve);
+      row.appendChild(deny);
+      card.appendChild(title);
+      card.appendChild(preview);
+      if (item.confirmation_required) {
+        var note = document.createElement('p');
+        note.className = 'muted';
+        note.textContent = 'Critical action: the confirmation code is required.';
+        card.appendChild(note);
+      }
+      card.appendChild(row);
+      approvalList.appendChild(card);
+    });
+  }
+
+  function openApprovals() {
+    approvalsSheet.hidden = false;
+    api('/v1/mobile/approvals')
+      .then(function (data) { renderApprovals(data.approvals || []); })
+      .catch(function (error) { approvalList.textContent = error.message; });
+  }
+
+  document.getElementById('composer').addEventListener('submit', function (event) {
+    event.preventDefault();
+    var text = input.value;
+    input.value = '';
+    input.style.height = 'auto';
+    send(text);
+  });
+
+  input.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      document.getElementById('composer').dispatchEvent(new Event('submit'));
+    }
+  });
+
+  input.addEventListener('input', function () {
+    input.style.height = 'auto';
+    input.style.height = Math.min(input.scrollHeight, 140) + 'px';
+  });
+
+  document.getElementById('newBtn').addEventListener('click', function () {
+    if (!window.confirm('Clear this conversation on NICO?')) { return; }
+    api('/v1/mobile/reset', { method: 'POST', body: { conversation_id: CONV } })
+      .then(function () {
+        messages.textContent = '';
+        addBubble('nico', 'Conversation cleared.');
+      })
+      .catch(function (error) { addBubble('error', error.message); });
+  });
+
+  document.getElementById('approvalsBtn').addEventListener('click', openApprovals);
+  document.getElementById('closeApprovals').addEventListener('click', function () {
+    approvalsSheet.hidden = true;
+  });
+
+  document.getElementById('pairBtn').addEventListener('click', function () {
+    var code = pairInput.value.trim();
+    if (!code) { return; }
+    fetch('/v1/mobile/pair', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: code })
+    }).then(function (response) {
+      return response.json().then(function (data) {
+        if (!response.ok) { throw new Error(data.error || 'Pairing failed'); }
+        setToken(data.code);
+        pairInput.value = '';
+        hidePairing();
+        loadHistory();
+      });
+    }).catch(function (error) {
+      pairError.textContent = error.message;
+      pairError.hidden = false;
+    });
+  });
+
+  var query = new URLSearchParams(window.location.search);
+  if (query.get('pair')) {
+    setToken(query.get('pair'));
+    query.delete('pair');
+    var rest = query.toString();
+    window.history.replaceState(null, '', window.location.pathname + (rest ? '?' + rest : ''));
+  }
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/m/sw.js', { scope: '/' }).catch(function () {});
+  }
+
+  if (token()) { loadHistory(); } else { showPairing(); }
+  refreshBadge();
+})();
+"""
+
+_SW = """'use strict';
+const SHELL = 'nico-shell-v1';
+const ASSETS = ['/', '/m/', '/m/app.css', '/m/app.js', '/m/icon.svg', '/m/manifest.webmanifest'];
+self.addEventListener('install', (event) => {
+  event.waitUntil(caches.open(SHELL).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((key) => key !== SHELL).map((key) => caches.delete(key))))
+      .then(() => self.clients.claim())
+  );
+});
+self.addEventListener('fetch', (event) => {
+  const url = new URL(event.request.url);
+  if (url.pathname.startsWith('/v1/') || event.request.method !== 'GET') {
+    return;  // API responses are never cached.
+  }
+  event.respondWith(
+    fetch(event.request).catch(() => caches.match(event.request).then((hit) => hit || caches.match('/')))
+  );
+});
+"""
+
+_MANIFEST = {
+    "name": "NICO",
+    "short_name": "NICO",
+    "description": "Your personal AI assistant, running on your own hardware.",
+    "start_url": "/m/",
+    "scope": "/",
+    "display": "standalone",
+    "background_color": "#0b1220",
+    "theme_color": "#0b1220",
+    "icons": [
+        {
+            "src": "/m/icon.svg",
+            "sizes": "any",
+            "type": "image/svg+xml",
+            "purpose": "any maskable",
+        }
+    ],
+}
+
+_ICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
+<rect width="192" height="192" rx="40" fill="#0b1220"/>
+<circle cx="96" cy="96" r="54" fill="none" stroke="#5b8cff" stroke-width="8"/>
+<path d="M66 128V64l60 64V64" fill="none" stroke="#e8eefc" stroke-width="12"
+ stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+"""
+
+_ASSETS: Dict[str, Tuple[str, str]] = {
+    "/m/app.css": (_CSS, "text/css; charset=utf-8"),
+    "/m/app.js": (_JS, "text/javascript; charset=utf-8"),
+    "/m/sw.js": (_SW, "text/javascript; charset=utf-8"),
+    "/m/icon.svg": (_ICON, "image/svg+xml"),
+    "/m/manifest.webmanifest": (
+        json.dumps(_MANIFEST, indent=2),
+        "application/manifest+json",
+    ),
+}
+
+_PAGE_PATHS = {"/", "/index.html", "/m", "/m/", "/m/index.html"}
+
+
+def is_loopback_host(host: str) -> bool:
+    """Return whether *host* only accepts connections from this machine."""
+    text = str(host or "").strip().lower()
+    if text in {"localhost", ""}:
+        return True
+    try:
+        return ipaddress.ip_address(text).is_loopback
+    except ValueError:
+        return False
+
+
+class _Handler(BaseHTTPRequestHandler):
+    server_version = "NicoMobile/1.0"
+    protocol_version = "HTTP/1.1"
+
+    # -- responses ---------------------------------------------------------
+
+    def _send(
+        self,
+        status: int,
+        body: bytes,
+        content_type: str,
+        extra: Optional[Dict[str, str]] = None,
+    ) -> None:
+        headers = dict(_SECURITY_HEADERS)
+        headers.update(extra or {})
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(
+        self,
+        status: int,
+        payload: Dict[str, Any],
+        extra: Optional[Dict[str, str]] = None,
+    ) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send(status, body, "application/json; charset=utf-8", extra)
+
+    def _error(self, status: int, message: str, *, code: str = "error") -> None:
+        self._json(
+            status,
+            {"error": message, "code": code},
+            {"WWW-Authenticate": 'Bearer realm="nico-mobile"'}
+            if status == 401
+            else None,
+        )
+
+    # -- request helpers ---------------------------------------------------
+
+    def _presented_code(self) -> str:
+        header = str(self.headers.get("Authorization", "") or "")
+        if header.lower().startswith("bearer "):
+            return header[7:].strip()
+        return str(self.headers.get("X-NICO-Pairing", "") or "").strip()
+
+    def _check_auth(self) -> bool:
+        code = self._presented_code()
+        if not code:
+            self._error(
+                401,
+                "This device is not paired. Run `nico mobile pair` and enter "
+                "the code in the app.",
+                code="unpaired",
+            )
+            return False
+        try:
+            if self.server.pairing.verify(code):
+                return True
+        except MobilePairingLockedError as exc:
+            self._error(429, str(exc), code="locked")
+            return False
+        except MobileNotPairedError as exc:
+            self._error(401, str(exc), code="unpaired")
+            return False
+        except NicoMobileError as exc:
+            self._error(500, str(exc), code="pairing-error")
+            return False
+        self._error(401, "That pairing code is not valid.", code="bad-code")
+        return False
+
+    def _check_origin(self) -> bool:
+        """Reject cross-site POSTs; the app is same-origin only."""
+        origin = str(self.headers.get("Origin", "") or "").strip()
+        if not origin:
+            return True
+        host = str(self.headers.get("Host", "") or "")
+        allowed = {f"http://{host}", f"https://{host}"}
+        if origin in allowed:
+            return True
+        self._error(403, "Cross-origin requests are refused.", code="origin")
+        return False
+
+    def _read_json(self) -> Optional[Dict[str, Any]]:
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            self._error(400, "Invalid Content-Length.")
+            return None
+        if length <= 0:
+            return {}
+        if length > MAX_BODY_BYTES:
+            self.close_connection = True
+            self._error(413, "That request body is too large.")
+            return None
+        raw = self.rfile.read(length)
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            self._error(400, "The request body must be JSON.")
+            return None
+        if not isinstance(payload, dict):
+            self._error(400, "The request body must be a JSON object.")
+            return None
+        return payload
+
+    # -- routing -----------------------------------------------------------
+
+    def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        parsed = urlparse(self.path)
+        route = parsed.path.rstrip("/") or "/"
+        if route in {"/", "/index.html", "/m", "/m/index.html"}:
+            self._send(
+                200,
+                _PAGE.encode("utf-8"),
+                "text/html; charset=utf-8",
+                {"Content-Security-Policy": PAGE_CSP},
+            )
+            return
+        asset = _ASSETS.get(parsed.path)
+        if asset is not None:
+            body, content_type = asset
+            extra = {"Cache-Control": "public, max-age=300"}
+            if parsed.path == "/m/sw.js":
+                # Let one worker cover the whole origin, not just /m/.
+                extra["Service-Worker-Allowed"] = "/"
+            self._send(200, body.encode("utf-8"), content_type, extra)
+            return
+        if route == "/healthz":
+            self._json(200, {"status": "ok", "service": "nico-mobile"})
+            return
+        if not parsed.path.startswith("/v1/mobile/"):
+            self._error(404, "Not found.", code="not-found")
+            return
+        if not self._check_auth():
+            return
+
+        chat = self.server.chat
+        query = parse_qs(parsed.query)
+        try:
+            if route == "/v1/mobile/status":
+                self._json(
+                    200,
+                    {
+                        **chat.status(),
+                        "pairing": self.server.pairing.status(),
+                    },
+                )
+                return
+            if route == "/v1/mobile/conversations":
+                self._json(200, {"conversations": chat.conversations()})
+                return
+            if route == "/v1/mobile/history":
+                conversation_id = (query.get("conversation_id") or ["web:main"])[0]
+                try:
+                    limit = int((query.get("limit") or ["50"])[0])
+                except ValueError:
+                    limit = 50
+                self._json(
+                    200,
+                    {
+                        "conversation_id": conversation_id,
+                        "messages": chat.history(conversation_id, limit=limit),
+                    },
+                )
+                return
+            if route == "/v1/mobile/approvals":
+                self._json(200, {"approvals": chat.pending_approvals()})
+                return
+            self._error(404, "Not found.", code="not-found")
+        except NicoMobileError as exc:
+            self._error(400, str(exc), code="invalid")
+        except Exception as exc:  # noqa: BLE001 - reported, never a 500 traceback
+            logger.exception("Mobile GET failed")
+            self._error(500, f"{type(exc).__name__}: {exc}", code="internal")
+
+    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        parsed = urlparse(self.path)
+        route = parsed.path.rstrip("/") or "/"
+        # Read the body before refusing a foreign origin: leaving bytes unread
+        # on a keep-alive connection makes the client see a reset instead of
+        # the 403. The size cap still applies to every request.
+        payload = self._read_json()
+        if payload is None:
+            return
+        if not self._check_origin():
+            return
+
+        if route == "/v1/mobile/pair":
+            self._pair(payload)
+            return
+        if not parsed.path.startswith("/v1/mobile/"):
+            self._error(404, "Not found.", code="not-found")
+            return
+        if not self._check_auth():
+            return
+
+        chat = self.server.chat
+        try:
+            if route == "/v1/mobile/chat":
+                reply = chat.respond(
+                    payload.get("conversation_id") or "web:main",
+                    payload.get("message", ""),
+                    source="web",
+                )
+                self._json(200, reply.to_dict())
+                return
+            if route == "/v1/mobile/reset":
+                removed = chat.reset(payload.get("conversation_id") or "web:main")
+                self._json(200, {"status": "cleared", "removed": removed})
+                return
+            approval = self._approval_route(parsed.path)
+            if approval is not None:
+                approval_id, approve = approval
+                result = chat.decide_approval(
+                    approval_id,
+                    approve=approve,
+                    confirmation=str(payload.get("confirmation", "") or ""),
+                    decided_by="mobile-web",
+                )
+                self._json(200, result)
+                return
+            self._error(404, "Not found.", code="not-found")
+        except NicoMobileError as exc:
+            self._error(400, str(exc), code="invalid")
+        except Exception as exc:  # noqa: BLE001 - reported, never a 500 traceback
+            logger.exception("Mobile POST failed")
+            self._error(500, f"{type(exc).__name__}: {exc}", code="internal")
+
+    @staticmethod
+    def _approval_route(path: str) -> Optional[Tuple[str, bool]]:
+        prefix = "/v1/mobile/approvals/"
+        if not path.startswith(prefix):
+            return None
+        parts = path[len(prefix) :].strip("/").split("/")
+        if len(parts) != 2 or parts[1] not in {"approve", "deny"}:
+            return None
+        return parts[0], parts[1] == "approve"
+
+    def _pair(self, payload: Dict[str, Any]) -> None:
+        code = str(payload.get("code", "") or "")
+        try:
+            valid = self.server.pairing.verify(code)
+        except MobilePairingLockedError as exc:
+            self._error(429, str(exc), code="locked")
+            return
+        except MobileNotPairedError as exc:
+            self._error(401, str(exc), code="unpaired")
+            return
+        except NicoMobileError as exc:
+            self._error(400, str(exc), code="invalid")
+            return
+        if not valid:
+            self._error(401, "That pairing code is not valid.", code="bad-code")
+            return
+        from openjarvis.nico.mobile import normalize_pair_code
+
+        self._json(200, {"status": "paired", "code": normalize_pair_code(code)})
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        logger.debug("mobile %s - %s", self.address_string(), fmt % args)
+
+
+class MobileHTTPServer(ThreadingHTTPServer):
+    """Threading HTTP server carrying the chat service and pairing store."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(
+        self,
+        address: Tuple[str, int],
+        chat: NicoMobileChat,
+        pairing: Optional[PairingStore] = None,
+    ) -> None:
+        self.chat = chat
+        self.pairing = pairing or PairingStore(config=getattr(chat, "config", None))
+        super().__init__(address, _Handler)
+
+    @property
+    def origin(self) -> str:
+        host, port = self.server_address[:2]
+        if str(host) in {"0.0.0.0", "::", ""}:
+            host = "127.0.0.1"
+        return f"http://{host}:{port}"
+
+
+def create_mobile_server(
+    chat: NicoMobileChat,
+    pairing: Optional[PairingStore] = None,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8787,
+) -> MobileHTTPServer:
+    """Create (but do not start) the mobile app server."""
+    return MobileHTTPServer((host, port), chat, pairing)
+
+
+def serve_forever(
+    server: MobileHTTPServer,
+    *,
+    stop_event: Optional[threading.Event] = None,
+) -> None:
+    """Serve until *stop_event* is set (or the caller raises)."""
+    if stop_event is None:
+        server.serve_forever()
+        return
+    while not stop_event.is_set():
+        server.handle_request()
+
+
+__all__ = [
+    "MAX_BODY_BYTES",
+    "MobileHTTPServer",
+    "PAGE_CSP",
+    "create_mobile_server",
+    "is_loopback_host",
+    "serve_forever",
+]

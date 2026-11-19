@@ -63,3 +63,17 @@ quiet_hours_start = "22:00"
 quiet_hours_end = "07:00"
 # IANA timezone for quiet hours (empty = system local time).
 timezone = ""
+
+# Phone access. NICO has no native mobile app: it serves an installable web
+# app and answers allow-listed WhatsApp messages.
+#   nico mobile pair          # prints a one-time code, stored only as a digest
+#   nico mobile web           # http://127.0.0.1:8787/m/
+#   nico mobile whatsapp      # answer allow-listed WhatsApp messages
+# `nico mobile web --allow-network` exposes it on your LAN (pairing still
+# required). Approvals decided from a phone are explicit; critical actions
+# still need the confirmation code shown where the action was requested.
+mobile_enabled = false
+mobile_allow_approvals = true
+mobile_max_history = 20
+# mobile_db_path = "C:/Users/you/.openjarvis/nico_mobile.db"
+# mobile_pairing_file = "C:/Users/you/.openjarvis/nico_pairing.json"

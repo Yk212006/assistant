@@ -33,9 +33,11 @@ this report does not claim otherwise.
 | 10 | WhatsApp | **Partial (policy + bridge)** | 41 NICO WhatsApp tests + compiled bridge with live QR handshake + live CLI/approval runs | 0 | 0 | linked WhatsApp account, live send/receive |
 | 11 | Shopping & Home Assistant | **Partial (offline)** | 53 NICO tests + 15 connector tests + live CLI/approval runs | 0 | 0 | Home Assistant instance, Amazon/Flipkart API keys |
 | 12 | Scheduler & autonomy | **Complete (local surface)** | 64 autonomy tests + live Ollama run, crash recovery, blocked-task pause and quiet-hours hold/flush | 0 | 0 | push notifications to a phone, multi-day daemon soak |
-| 13–15 | **Not implemented** | — | — | — | listed in §6 |
+| 13 | Mobile access (web + WhatsApp) | **Complete (local surface)** | 99 mobile tests + live paired web app (two real `qwen2.5:3b` turns, replayed history, approval decided) + live bridge run against a stub channel | 0 | 0 | native iOS/Android clients, linked WhatsApp account, LAN/Tailscale transport |
+| 14–15 | **Not implemented** | — | — | — | listed in §6 |
 
-NICO suite: **433 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
+NICO suite: **532 passed, 0 failed, 1 skipped** (`uv run pytest tests/nico -q`;
+the skip is the POSIX `0600` pairing-file mode assertion on Windows).
 
 Regression parity (same suites, same machine):
 
@@ -52,6 +54,7 @@ Regression parity (same suites, same machine):
 | With NICO changes, same suites (Phase 10) | 61 | 2,827 | 188 |
 | With NICO changes, same suites (Phase 11) | 61 | 2,832 | 188 |
 | With NICO changes, same suites (Phase 12) | 61 | 2,832 | 188 |
+| With NICO changes, same suites (Phase 13) | 61 | 2,832 | 188 |
 | Unmodified `6cb61b9` (`memory tools`) | 41 | 1,208 | 59 |
 | With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
@@ -77,6 +80,9 @@ this host, exactly as it did in the baseline.
 | Real tool gating | real `shell_exec` tool through `ToolExecutor` | denied (high) → approved → executed `nico-gate-ok` → replay denied → `rm -rf /` classified critical and denied |
 | Memory store/list/recall | `nico memory personal`, `nico memory recall coffee` | 3 scoped entries listed (`user:yatin`), preference + summary ranked for "coffee" |
 | Memory export → backup → purge → restore | `nico memory export|backup|restore` | 3 exported, 3 backed up (sha256), 3 purged, 3 restored from a verified backup |
+| Mobile pairing | `nico mobile pair --json` | code created; the file stores only its SHA-256 digest |
+| Mobile web app (live) | `nico mobile web` + curl | unpaired request 401; paired status; two real `qwen2.5:3b` turns with history replayed; high-risk approval listed without its code and approved (`decided_by=mobile-web`) |
+| WhatsApp chat bridge (live policy + model, stub channel) | bridge script over the real `NicoWhatsApp`/`WhatsAppChatBridge` | stranger ignored (0 replies), allow-listed reply `whatsapp ready`, duplicate message id answered once, `/status` and `/approvals` replies |
 | Credential refusal | `tests/nico/test_memory.py` (6 secret kinds) | API, `memory_manage` tool and automatic extractor all refuse to store them |
 | Audio devices (live) | `nico voice --devices` (temp home, `[nico] enabled`) | 16 microphones / 21 speakers enumerated from PortAudio, defaults marked |
 | Speech health (live) | `nico health` | `[ok] speech: faster-whisper + kokoro (af_heart), 16 input / 21 output device(s)` — 10 ok, 0 skipped |
@@ -296,7 +302,12 @@ Residual risks (accepted for now, must be closed before release):
    backend, bypassing that request. Sandboxing/process isolation remains a
    Phase 14 item; Phase 6 constrains the exposed desktop operations but does not
    turn the Python process into a security boundary.
-2. Approval delivery is local (CLI) only; no authenticated remote channel yet.
+2. Approvals can be decided from a paired phone: the mobile web app and the
+   WhatsApp bridge both list pending gateway requests and record decisions.
+   Both require the pairing code or an allow-listed contact, the confirmation
+   code is never exposed to them, and critical actions still need it. Delivery
+   of *notifications* remains local (no push to a phone), and a model turn whose
+   tool needs approval reports the approval instead of blocking the turn.
 3. Without the PyO3 extension the capability backend runs its Python fallback;
    behaviour is equivalent but not native-accelerated.
 4. The audit DB path defaults to the user profile; encrypted backups (Phase 14)
@@ -321,6 +332,7 @@ Residual risks (accepted for now, must be closed before release):
 | Google account + OAuth consent | live Gmail, Calendar, Drive and Tasks acceptance (Phase 8 implementation and offline tests are complete) |
 | Dedicated GitHub repository | GitHub workflows (Phase 9) |
 | Two WhatsApp accounts | WhatsApp integration (Phase 10) |
+| A phone linked to WhatsApp (QR scan) | live Baileys login and message send/receive for the mobile chat bridge (its policy, model turn and reply path are verified with a stub channel) |
 | Home Assistant instance; Amazon/Flipkart accounts | live Phase 11 reads/control and catalogue search (implementation and offline tests are complete) |
 | A human speaking a wake-word request (audio hardware and the speech extras are installed and verified; only a live human utterance and barge-in remain) | voice acceptance beyond the synthesized round-trip |
 | Rust toolchain | PyO3 native build, Tauri desktop |
@@ -373,6 +385,11 @@ uv run nico home setup --url http://homeassistant.local:8123
 uv run nico home status --domain light
 uv run nico home control light.kitchen turn_on --data '{"brightness": 120}'
 uv run nico shop search "coffee grinder"
+uv run nico mobile pair                  # one-time code for a phone (digest only)
+uv run nico mobile status                # pairing, threads, pending approvals
+uv run nico mobile web                   # http://127.0.0.1:8787/m/ (loopback)
+uv run nico mobile web --allow-network   # reachable on the LAN; code still required
+uv run nico mobile whatsapp              # answer allow-listed WhatsApp messages
 ```
 
 To enable NICO permanently, add to `%USERPROFILE%\.openjarvis\config.toml`:
@@ -394,6 +411,9 @@ wake_word = "nico"
 wake_word_required = true
 push_to_talk_hotkey = "ctrl+alt+n"
 screen_awareness = false          # opt in before `desktop screen`/`ask --screen`
+mobile_enabled = true             # `nico mobile web` / `whatsapp` need this
+mobile_allow_approvals = true     # decide approvals from the phone; critical needs the code
+mobile_max_history = 20           # messages replayed for one mobile thread
 ```
 
 Memory commands:
@@ -410,8 +430,12 @@ Without `[nico]`, `jarvis` behaves exactly as before.
 
 ## 8. Remaining work (in order)
 
-Phase 13 mobile → 14 remote/backup → 15 installer and release packaging. Home Assistant and read-only shopping (Phase 11) are implemented but
-were not exercised against live services; no cart or purchase action exists.
+Phase 14 remote/backup → 15 installer and release packaging. Phase 13 mobile
+access is implemented for the surfaces this host can run: the paired mobile web
+app and the WhatsApp chat bridge. Native iOS/Android clients and a linked
+WhatsApp account remain external. Home Assistant and read-only shopping
+(Phase 11) are implemented but were not exercised against live services; no
+cart or purchase action exists.
 Details and dependencies: `NICO_IMPLEMENTATION_ROADMAP.md`. Phase 5's remaining
 local gaps are listed in §1 and the roadmap: a real large-model download,
 adaptive per-task routing, live native-ReAct multi-step reliability on a 3B

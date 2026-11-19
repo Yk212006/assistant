@@ -525,10 +525,37 @@ for an approval it cannot receive — it pauses, and the user must raise
 `auto_approve_max_risk` or resume it explicitly. No multi-day daemon soak test
 was run.
 
-## Phase 13 — Mobile applications
+## Phase 13 — Mobile access (web app + WhatsApp chat)  ✅ complete (local surface)
 
-Plan: native iOS/Android clients over the authenticated API, with approval
-inbox and voice. Blocked: mobile toolchains not available here.
+Native clients were blocked by the missing iOS/Android toolchains, so mobile
+access is delivered as two surfaces that share one implementation:
+
+* `nico/mobile.py` — `PairingStore` (SHA-256 digest only, `0600` file,
+  constant-time compare, lockout after 8 failures), `MobileConversationStore`
+  (SQLite history per thread), `NicoMobileChat` (the normal `SystemBuilder`
+  system, prior messages replayed, approvals relayed without their
+  confirmation codes) and `WhatsAppChatBridge` (allow-list, de-duplication,
+  commands, replies chunked under WhatsApp's 4096-character limit).
+* `nico/mobile_web.py` — a standard-library `http.server` PWA at `/m/` with
+  chat, history/reset, an approval inbox and a service worker. No FastAPI,
+  uvicorn or Node dependency; binds loopback by default, requires the pairing
+  code on every `/v1/mobile/*` call and refuses cross-origin POSTs.
+* `nico mobile pair|status|web|whatsapp`. WhatsApp commands: `/status`,
+  `/approvals`, `/approve <id> [code]`, `/deny <id>`, `/reset`, `/help`.
+
+Evidence on this machine: a code was paired, `nico mobile web` served the app,
+an unpaired request got 401, two real `qwen2.5:3b` turns completed with history
+replayed, a high-risk `whatsapp_send` approval was listed without its
+confirmation code and approved through the mobile API (`decided_by=mobile-web`),
+and a bridge run ignored a stranger, answered a duplicate message id once and
+returned the `/status` and `/approvals` replies.
+
+Not done: no native iOS/Android app; the WhatsApp bridge was exercised through
+the real policy, chat and reply code with a stub Baileys channel because no
+phone was linked. LAN access needs `nico mobile web --allow-network` and is
+plain HTTP until Phase 14 adds Tailscale. A model turn whose tool needs
+approval returns the approval requirement in the reply instead of blocking the
+turn.
 
 ## Phase 14 — Remote access, backup, reliability
 

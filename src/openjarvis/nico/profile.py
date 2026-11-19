@@ -90,6 +90,7 @@ def apply_nico_profile(
 
     _enforce_local_only(config)
     _validate_autonomy(config)
+    _validate_mobile(config)
 
     # Credential material must never become an ordinary memory, on every
     # write path (agent tool, automatic extraction, NICO memory service).
@@ -140,6 +141,25 @@ def _validate_autonomy(config: Any) -> None:
         quiet_hours(config)
     except NicoAutonomyError as exc:
         raise NicoConfigurationError(str(exc)) from exc
+
+
+def _validate_mobile(config: Any) -> None:
+    """Refuse mobile settings NICO cannot honour."""
+    nico = getattr(config, "nico", None)
+    if nico is None:
+        return
+    raw_limit = getattr(nico, "mobile_max_history", 20)
+    try:
+        limit = int(raw_limit)
+    except (TypeError, ValueError) as exc:
+        raise NicoConfigurationError(
+            f"nico.mobile_max_history must be a number, got {raw_limit!r}."
+        ) from exc
+    if not 0 <= limit <= 200:
+        raise NicoConfigurationError(
+            "nico.mobile_max_history must be between 0 and 200; "
+            f"got {limit}."
+        )
 
 
 def _build_audit_logger(config: Any) -> Any:

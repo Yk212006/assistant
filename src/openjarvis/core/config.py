@@ -1853,6 +1853,15 @@ class NicoConfig:
     whatsapp_accounts: List[NicoWhatsAppAccountConfig] = field(
         default_factory=list
     )
+    # Phone access: an installable mobile web app plus a WhatsApp chat bridge.
+    # Off by default. Either surface needs `nico mobile pair` first; the code is
+    # stored only as a digest, and remote approvals stay explicit.
+    mobile_enabled: bool = False
+    mobile_allow_approvals: bool = True
+    # Prior messages replayed as context for one mobile conversation.
+    mobile_max_history: int = 20
+    mobile_db_path: str = ""
+    mobile_pairing_file: str = ""
 
 
 @dataclass

@@ -21,7 +21,7 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | 10 | WhatsApp | **Partial** | `nico/whatsapp.py` dual-account policy, 41 tests and a compiled bridge with a live QR handshake; login/send blocked because no WhatsApp account was linked |
 | 11 | Shopping & Home Assistant | **Partial (offline)** | Home Assistant connector with tiered control and read-only Amazon/Flipkart search; 53 NICO tests + 15 connector tests; live services blocked by no Home Assistant instance or shopping API keys |
 | 12 | Scheduler & autonomy | **Done** (local surface) | `nico/autonomy.py` + `nico/scheduler.py` + `nico autonomy add/status/tick/inbox/flush/start`; 64 tests, live Ollama run, crash recovery, live blocked-task pause and quiet-hours hold/flush; notifications are local-only and unattended tasks pause rather than await approval |
-| 13 | Mobile apps (iOS/Android) | Not started | No native client; Tauri desktop shell exists but cannot build here (no Rust) |
+| 13 | Mobile access (web app + WhatsApp chat) | **Done** (local surface) | `nico/mobile.py` + `nico/mobile_web.py` + `nico mobile {pair,status,web,whatsapp}`; 99 tests; live paired web app with two real `qwen2.5:3b` turns and replayed history, live approval listed/approved from the phone API, live bridge run (stranger ignored, duplicate answered once, commands). Native iOS/Android and a linked WhatsApp account remain external |
 | 14 | Remote access, backup, reliability | Not started | No Tailscale integration, encrypted backup or restore test |
 | 15 | Deployment & installer | Partial | Existing `scripts/install`, `deploy/`, systemd/Windows service scaffolding; NICO-branded installer not built |
 
@@ -35,6 +35,11 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | `[nico]` config section parsed from the same `config.toml` | `test_config.py` (8 tests) |
 | Local-only enforcement refuses cloud engines | `test_config.py`, `test_identity.py`, `test_health_cli.py` |
 | Health checks distinguish ok / warn / fail / skipped | `test_health_cli.py` |
+| Mobile pairing stores a digest, locks out guesses and never exposes the code | `test_mobile.py` (pairing tests) |
+| Mobile chat keeps per-thread history and replays it | `test_mobile.py` (chat tests) |
+| WhatsApp chat ignores strangers and duplicate message ids | `test_mobile.py` (bridge tests) |
+| Mobile approvals hide the confirmation code and honour `mobile_allow_approvals` | `test_mobile.py` (approval tests) |
+| Mobile web API requires the pairing code and refuses cross-origin POSTs | `test_mobile.py` (web tests) |
 | Risk classification (5 tiers + escalation) | `test_gateway.py` (8 tests) |
 | Approval required for medium/high/critical | `test_gateway.py` (11 tests) |
 | Critical requires confirmation code | `test_gateway.py` |
@@ -168,7 +173,12 @@ fencing are tested offline, but no GitHub token or test repository was
 available, so no live repository, issue or pull-request request was executed.
 WhatsApp is Partial for the same reason: policy, allow-lists, dual-account
 routing, gateway approval and the compiled bridge's QR handshake are verified,
-but no account was linked, so no message was sent or received. Shopping and
+but no account was linked, so no message was sent or received. Mobile access is marked Done for the local surface only: the paired web app and
+the WhatsApp chat bridge run, but there is no native iOS/Android client, no
+phone was linked to the Baileys bridge (its chat path was exercised with a stub
+channel), LAN access is plain HTTP until Tailscale lands in Phase 14, and a
+model turn whose tool needs approval reports the approval instead of blocking.
+Shopping and
 Home Assistant are offline-verified for the same reason: no HA instance or
 shopping API credentials were available, and no purchase/cart action exists by
 design because neither service exposes a public checkout API. Scheduler and

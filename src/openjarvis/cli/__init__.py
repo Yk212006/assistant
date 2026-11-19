@@ -134,6 +134,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.init_cmd import init
     from openjarvis.cli.memory_cmd import memory
     from openjarvis.cli.mine_cmd import mine
+    from openjarvis.cli.mobile_cmd import mobile as nico_mobile
     from openjarvis.cli.model import model
     from openjarvis.cli.operators_cmd import operators
     from openjarvis.cli.optimize_cmd import optimize_group
@@ -192,6 +193,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(nico_home, "home")
     cli.add_command(nico_shop, "shop")
     cli.add_command(nico_autonomy, "autonomy")
+    cli.add_command(nico_mobile, "mobile")
     cli.add_command(registry, "registry")
     cli.add_command(config, "config")
     cli.add_command(connect, "connect")

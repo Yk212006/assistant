@@ -422,7 +422,27 @@ gateway escalates to critical, and that call is denied as usual.
 Delivery is local by default (logger plus the persisted inbox). No phone or
 messaging channel receives scheduled notifications in this phase.
 
-## 15. Health layer (`openjarvis/nico/health.py`)
+## 15. Mobile access layer (`openjarvis/nico/mobile.py`, `mobile_web.py`)
+
+NICO has no native mobile client. A phone reaches the same assistant through
+two surfaces that share `NicoMobileChat`, so both use the ordinary agent,
+tools and permission gateway rather than a second orchestration path.
+
+| Concern | Implementation |
+|---|---|
+| Device pairing | `PairingStore` writes a SHA-256 digest to a `0600` file, verifies in constant time and locks out after 8 failures in 5 minutes; only the digest is stored |
+| Continuity | `MobileConversationStore` keeps per-thread history in SQLite; `NicoMobileChat` replays the last `mobile_max_history` messages as `prior_messages` |
+| Web surface | `mobile_web.py` serves an installable app at `/m/` from `http.server` (no FastAPI/uvicorn), loopback by default, pairing code required on `/v1/mobile/*`, cross-origin POSTs refused, no-store on API responses |
+| WhatsApp surface | `WhatsAppChatBridge` reuses `NicoWhatsApp.filter_inbound` (allow-list, group/`from_me`/empty filtering), de-duplicates message ids and chunks replies under 4096 characters |
+| Commands | `/status`, `/approvals`, `/approve <id> [code]`, `/deny <id>`, `/reset`, `/help`; anything else is a chat turn |
+| Approvals | `pending`/`decide` relay the gateway's records without the confirmation code; critical actions still require that code, and `mobile_allow_approvals = false` refuses remote decisions |
+| Failure mode | Missing pairing file denies access; an unknown WhatsApp sender gets no reply; an engine failure becomes a plain error reply, never a silent success |
+
+The gateway remains the authority. Mobile only decides *who may chat and who
+may answer an approval*; every tool call still goes through the same decision
+flow as the CLI.
+
+## 16. Health layer (`openjarvis/nico/health.py`)
 
 `run_health_checks(config)` returns typed checks (`ok` / `warn` / `fail` /
 `skipped`) for identity, engine locality, model, live Ollama reachability and
@@ -433,7 +453,7 @@ opt-in, and hardware/disk. Missing optional dependencies are reported as
 `skipped`, never as `ok`; the desktop check warns when PowerShell is
 unavailable. `nico health` exits non-zero when a required check fails.
 
-## 16. CLI surface
+## 17. CLI surface
 
 `nico` is a second console script over the same Click group:
 `nico ask`, `nico chat`, `nico model`, `nico memory`, `nico serve`, `nico
@@ -452,9 +472,10 @@ gmail|calendar|drive|tasks …` is the Google surface described in §10, and
 §12, and `nico home {setup,status,control,lock}` / `nico shop {search,show}`
 are the home and shopping surfaces described in §13. `nico autonomy
 {add,status,tick,inbox,flush,start}` is the scheduled-autonomy surface
-described in §14.
+described in §14. `nico mobile {pair,status,web,whatsapp}` is the phone surface
+described in §15.
 
-## 17. Deliberate non-decisions
+## 18. Deliberate non-decisions
 
 - No second agent runtime, tool registry, memory system or config file.
 - No silent cloud fallback; no weakening of existing guardrails to make an

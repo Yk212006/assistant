@@ -151,7 +151,28 @@ successfully against real state.
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-769 passed, 3 skipped in 38.91s
+782 passed, 3 skipped in 43.92s
+
+## 8b. Mobile PWA backend — LIVE VERIFIED (web leg)
+
+`nico mobile web --port 8899` was started after enabling mobile access and
+pairing with a rotated 12-character code. All requests below hit the real
+HTTP server on this machine:
+
+```
+GET /healthz                     -> 200
+GET /v1/mobile/status (no auth)  -> 401
+GET /v1/mobile/dashboard         -> model qwen2.5:3b, health checks 11 (ok true)
+POST /v1/mobile/chat             -> {"reply": "PWA OK"}   (real qwen2.5:3b turn)
+POST /v1/mobile/chat (foreign Origin) -> 403
+GET /v1/mobile/history           -> saved user turn + assistant reply "PWA OK"
+```
+
+The first dashboard call exposed a real defect: `_health_section` called
+`report.ok()` while `HealthReport.ok` is a property, so the exception was
+swallowed and the PWA received `"health": {}`. It now returns
+`report.to_dict()` and a regression test asserts at least one real health check.
+The WhatsApp half of Workflow A still needs a linked phone.
 ```
 
 ## Not live-verified, and why

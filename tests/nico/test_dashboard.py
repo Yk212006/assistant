@@ -50,6 +50,15 @@ def test_snapshot_contains_every_section(monkeypatch):
     assert snapshot["generated_at"]
 
 
+def test_health_section_returns_real_checks():
+    section = dashboard._health_section(_config())
+    assert isinstance(section["ok"], bool)
+    assert section["checks"], "the PWA needs at least one health check"
+    assert "summary" in section
+    for check in section["checks"]:
+        assert {"name", "status", "detail"} <= set(check)
+
+
 def test_a_failing_section_reports_an_error_without_breaking_the_snapshot(monkeypatch):
     def boom(*_args, **_kwargs):
         raise RuntimeError("ollama is down")

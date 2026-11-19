@@ -8,7 +8,7 @@ Host: Windows 11, `.venv` Python 3.11.9
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-781 passed, 3 skipped in 49.91s
+782 passed, 3 skipped in 43.92s
 ```
 
 ```
@@ -22,7 +22,7 @@ All checks passed!
 
 | Metric | Baseline (pre-work) | Final |
 |---|---|---|
-| Passed | 651 | **781** |
+| Passed | 651 | **782** |
 | Failed | 0 | **0** |
 | Skipped | 3 | 3 |
 | Ruff errors in touched packages | clean | clean |
@@ -41,7 +41,7 @@ was deleted, weakened, skipped or xfailed in this session.
 | `tests/nico/test_power_backup_schedule.py` | 11 | Battery/UPS evaluation, dry-run shutdown, journal, due/interval schedule, verify/rotate |
 | `tests/nico/test_provider.py` | 7 | Unreachable engine, missing model, cloud-in-local-only refusal, repair backup/apply gate |
 | `tests/nico/test_browser_transfers.py` | 9 | Download gate, directory containment, upload allow-list, fail-closed empty list |
-| `tests/nico/test_dashboard.py` | 2 | Snapshot shape and endpoint payload |
+| `tests/nico/test_dashboard.py` | 3 | Snapshot shape, endpoint payload, real health checks |
 | `tests/nico/test_tls.py` | 5 | Certificate SANs, TLS 1.2 context, real HTTPS `/healthz` round-trip |
 | `tests/nico/test_whatsapp_voice.py` | 7 | Voice-note media, size cap, local-only transcription, durable dedupe |
 | `tests/nico/test_github_code.py` | 7 | Repo/branch create, file put/commit limits, PR create/review, branch delete, risk tiers |
@@ -49,7 +49,7 @@ was deleted, weakened, skipped or xfailed in this session.
 | `tests/nico/test_home_assistant_automations.py` | 7 | Automation list/save/delete, shape validation, shell/restart refusal, risk tiers |
 | `tests/nico/test_price_watch.py` | 9 | Price capture, history, drops, target met, pause, cart plan totals, missing URLs, no-order guarantee |
 | `tests/nico/test_model_select.py` | 12 | Complexity/size/context/fit scoring, preference and loaded-model bias, concurrency, critical-resource refusal, monitor thresholds/thread |
-| **Total new** | **130** | 651 + 130 = 781 |
+| **Total new** | **131** | 651 + 131 = 782 |
 
 Existing suites that were extended rather than replaced:
 `test_github.py`, `test_home_assistant.py`, `test_shopping.py` — expectations
@@ -78,6 +78,11 @@ were widened to include the new tools and their true risk tiers.
    `Get-ChildItem` pipeline was split into a multi-line `ForEach-Object` block
    and is exercised by `test_desktop_control`; the live index returned 142
    apps after the change.
+7. **The dashboard health section was silently empty.** `_health_section`
+    called `report.ok()` but `HealthReport.ok` is a property, so the PWA got
+    `"health": {}` while the mocked tests passed. Fixed to `report.to_dict()`
+    and guarded by a real-check regression test; the live dashboard then
+    reported 11 checks with `ok: true`.
 
 ## What was not run
 

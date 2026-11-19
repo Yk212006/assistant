@@ -95,11 +95,7 @@ def _health_section(config: Any) -> Dict[str, Any]:
     from openjarvis.nico.health import run_health_checks
 
     report = run_health_checks(config, probe_network=False)
-    return {
-        "ok": report.ok(),
-        "summary": report.summary(),
-        "checks": [check.to_dict() for check in report.checks],
-    }
+    return report.to_dict()
 
 
 def _approvals_section(config: Any) -> Dict[str, Any]:

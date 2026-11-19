@@ -25,7 +25,7 @@ Status vocabulary is the one required by the assignment: **PASS**,
 | 10 | Amazon/Flipkart | **PARTIAL** (by provider limitation) | Wishlist, price history, target alerts, cart preparation that stops before checkout, 9 tests; no order tool exists because no provider exposes one |
 | 11 | Home Assistant | **HARDWARE REQUIRED** (authorized instance) | Entity control plus automation list/create/delete with shell/restart refusal, 7 new tests plus 29 existing |
 | 12 | Autonomy, scheduler, briefings | **PASS** (scheduler) / **PARTIAL** (voice delivery) | Hourly briefing builder, window/quiet-hours logic, cron registration, WhatsApp delivery path; 10 tests |
-| 13 | Mobile PWA | **PASS** | Real dashboard snapshot served at `GET /v1/mobile/dashboard`, PWA status sheet; 2 tests plus existing mobile suite; same backend as WhatsApp |
+| 13 | Mobile PWA | **LIVE VERIFIED** (web leg) | Real server on this machine: 401 unauthenticated, dashboard with 11 health checks, `qwen2.5:3b` chat reply, persisted history; 3 tests plus the mobile suite; same backend as WhatsApp |
 | 14 | Remote transport security | **PASS** (TLS) / **HARDWARE REQUIRED** (Tailscale client) | Self-signed certificate with SANs, TLS 1.2+, HTTPS server, real HTTPS `/healthz` round-trip in tests |
 | 15 | Security & RBAC | **PASS** | Six roles, inheritance, allow/deny globs, integration grants, revocation, lockdown, audit, gateway enforcement; 14 tests |
 | 16 | Backup, SSD, power | **PASS** (schedule/simulation) / **HARDWARE REQUIRED** (UPS, SSD) | Scheduled backups with verify/rotate, power monitoring with dry-run shutdown and SQLite checkpoint; 11 tests |

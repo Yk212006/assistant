@@ -42,7 +42,7 @@ an external account or hardware.
 | RBAC roles, inheritance, revocation, lockdown | **PASS** (policy file LIVE VERIFIED) | `nico/rbac.py`, 14 tests, gateway enforcement before approval |
 | Scheduled backups, verification, rotation | **PASS** (SSD **HARDWARE REQUIRED**) | `nico/backup_schedule.py`, 11 tests |
 | UPS evaluation and safe shutdown | **PASS** (battery LIVE VERIFIED, UPS **HARDWARE REQUIRED**) | `nico/power.py`; live `AC 94%` via WMI; dry-run default |
-| PWA dashboard endpoint and status sheet | **PASS** | `nico/dashboard.py`, 2 tests, live route wiring |
+| PWA backend: auth, chat, dashboard, history | **LIVE VERIFIED** (web leg) | Real server: 401/403 checks, 11 health checks, `qwen2.5:3b` reply `PWA OK`, replayed history; 3 tests |
 | HTTPS mobile transport | **PASS** (test harness LIVE VERIFIED) | `nico/tls.py`, real TLS `/healthz` round-trip |
 | Hourly 08:00–00:00 briefings | **PASS** (build/schedule) / **ACCOUNT REQUIRED** (WhatsApp delivery) | `nico/briefing.py`, 10 tests, live status command |
 | Home Assistant automation CRUD | **HARDWARE REQUIRED** | 7 new tests; shell/restart refusal; `nico home automations/automation-save/automation-delete` |
@@ -52,7 +52,7 @@ an external account or hardware.
 | Telephony/SMS fallback | **NOT IMPLEMENTED** | No compliant provider selected/authorized |
 | Cloud model providers | **PARTIAL** (existing, off by default) | `local_only=true`; untested here by design |
 
-Totals for this branch: `tests/nico` **781 passed, 3 skipped**; `ruff check`
+Totals for this branch: `tests/nico` **782 passed, 3 skipped**; `ruff check`
 and `ruff format --check` clean on the touched packages.
 
 ## Verified NICO capabilities

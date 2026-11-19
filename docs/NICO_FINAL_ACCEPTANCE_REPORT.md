@@ -17,7 +17,7 @@ Measured proof:
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-781 passed, 3 skipped in 49.91s
+782 passed, 3 skipped in 43.92s
 ```
 
 `ruff check` and `ruff format --check` are clean across
@@ -40,7 +40,7 @@ deleted, weakened or skipped.
 | GitHub repo/branch/commit/PR/review/delete | **ACCOUNT REQUIRED** | 7 new + 38 existing tests; token and throwaway repo missing |
 | WhatsApp voice notes + durable dedupe | **ACCOUNT REQUIRED** | 7 new tests; no linked phone |
 | Hourly 08:00–00:00 briefings with quiet hours | **PASS** (build/schedule) | 10 tests; real status command; WhatsApp delivery needs a contact |
-| Dashboard snapshot + PWA status surface | **PASS** | 2 tests; same backend as WhatsApp |
+| Mobile PWA backend (auth, chat, dashboard, history) | **LIVE VERIFIED** (web leg) | Real server: 401 unauthenticated, 403 foreign Origin, dashboard with 11 health checks, `qwen2.5:3b` reply `PWA OK`, saved history; 3 tests |
 | HTTPS mobile transport | **LIVE VERIFIED** (test harness) | Real TLS `/healthz` request in `test_tls.py` |
 | Scheduled backups, verify, rotation | **PASS** | 11 tests; pre-existing live AES/DPAPI restore unchanged |
 | Power/UPS evaluation and SQLite checkpoint | **LIVE VERIFIED** (battery) / **HARDWARE REQUIRED** (UPS) | Live `AC 94%` via WMI; dry-run shutdown default |
@@ -69,7 +69,7 @@ deleted, weakened or skipped.
 ## Acceptance criteria review
 
 - Original working functionality intact: **yes** — baseline 651 tests still pass
-  inside the 781.
+  inside the 782.
 - Partial features completed or given a real dependency: **yes** — Google,
   GitHub, WhatsApp, HA, shopping, desktop, browser, backups, TLS, RBAC.
 - Missing features implemented or bounded with a verified limitation: **yes** —

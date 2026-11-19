@@ -11,10 +11,10 @@ workflow has its own duplicate business logic.
 
 | Step | Status | Evidence |
 |---|---|---|
-| Open PWA and authenticate | PASS | Existing mobile pairing/digest tests; dashboard route added |
-| Send a message, local model processes it | PASS (implemented) / blocked live by host provider config | Engine path and mobile chat tests; current host config selects `llamacpp` with no model |
+| Open PWA and authenticate | **LIVE VERIFIED** | Real server: 401 without the code, dashboard with valid code |
+| Send a message, local model processes it | **LIVE VERIFIED** | `POST /v1/mobile/chat` returned `PWA OK` from `qwen2.5:3b` on this machine |
 | Retrieve relevant memory | PASS | Same `NicoMemory` instance; memory tests unchanged |
-| Save conversation | PASS | Existing per-thread history tests |
+| Save conversation | **LIVE VERIFIED** | `GET /v1/mobile/history` replayed the user turn and the assistant reply |
 | WhatsApp sees the same backend | ACCOUNT REQUIRED | Bridge and voice-note handling implemented and tested; no linked phone |
 
 Both interfaces share `mobile.py`/`mobile_web.py` state and the same approval

@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import base64
+import os
+from pathlib import Path
 from typing import Any
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
+from openjarvis.security.browser_guard import (
+    BrowserGuard,
+    NicoBrowserError,
+    validate_browser_url,
+)
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 
@@ -17,6 +24,7 @@ class _BrowserSession:
         self._playwright = None
         self._browser = None
         self._page = None
+        self._guard: BrowserGuard | None = None
 
     def _ensure_browser(self) -> None:
         if self._page is not None:
@@ -29,22 +37,95 @@ class _BrowserSession:
             )
         self._playwright = sync_playwright().start()
         self._browser = self._playwright.chromium.launch(headless=True)
-        self._page = self._browser.new_page()
+        # Downloads are cancelled by the browser and independently recorded by
+        # BrowserGuard. A page cannot silently save a file to disk.
+        self._page = self._browser.new_page(accept_downloads=False)
+        self._guard = BrowserGuard().install(self._page)
 
     @property
     def page(self):
         self._ensure_browser()
         return self._page
 
+    @property
+    def guard(self) -> BrowserGuard | None:
+        self._ensure_browser()
+        return self._guard
+
     def close(self) -> None:
         if self._browser:
             self._browser.close()
         if self._playwright:
             self._playwright.stop()
-        self._playwright = self._browser = self._page = None
+        self._playwright = self._browser = self._page = self._guard = None
 
 
 _session = _BrowserSession()
+
+
+def _guard_report() -> dict[str, Any]:
+    """Return the active browser guard's report without trusting mocks."""
+    try:
+        guard = getattr(_session, "guard", None)
+        report = getattr(guard, "report", None)
+        if not callable(report):
+            return {}
+        data = report()
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _validate_output_path(raw: str) -> tuple[Path | None, str]:
+    """Resolve a screenshot destination under the file policy.
+
+    Screenshots are writes, so they obey ``security.allowed_dirs`` and the
+    sensitive-file policy just like ``file_write``. System and credential
+    directories are refused even when no allow-list is configured.
+    """
+    from openjarvis.security.file_policy import is_sensitive_file
+    from openjarvis.tools._paths import resolve_allowed_dirs
+
+    path = Path(raw).expanduser()
+    try:
+        allowed = [
+            Path(item).expanduser().resolve()
+            for item in resolve_allowed_dirs(None)
+        ]
+    except ValueError as exc:
+        return None, f"invalid allowed_dirs policy: {exc}"
+
+    if allowed and not path.is_absolute():
+        path = allowed[0] / path
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError) as exc:
+        return None, f"cannot resolve path: {exc}"
+
+    if is_sensitive_file(resolved):
+        return None, f"{raw} is a sensitive file."
+    if allowed and not any(
+        resolved == root or resolved.is_relative_to(root) for root in allowed
+    ):
+        return None, f"{raw} is outside security.allowed_dirs."
+
+    protected: list[Path] = []
+    home = Path.home()
+    for name in (".ssh", ".gnupg", ".openjarvis"):
+        protected.append(home / name)
+    for env_name in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)"):
+        value = os.environ.get(env_name)
+        if value:
+            protected.append(Path(value))
+    protected.extend([Path("/etc"), Path("/boot"), Path("/dev")])
+    if any(
+        resolved == root.resolve() or resolved.is_relative_to(root.resolve())
+        for root in protected
+        if root.exists()
+    ):
+        return None, f"{raw} is in a protected system or credential directory."
+
+    return resolved, ""
 
 
 # ---------------------------------------------------------------------------
@@ -89,7 +170,7 @@ class BrowserNavigateTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
-        url = params.get("url", "")
+        url = str(params.get("url", "") or "").strip()
         if not url:
             return ToolResult(
                 tool_name="browser_navigate",
@@ -101,33 +182,50 @@ class BrowserNavigateTool(BaseTool):
         if wait_for not in ("load", "domcontentloaded", "networkidle"):
             wait_for = "load"
 
-        # SSRF check — never skipped. check_ssrf falls back to a pure-Python
-        # implementation when the Rust backend is unavailable, so an
-        # uncompiled extension must not silently disable SSRF protection.
-        from openjarvis.security.ssrf import check_ssrf
-
-        ssrf_error = check_ssrf(url)
-        if ssrf_error:
+        # URL, credentials and SSRF policy — never skipped. The guard is also
+        # installed on the page, so redirects and subresources are checked
+        # independently of this initial navigation.
+        try:
+            url = validate_browser_url(url)
+        except NicoBrowserError as exc:
             return ToolResult(
                 tool_name="browser_navigate",
-                content=f"SSRF blocked: {ssrf_error}",
+                content=f"Navigation blocked: {exc}",
                 success=False,
             )
 
         try:
             page = _session.page
             response = page.goto(url, wait_until=wait_for)
+            final_url = getattr(page, "url", "")
+            if isinstance(final_url, str) and final_url:
+                try:
+                    validate_browser_url(final_url)
+                except NicoBrowserError as exc:
+                    return ToolResult(
+                        tool_name="browser_navigate",
+                        content=f"Navigation blocked after redirect: {exc}",
+                        success=False,
+                    )
             title = page.title()
             text_content = page.inner_text("body")
             if len(text_content) > 5000:
                 text_content = text_content[:5000] + "\n\n[Content truncated]"
 
             status = response.status if response else None
+            metadata: dict[str, Any] = {
+                "url": url,
+                "title": title,
+                "status": status,
+            }
+            guard_report = _guard_report()
+            if guard_report:
+                metadata["browser_guard"] = guard_report
             return ToolResult(
                 tool_name="browser_navigate",
                 content=f"Title: {title}\n\n{text_content}",
                 success=True,
-                metadata={"url": url, "title": title, "status": status},
+                metadata=metadata,
             )
         except ImportError:
             return ToolResult(
@@ -261,6 +359,12 @@ class BrowserClickTool(BaseTool):
                     "strategy": strategy,
                 },
             )
+        except NicoBrowserError as exc:
+            return ToolResult(
+                tool_name="browser_click",
+                content=f"Click blocked: {exc}",
+                success=False,
+            )
         except ImportError:
             return ToolResult(
                 tool_name="browser_click",
@@ -354,8 +458,11 @@ class BrowserClickTool(BaseTool):
                     continue  # e.g. selector isn't valid CSS — next rung
                 for match in matches:
                     try:
+                        self._check_form_action(match)
                         match.click(timeout=8000 if index == 0 else 4000)
                         return strategy
+                    except NicoBrowserError:
+                        raise
                     except Exception as exc:
                         last_error = exc
                         continue
@@ -380,6 +487,24 @@ class BrowserClickTool(BaseTool):
             f"No element matched '{selector}' in the main page or its"
             f" {len(page.frames) - 1} iframe(s).{hint}{detail}"
         )
+
+    @staticmethod
+    def _check_form_action(match: Any) -> None:
+        """Block a submit control whose form action is not a safe web URL.
+
+        The page-level request guard also catches this, but checking before the
+        click gives the model a specific refusal instead of a mysterious
+        navigation failure. Real Playwright elements return a string; mocks
+        and non-form elements are left to the browser guard.
+        """
+        try:
+            action = match.evaluate(
+                "el => { const f = el.form; return f ? f.action : ''; }"
+            )
+        except Exception:
+            return
+        if isinstance(action, str) and action and not action.startswith("about:"):
+            validate_browser_url(action)
 
 
 # ---------------------------------------------------------------------------
@@ -419,6 +544,13 @@ class BrowserTypeTool(BaseTool):
                             "If true, clear the field before typing. Default: true."
                         ),
                     },
+                    "allow_secret": {
+                        "type": "boolean",
+                        "description": (
+                            "Allow typing into a password field. Default: false. "
+                            "File uploads are never allowed."
+                        ),
+                    },
                 },
                 "required": ["selector", "text"],
             },
@@ -443,19 +575,53 @@ class BrowserTypeTool(BaseTool):
             )
 
         clear = params.get("clear", True)
+        allow_secret = bool(params.get("allow_secret", False))
 
         try:
             page = _session.page
+            field_info = None
+            try:
+                field_info = page.eval_on_selector(
+                    selector,
+                    "el => ({tag: (el.tagName || '').toLowerCase(), "
+                    "type: (el.type || '').toLowerCase()})",
+                )
+            except Exception:
+                # Let the actual fill/type action report an invalid selector.
+                field_info = None
+            if isinstance(field_info, dict):
+                field_type = str(field_info.get("type", "")).lower()
+                if field_type == "file":
+                    return ToolResult(
+                        tool_name="browser_type",
+                        content=(
+                            "Blocked: typing into a file-upload field is not "
+                            "allowed."
+                        ),
+                        success=False,
+                    )
+                if field_type == "password" and not allow_secret:
+                    return ToolResult(
+                        tool_name="browser_type",
+                        content=(
+                            "Blocked: password fields require allow_secret=true."
+                        ),
+                        success=False,
+                    )
+
             if clear:
                 page.fill(selector, text)
             else:
                 page.type(selector, text)
 
+            metadata: dict[str, Any] = {"selector": selector}
+            if isinstance(field_info, dict) and field_info.get("type") == "password":
+                metadata["secret_field"] = True
             return ToolResult(
                 tool_name="browser_type",
                 content=f"Typed text into: {selector}",
                 success=True,
-                metadata={"selector": selector},
+                metadata=metadata,
             )
         except ImportError:
             return ToolResult(
@@ -515,12 +681,22 @@ class BrowserScreenshotTool(BaseTool):
         path = params.get("path")
         full_page = params.get("full_page", False)
 
+        resolved_path = None
+        if path:
+            resolved_path, path_error = _validate_output_path(str(path))
+            if path_error:
+                return ToolResult(
+                    tool_name="browser_screenshot",
+                    content=f"Access denied: {path_error}",
+                    success=False,
+                )
+
         try:
             page = _session.page
             screenshot_bytes = page.screenshot(full_page=full_page)
 
-            if path:
-                with open(path, "wb") as f:
+            if resolved_path is not None:
+                with open(resolved_path, "wb") as f:
                     f.write(screenshot_bytes)
 
             b64_data = base64.b64encode(screenshot_bytes).decode("utf-8")
@@ -531,11 +707,14 @@ class BrowserScreenshotTool(BaseTool):
             if path:
                 description += f", saved to {path}"
 
+            metadata: dict[str, Any] = {"screenshot_base64": b64_data}
+            if resolved_path is not None:
+                metadata["path"] = str(resolved_path)
             return ToolResult(
                 tool_name="browser_screenshot",
                 content=description,
                 success=True,
-                metadata={"screenshot_base64": b64_data},
+                metadata=metadata,
             )
         except ImportError:
             return ToolResult(

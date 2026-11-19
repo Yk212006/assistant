@@ -111,7 +111,9 @@ TOOL_RISK: Dict[str, RiskLevel] = {
     "browser_click": RiskLevel.MEDIUM,
     "browser_extract": RiskLevel.LOW,
     "browser_navigate": RiskLevel.LOW,
-    "browser_screenshot": RiskLevel.READ_ONLY,
+    # A screenshot writes a file. It is not read-only even though the page
+    # contents are only being read.
+    "browser_screenshot": RiskLevel.MEDIUM,
     "browser_type": RiskLevel.MEDIUM,
     "calculator": RiskLevel.READ_ONLY,
     "calendar_search": RiskLevel.READ_ONLY,

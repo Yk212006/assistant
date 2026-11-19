@@ -233,11 +233,62 @@ selection, UAC elevation, and launching a GUI document during acceptance. The
 Windows `subprocess_sandbox` still uses POSIX process-group calls, so its
 pre-existing failures remain; desktop operations do not depend on it.
 
-## Phase 7 — Browser automation and research
+## Phase 7 — Browser automation and research  ✅ complete (local surface)
 
-Plan: enable the Playwright extra, add DOM/form/download guards, keep
-prompt-injection fencing on non-local tool output, and add citation-aware
-research workflows.
+Implemented:
+
+- **Playwright enabled and exercised.** `uv sync --extra browser` installs the
+  package; `python -m playwright install chromium` installed Chromium
+  158.0.8127.18 on this host and a real headless browser loaded a public page.
+- `openjarvis/security/browser_guard.py` — deterministic URL and request
+  policy: only `http`/`https` navigation, no embedded credentials, SSRF
+  checking on the initial URL, every subresource request and the final URL
+  after redirects. Blocked requests are recorded; allowed DNS results are not
+  cached, so DNS rebinding cannot turn a prior allow into a private request.
+- The shared Playwright session now launches with downloads disabled and a
+  `BrowserGuard` installed. A real `data:` download was cancelled and recorded.
+  `BrowserGuard` also cancels the download event itself, so this does not rely
+  on a browser default alone.
+- DOM/form guards in the existing tools: `browser_type` refuses file-upload
+  fields and password fields unless `allow_secret=true`; `browser_click`
+  checks a submit control's form action against the SSRF policy before
+  clicking. `browser_screenshot` now validates its destination against
+  `security.allowed_dirs`, sensitive-file names and protected system/credential
+  directories, and is classified **medium** rather than read-only because it
+  writes a file.
+- `openjarvis/nico/research.py` — citation-aware research over the existing
+  `web_search` tool. Search output is parsed into deduplicated, numbered
+  HTTP(S) sources; the report uses those numbers in its headings and source
+  list, refuses to invent a bibliography when no results are found, and can
+  optionally extract text from the top sources through the same SSRF-checked
+  fetch path.
+- `nico web search|fetch|research` CLI. Search and fetch dispatch through
+  `ToolExecutor`, so the permission gateway and the existing prompt-injection
+  fencing apply exactly as they do to an agent tool call.
+- Prompt-injection fencing was already in `ToolExecutor` for every non-local
+  tool. Browser output remains `is_local = False`; a real hostile page returned
+  through `browser_navigate` is now covered by an end-to-end scanner test that
+  asserts the `[UNTRUSTED EXTERNAL CONTENT]` fence and `injection_flagged=high`.
+
+Acceptance evidence: **218 NICO tests pass** (26 new browser/research tests);
+ruff clean on all changed Phase 7 files; the combined NICO + browser +
+capability + data-boundary run is **549 passed, 48 skipped**; regression is the
+same **61 failed / 2,799 passed / 188 skipped**. Live on this Windows host:
+Chromium loaded `https://example.com` (HTTP 200); a form action to
+`http://127.0.0.1:9` was refused by the browser/SSRF policy; a loopback image
+subresource was aborted by the request guard; password and file-upload fields
+were refused; a real download was cancelled; a headless screenshot of
+`example.com` wrote a 35,482-byte PNG; and
+`nico web research "Python 3.13 release notes" --max-results 3` produced a
+report with three numbered sources and matching citations from live search
+results.
+
+Not done: browser uploads, CAPTCHA/login automation, persistent cookies or
+profiles, an approval UI for screenshots/downloads, and a live GUI screenshot
+acceptance run. Downloads are deliberately blocked rather than offered as a
+user-approved save flow. Citation research does not synthesize prose with the
+local model; it produces a source-grounded report from search results and
+optional extracted text.
 
 ## Phase 8 — Google productivity
 

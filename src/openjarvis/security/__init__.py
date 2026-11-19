@@ -136,8 +136,10 @@ def setup_security(
 __all__ = [
     "AuditLogger",
     "BaseScanner",
+    "BrowserGuard",
     "DEFAULT_SENSITIVE_PATTERNS",
     "GuardrailsEngine",
+    "NicoBrowserError",
     "PIIScanner",
     "RedactionMode",
     "ScanFinding",
@@ -162,7 +164,12 @@ _LAZY_EXPORTS = {
         "openjarvis.security.file_policy",
         "DEFAULT_SENSITIVE_PATTERNS",
     ),
+    "BrowserGuard": ("openjarvis.security.browser_guard", "BrowserGuard"),
     "GuardrailsEngine": ("openjarvis.security.guardrails", "GuardrailsEngine"),
+    "NicoBrowserError": (
+        "openjarvis.security.browser_guard",
+        "NicoBrowserError",
+    ),
     "PIIScanner": ("openjarvis.security.scanner", "PIIScanner"),
     "RedactionMode": ("openjarvis.security.types", "RedactionMode"),
     "ScanFinding": ("openjarvis.security.types", "ScanFinding"),

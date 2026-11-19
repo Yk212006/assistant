@@ -143,6 +143,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.telemetry_cmd import telemetry
     from openjarvis.cli.tool_cmd import tool
     from openjarvis.cli.vault_cmd import vault
+    from openjarvis.cli.web_cmd import web
     from openjarvis.cli.workflow_cmd import workflow
 
     cli.add_command(init, "init")
@@ -178,6 +179,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(gateway, "gateway")
     cli.add_command(gui, "gui")
     cli.add_command(tool, "tool")
+    cli.add_command(web, "web")
     cli.add_command(registry, "registry")
     cli.add_command(config, "config")
     cli.add_command(connect, "connect")

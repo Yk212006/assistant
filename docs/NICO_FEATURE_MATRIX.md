@@ -15,7 +15,7 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | 4 | Voice & audio | **Done** (local surface) | `nico/voice.py` (wake word, push-to-talk, local-only profile, device reporting) + `nico/voice_session.py` (hands-free loop) + `nico voice`; real mic capture, Kokoro synthesis, faster-whisper round-trip, spoken reply through the gateway and 42 tests on this machine |
 | 5 | Local AI orchestration | **Done** (local surface) | `nico/models.py` discovery/pull/switch/unload with gateway tiers and a RAM/VRAM fit guard; `orchestrator` and `native_react` refuse missing/oversized models before inference; 13 lifecycle tests; live gated switch/pull, live unload, and a real two-tool `qwen2.5:3b` orchestration (391 → 410) |
 | 6 | Windows automation | **Done** (Windows local surface) | `nico/desktop.py` + `tools/desktop.py` + `nico desktop {info,windows,screen,open}`; read-only inspection, gateway-gated screen/open actions, opt-in screen awareness, executable/sensitive-path refusals; 192 NICO tests and live capture/approval runs |
-| 7 | Browser automation & research | Foundation only | `tools/browser.py` (Playwright), `web_search`, injection scanner exist; Playwright browsers not installed, no workflow test |
+| 7 | Browser automation & research | **Done** (local surface) | Playwright/Chromium installed; `security/browser_guard.py` URL/request/download/form guards; `nico/research.py` + `nico web {search,fetch,research}` citation reports; 218 NICO tests, live Chromium navigation/DOM/download/SSRF/screenshot and live 3-source research run |
 | 8 | Google productivity | Foundation only | `connectors/`, `channel-gmail` extra, `jarvis connect gdrive` exist; OAuth needs a user account — not tested |
 | 9 | GitHub integration | Foundation only | `tools/git_tool.py`, GitHub-facing skills/CLI exist; no dedicated-repository test run |
 | 10 | WhatsApp | Foundation only | `channels/whatsapp_baileys_bridge` exists; dual-account architecture not built or tested |
@@ -87,10 +87,19 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | Desktop open uses the Windows shell association for allowed documents | `test_open_document_uses_shell_association` |
 | Windows destructive commands escalate to critical | `test_windows_system_destruction_escalates_to_critical`, `test_openjarvis_config_write_is_protected` |
 | Desktop tools are classified in the data-boundary audit | `tests/security/test_data_boundary_audit.py` (201 passed, 4 skipped) |
+| Browser navigation refuses non-web schemes, embedded credentials and private destinations | `test_non_web_schemes_are_refused`, `test_embedded_credentials_are_refused`, `test_private_destination_is_refused`; live `example.com` loaded, loopback form action refused |
+| Every browser subresource and redirect target is checked, without caching allows | `test_guard_aborts_private_requests`, `test_guard_allows_public_requests`; live loopback image aborted |
+| Browser downloads are blocked and recorded | `test_guard_cancels_downloads`; live `data:` download cancelled |
+| File-upload and password fields are constrained | `test_file_upload_field_is_refused`, `test_password_field_needs_explicit_secret_permission`; live DOM run |
+| Screenshot destinations obey file policy and write risk | `test_screenshot_refuses_sensitive_and_protected_paths`, `test_screenshot_risk_tier_is_medium` |
+| Hostile browser output is fenced before it reaches a model | `test_browser_page_requires_non_local_injection_fencing` (real injection scanner, `injection_flagged=high`) |
+| Research reports use stable numeric citations and deduplicated sources | `test_parse_results_numbers_and_deduplicates_sources`, `test_report_has_stable_citation_numbers`; live 3-source `nico web research` run |
+| Research never invents a bibliography when search is empty | `test_empty_report_does_not_invent_claims` |
+| Search/fetch/research run through the gateway and tool executor | `test_research_runs_through_the_gated_tool`, `test_cli_web_research_prints_markdown` |
 
 ## Not claimed
 
-No phase beyond 6 is NICO-complete. Nothing in the matrix above is marked
+No phase beyond 7 is NICO-complete. Nothing in the matrix above is marked
 "Done" on the strength of a file existing: every Done row has an executed test
 or an executed command behind it. External-account and mobile rows remain
 external acceptance dependencies. Voice is marked Done for the local surface
@@ -99,4 +108,9 @@ playback, and a second audio device configuration were not exercised. Windows
 desktop support is marked Done for the local inspection/capture/open surface
 only: it captures the primary monitor, does not click or type into windows, does
 not focus or move windows, and the safe-document open is unit-tested rather
-than launched in a GUI during acceptance.
+than launched in a GUI during acceptance. Browser support is marked Done for
+the local policy/research surface only: downloads are always blocked rather
+than a user-approved save flow, uploads and CAPTCHA/login automation are not
+implemented, cookies/profiles are not persisted, and the live acceptance run
+exercised navigation, DOM guards, subresource blocking, downloads and research
+but not a GUI screenshot.

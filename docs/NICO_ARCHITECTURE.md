@@ -254,7 +254,31 @@ uses a fixed script, not a user-supplied command. Screen capture writes a PNG
 and returns its path; it never sends the image to a tool result, model or cloud
 service by itself.
 
-## 9. Health layer (`openjarvis/nico/health.py`)
+## 9. Browser and research layer (`openjarvis/security/browser_guard.py`, `openjarvis/nico/research.py`)
+
+The browser tools stay in `tools/browser.py`; Phase 7 adds a security policy
+around them rather than a second browser stack. The guard lives in
+`security/` because it protects every OpenJarvis browser, not only the NICO
+brand.
+
+| Concern | Implementation |
+|---|---|
+| Navigation | Only `http`/`https`; no embedded credentials; SSRF-checked initial URL, final URL and every HTTP(S) subresource |
+| Redirects / iframes / fetch | Playwright request routing aborts blocked destinations before they are fetched |
+| DNS rebinding | Only block decisions are cached; an allowed hostname is re-resolved on each request |
+| Downloads | Session launched with downloads disabled; the `download` event is independently cancelled and recorded |
+| Form submission | `browser_click` validates a submit control's form action; request routing is the second layer |
+| Form fields | `browser_type` refuses file uploads; password fields require `allow_secret=true` |
+| Screenshot output | `browser_screenshot` enforces `security.allowed_dirs`, sensitive-file names and protected system/credential directories; risk is **medium** because it writes a file |
+| Untrusted page text | All browser tools are `is_local = False`, so `ToolExecutor` scans output and fences HIGH/CRITICAL injection findings |
+| Research | `NicoResearch` parses the existing `web_search` format into numbered, deduplicated HTTP(S) sources; optional extraction uses the same SSRF-checked fetch helper |
+
+`nico web search|fetch|research` dispatch search through `ToolExecutor`, so the
+gateway, capability checks and injection fencing are the same as an agent call.
+The research report uses stable numeric citations and states plainly when no
+sources were returned; it does not ask a model to invent a bibliography.
+
+## 10. Health layer (`openjarvis/nico/health.py`)
 
 `run_health_checks(config)` returns typed checks (`ok` / `warn` / `fail` /
 `skipped`) for identity, engine locality, model, live Ollama reachability and
@@ -265,7 +289,7 @@ opt-in, and hardware/disk. Missing optional dependencies are reported as
 `skipped`, never as `ok`; the desktop check warns when PowerShell is
 unavailable. `nico health` exits non-zero when a required check fails.
 
-## 10. CLI surface
+## 11. CLI surface
 
 `nico` is a second console script over the same Click group:
 `nico ask`, `nico chat`, `nico model`, `nico memory`, `nico serve`, `nico
@@ -276,9 +300,10 @@ alias). NICO adds `nico about`, `nico health`, `nico permissions
 {personal,recall,export,import,backup,restore}` and the lifecycle extensions
 `nico model {status,use,unload,pull}`. The startup banner switches to the NICO
 wordmark when the identity is active. `nico desktop {info,windows,screen,open}`
-is the Windows surface described in §8.
+is the Windows surface described in §8, and `nico web {search,fetch,research}`
+is the gated browser/research surface described in §9.
 
-## 11. Deliberate non-decisions
+## 12. Deliberate non-decisions
 
 - No second agent runtime, tool registry, memory system or config file.
 - No silent cloud fallback; no weakening of existing guardrails to make an

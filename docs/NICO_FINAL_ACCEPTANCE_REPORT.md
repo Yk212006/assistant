@@ -35,9 +35,9 @@ this report does not claim otherwise.
 | 12 | Scheduler & autonomy | **Complete (local surface)** | 64 autonomy tests + live Ollama run, crash recovery, blocked-task pause and quiet-hours hold/flush | 0 | 0 | push notifications to a phone, multi-day daemon soak |
 | 13 | Mobile access (web + WhatsApp) | **Complete (local surface)** | 99 mobile tests + live paired web app (two real `qwen2.5:3b` turns, replayed history, approval decided) + live bridge run against a stub channel | 0 | 0 | native iOS/Android clients, linked WhatsApp account, LAN/Tailscale transport |
 | 14 | Remote access, backup, reliability | **Complete (local surface)** | 76 tests + live bind refusals/allowances, live device token issue→use→revoke, live AES and DPAPI backup→restore into fresh homes | 0 | 0 | live Tailscale bind (not installed here), process sandbox, multi-day soak |
-| 15 | Deployment & installer | **Complete (local surface)** | 41 installer tests + live status/dry-run/apply/shim execution/uninstall/purge in a temporary root + PowerShell bootstrap `-DryRun` | 0 | 0 | real logon-task registration, clean-machine install |
+| 15 | Deployment & installer | **Complete (local surface)** | 43 installer tests + live status/dry-run/apply/shim execution/uninstall/purge in a temporary root + PowerShell bootstrap `-DryRun` | 0 | 0 | real logon-task registration, clean-machine install |
 
-NICO suite: **649 passed, 0 failed, 3 skipped** (`uv run pytest tests/nico -q`;
+NICO suite: **651 passed, 0 failed, 3 skipped** (`uv run pytest tests/nico -q`;
 the skips are the POSIX `0600` file-mode assertions, which Windows cannot
 express).
 
@@ -75,7 +75,7 @@ this host, exactly as it did in the baseline.
 
 | Verification | Command | Result |
 |---|---|---|
-| NICO suite | `uv run pytest tests/nico -q` | 649 passed, 3 skipped |
+| NICO suite | `uv run pytest tests/nico -q` | 651 passed, 3 skipped |
 | Lint | `uv run ruff check …` | clean |
 | Regression | `uv run pytest tests/cli tests/tools tests/security tests/core -q` | identical to baseline |
 | Entry point | `uv run nico --version` | `nico, version 0.0.1.dev4+unknown.g6cb61b9e2…` |

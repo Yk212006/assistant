@@ -35,9 +35,9 @@ this report does not claim otherwise.
 | 12 | Scheduler & autonomy | **Complete (local surface)** | 64 autonomy tests + live Ollama run, crash recovery, blocked-task pause and quiet-hours hold/flush | 0 | 0 | push notifications to a phone, multi-day daemon soak |
 | 13 | Mobile access (web + WhatsApp) | **Complete (local surface)** | 99 mobile tests + live paired web app (two real `qwen2.5:3b` turns, replayed history, approval decided) + live bridge run against a stub channel | 0 | 0 | native iOS/Android clients, linked WhatsApp account, LAN/Tailscale transport |
 | 14 | Remote access, backup, reliability | **Complete (local surface)** | 76 tests + live bind refusals/allowances, live device token issue→use→revoke, live AES and DPAPI backup→restore into fresh homes | 0 | 0 | live Tailscale bind (not installed here), process sandbox, multi-day soak |
-| 15 | Deployment & installer | **Not implemented** | — | — | — | listed in §6 |
+| 15 | Deployment & installer | **Complete (local surface)** | 41 installer tests + live status/dry-run/apply/shim execution/uninstall/purge in a temporary root + PowerShell bootstrap `-DryRun` | 0 | 0 | real logon-task registration, clean-machine install |
 
-NICO suite: **608 passed, 0 failed, 3 skipped** (`uv run pytest tests/nico -q`;
+NICO suite: **649 passed, 0 failed, 3 skipped** (`uv run pytest tests/nico -q`;
 the skips are the POSIX `0600` file-mode assertions, which Windows cannot
 express).
 
@@ -58,6 +58,7 @@ Regression parity (same suites, same machine):
 | With NICO changes, same suites (Phase 12) | 61 | 2,832 | 188 |
 | With NICO changes, same suites (Phase 13) | 61 | 2,832 | 188 |
 | With NICO changes, same suites (Phase 14) | 61 | 2,840 | 180 |
+| With NICO changes, same suites (Phase 15) | 61 | 2,840 | 180 |
 | Unmodified `6cb61b9` (`memory tools`) | 41 | 1,208 | 59 |
 | With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
@@ -74,7 +75,7 @@ this host, exactly as it did in the baseline.
 
 | Verification | Command | Result |
 |---|---|---|
-| NICO suite | `uv run pytest tests/nico -q` | 433 passed |
+| NICO suite | `uv run pytest tests/nico -q` | 649 passed, 3 skipped |
 | Lint | `uv run ruff check …` | clean |
 | Regression | `uv run pytest tests/cli tests/tools tests/security tests/core -q` | identical to baseline |
 | Entry point | `uv run nico --version` | `nico, version 0.0.1.dev4+unknown.g6cb61b9e2…` |
@@ -87,6 +88,11 @@ this host, exactly as it did in the baseline.
 | Mobile pairing | `nico mobile pair --json` | code created; the file stores only its SHA-256 digest |
 | Mobile web app (live) | `nico mobile web` + curl | unpaired request 401; paired status; two real `qwen2.5:3b` turns with history replayed; high-risk approval listed without its code and approved (`decided_by=mobile-web`) |
 | WhatsApp chat bridge (live policy + model, stub channel) | bridge script over the real `NicoWhatsApp`/`WhatsAppChatBridge` | stranger ignored (0 replies), allow-listed reply `whatsapp ready`, duplicate message id answered once, `/status` and `/approvals` replies |
+| Installer status (live) | `nico install status` | Python/uv/Ollama CLI/service/model/ciphers reported ok, config and shim `missing`, task `skipped`; exit 1 with the remedy for each |
+| Installer provisioning (live, temporary root) | `NICO_INSTALL_ROOT=… OPENJARVIS_HOME=… nico install apply --yes` | `--dry-run` planned two steps and wrote nothing; apply wrote `config.toml` and `nico.cmd`; the generated shim ran `nico --help`; status then reported config and shim ok |
+| Installer removal (live, temporary root) | `nico install uninstall --yes [--purge]` | without `--purge` state was kept (`config.toml`, `approvals_gateway.db`, `audit.db` still present); with `--purge` the state directory was deleted and the command exited 0 |
+| Installer refusal (live) | `nico install apply` without `--yes` | exit 1, `refusing to change this machine without --yes`, nothing written |
+| Windows bootstrap (live) | `powershell -File deploy/windows/nico-install.ps1 -DryRun` | checked uv, found the repository, ran `uv run … nico install apply --dry-run`, printed the plan, exit 0 |
 | Remote bind policy (live) | `nico remote status`, `nico remote check --host …` | Tailscale reported "not installed"; wildcard and LAN-without-opt-in refused (exit 1); loopback and a tailnet address allowed |
 | Device tokens (live) | `nico remote devices issue/revoke` + mobile API | device token authenticated status and a real Ollama chat; after revoke → 401 `bad-device`; pairing code still → 200 |
 | Encrypted backup (live) | `nico backup create/inspect/verify/restore` | AES-256-GCM archive of 7 state files verified and restored into a fresh home; restored pairing accepted the original code; DPAPI archive restored the same way |
@@ -265,6 +271,8 @@ Modified (additive, no behaviour change unless `[nico]` is enabled):
 | An empty `desktop_open` path resolved to the current directory and could open it | code review before live validation | empty paths are rejected before path resolution |
 | `browser_screenshot` was classified read-only even though it writes a caller-supplied file | Phase 7 security review | it is now medium risk, enforces `allowed_dirs`, sensitive-file names and protected directories, and validates the destination before taking the screenshot |
 | Browser SSRF only checked the initial navigation URL, so a redirect, iframe, image or form action could reach a private address | Phase 7 security review | a `BrowserGuard` routes every request through the same SSRF policy and validates the final URL |
+| `nico install uninstall --purge` crashed with `WinError 32` on `approvals_gateway.db`: the installer called `load_config()`, which installs the permission gateway and opens the database it was about to delete | live purge run in a temporary root | the installer reads the few profile defaults from TOML instead, `release_state_handles()` closes any gateway/audit handle before deletion, and a failed delete is reported as `blocked` (`test_purge_reports_a_blocked_delete`, `test_installer_defaults_do_not_open_a_gateway`) |
+| `deploy/windows/nico-install.ps1` failed to parse: PowerShell 5.1 reads a BOM-less file as ANSI, and the em dashes became smart quotes that terminated strings early | live `-DryRun` invocation | the script is ASCII-only (`grep '[^ -~]'` is clean); the same run then completed |
 
 ## 5. Security findings and posture
 
@@ -350,7 +358,8 @@ Residual risks (accepted for now, must be closed before release):
 | iOS/Android toolchains | native mobile clients (Phase 13) |
 | Tailscale account/network | live tailnet bind and a phone-over-Tailscale request (policy, detection and refusal are tested; Tailscale is not installed here) |
 | A second Windows user or machine | restoring a DPAPI backup outside the account that created it (the passphrase/AES path is portable and verified) |
-| A clean second machine | clean-install acceptance (Phase 15) |
+| A clean second machine | clean-install acceptance (Phase 15); the bootstrap has only run with `-DryRun` here |
+| A real sign-out/sign-in | the per-user logon task is registered by the user and starts `nico serve` at logon; nothing was registered on this host |
 
 ## 7. How to install and run what exists today
 
@@ -360,6 +369,13 @@ uv sync --extra dev                 # creates .venv (Python 3.11)
 uv sync --extra speech --extra voice # local faster-whisper STT + Kokoro TTS
 # optional: enable NICO permanently
 copy configs\openjarvis\examples\nico.toml "$env:USERPROFILE\.openjarvis\config.toml"
+uv run nico install status            # prerequisites, paths, task; exit 1 if not ready
+uv run nico install apply --dry-run   # show what would be written/registered
+uv run nico install apply --yes       # config + `nico` shim (add --service/--startup/--pull)
+uv run nico install uninstall --yes   # remove shim/task/startup, keep state
+uv run nico install uninstall --yes --purge   # also delete NICO state (safety-checked)
+uv run nico install update            # checkout revision + the pull/resync steps
+powershell -ExecutionPolicy Bypass -File deploy\windows\nico-install.ps1 -DryRun
 uv run nico about              # identity
 uv run nico health             # checks config, Ollama, model, gateway, audit, storage
 uv run nico ask "hello"        # local inference via Ollama
@@ -451,15 +467,27 @@ Without `[nico]`, `jarvis` behaves exactly as before.
 
 ## 8. Remaining work (in order)
 
-Phase 15 installer and release packaging. Phase 14 remote access and backups is
-implemented for what this host can verify: bind policy, device tokens and
-encrypted backups with a tested restore. A live Tailscale bind and a process
-sandbox remain open. Phase 13 mobile
-access is implemented for the surfaces this host can run: the paired mobile web
-app and the WhatsApp chat bridge. Native iOS/Android clients and a linked
-WhatsApp account remain external. Home Assistant and read-only shopping
-(Phase 11) are implemented but were not exercised against live services; no
-cart or purchase action exists.
+No planned phase is unimplemented. What remains is verification this host cannot
+provide, plus the release steps that depend on it.
+
+1. **Clean machine.** On a fresh Windows profile run
+   `deploy/windows/nico-install.ps1`, then `nico install status` and one chat
+   turn. This is the only way to prove the bootstrap end to end; here it ran
+   only with `-DryRun`.
+2. **Logon task.** Register it with `nico install apply --yes --service`, sign
+   out and back in, and confirm `nico serve` starts and answers on
+   `127.0.0.1:8787`. Nothing was registered on this host: it changes what runs
+   at sign-in, so it stays a user action. The command itself is unit-tested.
+3. **Live accounts.** Google OAuth, a GitHub test repository, two WhatsApp
+   accounts with a QR link, and a Home Assistant instance. Shopping and Home
+   Assistant are implemented but were not exercised against live services; no
+   cart or purchase action exists.
+4. **Transport and clients.** A Tailscale tailnet with `nico mobile web
+   --tailscale` from a phone, then native iOS/Android clients (needs Xcode,
+   Android SDK and Rust).
+5. **Hardening and measurement.** A process sandbox, encryption at rest for
+   live state, performance numbers and a multi-day soak.
+
 Details and dependencies: `NICO_IMPLEMENTATION_ROADMAP.md`. Phase 5's remaining
 local gaps are listed in §1 and the roadmap: a real large-model download,
 adaptive per-task routing, live native-ReAct multi-step reliability on a 3B

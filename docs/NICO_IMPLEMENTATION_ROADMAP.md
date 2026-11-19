@@ -596,15 +596,49 @@ same Windows user on the same machine; there is still no process sandbox
 (Phase 6's in-process limitation stands); no multi-day soak or network-loss
 drill was run.
 
-## Phase 15 — Deployment and release
+## Phase 15 — Deployment and release  ✅ complete (local surface)
 
-Plan: Windows installer that provisions uv, Ollama, model, service and startup,
-plus update/uninstall/diagnostics. Existing installer scaffolding can be
-extended rather than replaced.
+`nico install` provisions and inspects one machine without administrator
+rights. It extends the existing `deploy/windows` scaffolding instead of
+replacing it: the PowerShell bootstrap still owns uv, the environment and the
+networked steps, while the Python installer owns everything that must be
+idempotent, reported and reversible.
+
+* `status` reports Python, uv, Ollama CLI/service, model, config, data
+directory, backup ciphers, the `nico` shim, the logon task and the startup
+entry — each with the command that fixes it — and exits 1 while a required
+check is not ready.
+* `apply --yes` writes a local-first config and the shim (idempotent, refuses
+to replace either without `--force`). The per-user ONLOGON task (`--service`),
+``--startup` entry and model pull (`--pull`) happen only when asked; `--dry-run`
+prints the exact steps and changes nothing.
+* `uninstall --yes` removes the shim, task and startup entry and keeps state.
+`--purge` deletes state only after refusing an unowned, shallow or home
+ancestor path, and reports a delete it could not perform instead of crashing.
+* `update` reports the checkout revision and, with `--apply`, refuses a dirty
+tree, then pulls `--ff-only` and resyncs.
+* `deploy/windows/nico-install.ps1` checks uv, creates the environment and
+calls `nico install apply`; `-DryRun` is the safe default path.
+
+Live on this host: `status` reported uv/Ollama/model/ciphers ok and config/shim
+missing; `apply` wrote config and shim under a temporary root and the shim ran
+`nico --help`; `uninstall` kept state, and `--purge` deleted it; the PowerShell
+bootstrap completed a `-DryRun` end to end. Registering the logon task on this
+real machine was **not** executed — the command is built and tested against a
+fake runner, and creating it is a deliberate user action.
+Two real defects were found live and fixed: `load_config` installed the
+gateway, whose open `approvals_gateway.db` made `--purge` fail with `WinError
+32` (the installer now reads TOML directly and releases handles), and
+PowerShell 5.1 mis-parsed the non-ASCII dashes in the bootstrap script.
 
 ## Critical path
 
 `3 → 4 → 5 → 6/7 → 8/9/10 → 11 → 12 → 13 → 14 → 15`
+
+Every phase is implemented on the local surface this machine can verify; the
+remaining work is external verification (clean machine, live logon session,
+account services, Tailscale, native toolchains) and hardening, listed in §8 of
+`NICO_FINAL_ACCEPTANCE_REPORT.md`.
 
 External dependencies that block verification (not implementation): Google
 OAuth account, GitHub test repo, WhatsApp accounts, Home Assistant instance,

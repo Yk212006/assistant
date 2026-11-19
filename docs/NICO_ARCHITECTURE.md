@@ -494,9 +494,42 @@ are the home and shopping surfaces described in §13. `nico autonomy
 described in §14. `nico mobile {pair,status,web,whatsapp}` is the phone surface
 described in §15. `nico remote {status,check,devices}` and `nico backup
 {create,inspect,verify,restore}` are the remote-access and backup surfaces
-described in §16.
+described in §16. `nico install {status,apply,uninstall,update}` is the
+provisioning surface described in §19.
 
-## 19. Deliberate non-decisions
+## 19. Installer (`openjarvis/nico/installer.py`)
+
+The installer is an ordinary module with injectable side effects — a command
+runner, a `which`, an Ollama probe and an executable path — so every command it
+would run is asserted in tests without touching the machine.
+
+* **Checks, not assumptions.** `checks()` returns `ok` / `missing` / `blocked` /
+  `skipped` with a remedy for each: Python, uv, Ollama CLI, Ollama service,
+  model presence (tag-aware), `[nico]` enabled, data-directory writability,
+  available backup ciphers, the shim, the logon task and the startup entry.
+  `status` is read-only and exits non-zero while a required check is not ready.
+* **Paths.** Root defaults to `%LOCALAPPDATA%\NICO` (or
+  `~/.local/share/nico`), overridable with `NICO_INSTALL_ROOT`; state comes
+  from `OPENJARVIS_HOME`. The shim lives in `<root>/bin`, the service wrapper
+  and startup entry are generated from the same `serve` command so they cannot
+  drift.
+* **Opt-in changes.** Writing config/shim is idempotent and refuses to replace
+  without `force`. The logon task is a per-user `schtasks` `ONLOGON`/`LIMITED`
+  registration (no administrator rights), and the startup entry is a
+  Startup-folder script; both are only created when requested. `--dry-run`
+  returns the exact `argv` and writes nothing.
+* **No self-triggered locks.** The CLI reads the few profile defaults it needs
+  from TOML rather than calling `load_config()`, because that installs the
+  permission gateway and opens `approvals_gateway.db` — which Windows then
+  refuses to delete during `--purge`. `release_state_handles()` closes any
+  gateway/audit handle as a second guard, and a failed delete is reported as
+  `blocked`, never as success.
+* **Removal.** `uninstall` always removes the shim, task and startup entry;
+  state is kept unless `--purge`. Purge refuses the home directory, filesystem
+  roots, paths shorter than three components and directories without a NICO
+  marker file, then deletes.
+
+## 20. Deliberate non-decisions
 
 - No second agent runtime, tool registry, memory system or config file.
 - No silent cloud fallback; no weakening of existing guardrails to make an

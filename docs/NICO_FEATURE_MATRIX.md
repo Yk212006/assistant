@@ -22,7 +22,7 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | 11 | Shopping & Home Assistant | **Partial (offline)** | Home Assistant connector with tiered control and read-only Amazon/Flipkart search; 53 NICO tests + 15 connector tests; live services blocked by no Home Assistant instance or shopping API keys |
 | 12 | Scheduler & autonomy | **Done** (local surface) | `nico/autonomy.py` + `nico/scheduler.py` + `nico autonomy add/status/tick/inbox/flush/start`; 64 tests, live Ollama run, crash recovery, live blocked-task pause and quiet-hours hold/flush; notifications are local-only and unattended tasks pause rather than await approval |
 | 13 | Mobile access (web app + WhatsApp chat) | **Done** (local surface) | `nico/mobile.py` + `nico/mobile_web.py` + `nico mobile {pair,status,web,whatsapp}`; 99 tests; live paired web app with two real `qwen2.5:3b` turns and replayed history, live approval listed/approved from the phone API, live bridge run (stranger ignored, duplicate answered once, commands). Native iOS/Android and a linked WhatsApp account remain external |
-| 14 | Remote access, backup, reliability | Not started | No Tailscale integration, encrypted backup or restore test |
+| 14 | Remote access, backup, reliability | **Done** (local surface) | `nico/remote.py` (bind policy, Tailscale detection, revocable device tokens) + `nico/backup.py` (AES-256-GCM or DPAPI, hashed manifest, verified restore); 76 tests; live refusal/allow checks, live token issue→use→revoke, live AES and DPAPI backup→restore into fresh homes. Tailscale not installed here, so no live tailnet bind |
 | 15 | Deployment & installer | Partial | Existing `scripts/install`, `deploy/`, systemd/Windows service scaffolding; NICO-branded installer not built |
 
 ## Verified NICO capabilities
@@ -40,6 +40,9 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | WhatsApp chat ignores strangers and duplicate message ids | `test_mobile.py` (bridge tests) |
 | Mobile approvals hide the confirmation code and honour `mobile_allow_approvals` | `test_mobile.py` (approval tests) |
 | Mobile web API requires the pairing code and refuses cross-origin POSTs | `test_mobile.py` (web tests) |
+| Wildcard/LAN binds are refused unless requested; tailnet-only refuses other addresses | `test_remote.py` (bind policy tests) |
+| Device tokens authenticate, revoke individually and never reveal digests | `test_remote.py` (registry and web tests) |
+| Backups authenticate their ciphertext and restore only verified state | `test_backup.py` (create/verify/restore/hostile tests) |
 | Risk classification (5 tiers + escalation) | `test_gateway.py` (8 tests) |
 | Approval required for medium/high/critical | `test_gateway.py` (11 tests) |
 | Critical requires confirmation code | `test_gateway.py` |

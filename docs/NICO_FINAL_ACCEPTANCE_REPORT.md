@@ -34,10 +34,12 @@ this report does not claim otherwise.
 | 11 | Shopping & Home Assistant | **Partial (offline)** | 53 NICO tests + 15 connector tests + live CLI/approval runs | 0 | 0 | Home Assistant instance, Amazon/Flipkart API keys |
 | 12 | Scheduler & autonomy | **Complete (local surface)** | 64 autonomy tests + live Ollama run, crash recovery, blocked-task pause and quiet-hours hold/flush | 0 | 0 | push notifications to a phone, multi-day daemon soak |
 | 13 | Mobile access (web + WhatsApp) | **Complete (local surface)** | 99 mobile tests + live paired web app (two real `qwen2.5:3b` turns, replayed history, approval decided) + live bridge run against a stub channel | 0 | 0 | native iOS/Android clients, linked WhatsApp account, LAN/Tailscale transport |
-| 14–15 | **Not implemented** | — | — | — | listed in §6 |
+| 14 | Remote access, backup, reliability | **Complete (local surface)** | 76 tests + live bind refusals/allowances, live device token issue→use→revoke, live AES and DPAPI backup→restore into fresh homes | 0 | 0 | live Tailscale bind (not installed here), process sandbox, multi-day soak |
+| 15 | Deployment & installer | **Not implemented** | — | — | — | listed in §6 |
 
-NICO suite: **532 passed, 0 failed, 1 skipped** (`uv run pytest tests/nico -q`;
-the skip is the POSIX `0600` pairing-file mode assertion on Windows).
+NICO suite: **608 passed, 0 failed, 3 skipped** (`uv run pytest tests/nico -q`;
+the skips are the POSIX `0600` file-mode assertions, which Windows cannot
+express).
 
 Regression parity (same suites, same machine):
 
@@ -55,14 +57,16 @@ Regression parity (same suites, same machine):
 | With NICO changes, same suites (Phase 11) | 61 | 2,832 | 188 |
 | With NICO changes, same suites (Phase 12) | 61 | 2,832 | 188 |
 | With NICO changes, same suites (Phase 13) | 61 | 2,832 | 188 |
+| With NICO changes, same suites (Phase 14) | 61 | 2,840 | 180 |
 | Unmodified `6cb61b9` (`memory tools`) | 41 | 1,208 | 59 |
 | With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
 No OpenJarvis test was deleted, weakened or skipped, and no baseline failure was
 introduced by this work: the Phase 7 run fails exactly the same 61 tests as the
 unmodified tree. The extra passes are the newly parameterized desktop-tool
-classification checks and the speech-extra test that the installed extras make
-runnable. `tests/cli/test_preset_bind.py` is excluded from the regression
+classification checks, the speech-extra test that the installed extras make
+runnable, and — in Phase 14 — eight signing tests enabled by installing the
+already-declared `security-signing` extra for backup encryption. `tests/cli/test_preset_bind.py` is excluded from the regression
 command because the uninstalled `server` extra makes it fail at collection on
 this host, exactly as it did in the baseline.
 
@@ -83,6 +87,10 @@ this host, exactly as it did in the baseline.
 | Mobile pairing | `nico mobile pair --json` | code created; the file stores only its SHA-256 digest |
 | Mobile web app (live) | `nico mobile web` + curl | unpaired request 401; paired status; two real `qwen2.5:3b` turns with history replayed; high-risk approval listed without its code and approved (`decided_by=mobile-web`) |
 | WhatsApp chat bridge (live policy + model, stub channel) | bridge script over the real `NicoWhatsApp`/`WhatsAppChatBridge` | stranger ignored (0 replies), allow-listed reply `whatsapp ready`, duplicate message id answered once, `/status` and `/approvals` replies |
+| Remote bind policy (live) | `nico remote status`, `nico remote check --host …` | Tailscale reported "not installed"; wildcard and LAN-without-opt-in refused (exit 1); loopback and a tailnet address allowed |
+| Device tokens (live) | `nico remote devices issue/revoke` + mobile API | device token authenticated status and a real Ollama chat; after revoke → 401 `bad-device`; pairing code still → 200 |
+| Encrypted backup (live) | `nico backup create/inspect/verify/restore` | AES-256-GCM archive of 7 state files verified and restored into a fresh home; restored pairing accepted the original code; DPAPI archive restored the same way |
+| Backup refusal paths (live) | wrong passphrase, flipped ciphertext byte, second restore | `InvalidTag` reported for both tampering cases (exit 1); overwrite refused with the `--force` hint |
 | Credential refusal | `tests/nico/test_memory.py` (6 secret kinds) | API, `memory_manage` tool and automatic extractor all refuse to store them |
 | Audio devices (live) | `nico voice --devices` (temp home, `[nico] enabled`) | 16 microphones / 21 speakers enumerated from PortAudio, defaults marked |
 | Speech health (live) | `nico health` | `[ok] speech: faster-whisper + kokoro (af_heart), 16 input / 21 output device(s)` — 10 ok, 0 skipped |
@@ -299,9 +307,10 @@ Residual risks (accepted for now, must be closed before release):
    to bypass `ToolExecutor`; the gateway guards the dispatch boundary, not the
    object. Spoken output has the same shape: it is gated by asking the gateway
    for `text_to_speech`, but a caller could synthesize directly through the TTS
-   backend, bypassing that request. Sandboxing/process isolation remains a
-   Phase 14 item; Phase 6 constrains the exposed desktop operations but does not
-   turn the Python process into a security boundary.
+   backend, bypassing that request. Sandboxing/process isolation remains open:
+   Phase 14 delivered remote policy, device tokens and encrypted backups, not a
+   process sandbox. Phase 6 constrains the exposed desktop operations but does
+   not turn the Python process into a security boundary.
 2. Approvals can be decided from a paired phone: the mobile web app and the
    WhatsApp bridge both list pending gateway requests and record decisions.
    Both require the pairing code or an allow-listed contact, the confirmation
@@ -310,8 +319,10 @@ Residual risks (accepted for now, must be closed before release):
    tool needs approval reports the approval instead of blocking the turn.
 3. Without the PyO3 extension the capability backend runs its Python fallback;
    behaviour is equivalent but not native-accelerated.
-4. The audit DB path defaults to the user profile; encrypted backups (Phase 14)
-   are not implemented.
+4. The audit DB path defaults to the user profile. Encrypted backups exist
+   (Phase 14), but DPAPI archives only open for the same Windows user on the
+   same machine, and state on disk is protected by the archive rather than
+   encrypted at rest.
 5. The RAM/VRAM guard is a conservative estimate, not a measurement of every
    quantization. It uses exact installed size when Ollama reports it and says
    when memory could not be detected; it can be disabled explicitly. On this
@@ -337,7 +348,8 @@ Residual risks (accepted for now, must be closed before release):
 | A human speaking a wake-word request (audio hardware and the speech extras are installed and verified; only a live human utterance and barge-in remain) | voice acceptance beyond the synthesized round-trip |
 | Rust toolchain | PyO3 native build, Tauri desktop |
 | iOS/Android toolchains | native mobile clients (Phase 13) |
-| Tailscale account/network | remote access (Phase 14) |
+| Tailscale account/network | live tailnet bind and a phone-over-Tailscale request (policy, detection and refusal are tested; Tailscale is not installed here) |
+| A second Windows user or machine | restoring a DPAPI backup outside the account that created it (the passphrase/AES path is portable and verified) |
 | A clean second machine | clean-install acceptance (Phase 15) |
 
 ## 7. How to install and run what exists today
@@ -390,6 +402,15 @@ uv run nico mobile status                # pairing, threads, pending approvals
 uv run nico mobile web                   # http://127.0.0.1:8787/m/ (loopback)
 uv run nico mobile web --allow-network   # reachable on the LAN; code still required
 uv run nico mobile whatsapp              # answer allow-listed WhatsApp messages
+uv run nico remote status                # Tailscale, addresses, device tokens
+uv run nico remote check --host 0.0.0.0  # explains a refusal without binding
+uv run nico remote devices issue "Pixel 9"
+uv run nico remote devices revoke <device-id>
+uv run nico mobile web --tailscale       # tailnet-only bind (needs Tailscale)
+uv run nico backup create --out nico.nico-backup --passphrase-file pass.txt
+uv run nico backup inspect nico.nico-backup
+uv run nico backup verify nico.nico-backup --passphrase-file pass.txt
+uv run nico backup restore nico.nico-backup --passphrase-file pass.txt --home <dir>
 ```
 
 To enable NICO permanently, add to `%USERPROFILE%\.openjarvis\config.toml`:
@@ -430,7 +451,10 @@ Without `[nico]`, `jarvis` behaves exactly as before.
 
 ## 8. Remaining work (in order)
 
-Phase 14 remote/backup → 15 installer and release packaging. Phase 13 mobile
+Phase 15 installer and release packaging. Phase 14 remote access and backups is
+implemented for what this host can verify: bind policy, device tokens and
+encrypted backups with a tested restore. A live Tailscale bind and a process
+sandbox remain open. Phase 13 mobile
 access is implemented for the surfaces this host can run: the paired mobile web
 app and the WhatsApp chat bridge. Native iOS/Android clients and a linked
 WhatsApp account remain external. Home Assistant and read-only shopping

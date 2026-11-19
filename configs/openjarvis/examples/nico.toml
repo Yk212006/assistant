@@ -77,3 +77,12 @@ mobile_allow_approvals = true
 mobile_max_history = 20
 # mobile_db_path = "C:/Users/you/.openjarvis/nico_mobile.db"
 # mobile_pairing_file = "C:/Users/you/.openjarvis/nico_pairing.json"
+
+# Remote access and backups.
+# `nico remote status` reports Tailscale and the addresses it would bind.
+# A tailnet-only bind refuses any non-Tailscale address.
+remote_tailscale_only = false
+# Per-device tokens (revocable one at a time): `nico remote devices issue`.
+# device_registry_file = "C:/Users/you/.openjarvis/nico_devices.db"
+# Where `nico backup create` writes when --out is omitted.
+# backup_dir = "C:/Users/you/.openjarvis/backups"

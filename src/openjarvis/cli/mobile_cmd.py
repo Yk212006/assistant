@@ -104,10 +104,12 @@ def mobile_status(as_json: bool) -> None:
         PairingStore,
         mobile_db_path,
     )
+    from openjarvis.nico.remote import DeviceRegistry
 
     config = _config()
     pairing = PairingStore(config=config)
     chat = NicoMobileChat(config)
+    registry = DeviceRegistry(config=config)
     try:
         payload = {
             "enabled": bool(getattr(config.nico, "mobile_enabled", False)),
@@ -124,11 +126,14 @@ def mobile_status(as_json: bool) -> None:
                 ],
             },
         }
+        payload["devices"] = registry.list()
+        payload["active_devices"] = registry.count()
         try:
             payload.update(chat.status())
         except NicoMobileError as exc:
             payload["error"] = str(exc)
     finally:
+        registry.close()
         chat.close()
 
     if as_json:
@@ -143,6 +148,7 @@ def mobile_status(as_json: bool) -> None:
         click.echo(f"  since {pairing_info['created_at']}")
     click.echo(f"Conversations: {payload.get('conversations', 0)}")
     click.echo(f"Pending approvals: {payload.get('pending_approvals', 0)}")
+    click.echo(f"Device tokens: {payload.get('active_devices', 0)} active")
     whatsapp = payload["whatsapp"]
     contacts = whatsapp["allowlist"]
     click.echo(
@@ -165,10 +171,27 @@ def mobile_status(as_json: bool) -> None:
     is_flag=True,
     help="Permit binding beyond loopback so a phone on the same network can connect.",
 )
-def mobile_web(host: str, port: int, allow_network: bool) -> None:
+@click.option(
+    "--tailscale",
+    "tailscale_bind",
+    is_flag=True,
+    help="Bind the detected Tailscale address (tailnet-only, no LAN exposure).",
+)
+def mobile_web(
+    host: str,
+    port: int,
+    allow_network: bool,
+    tailscale_bind: bool,
+) -> None:
     """Serve the installable mobile web app."""
     from openjarvis.nico.mobile import NicoMobileChat, PairingStore
-    from openjarvis.nico.mobile_web import create_mobile_server, is_loopback_host
+    from openjarvis.nico.mobile_web import create_mobile_server
+    from openjarvis.nico.remote import (
+        DeviceRegistry,
+        evaluate_bind,
+        find_tailscale_ipv4,
+        tailscale_report,
+    )
 
     config = _config()
     _require_mobile(config)
@@ -178,26 +201,48 @@ def mobile_web(host: str, port: int, allow_network: bool) -> None:
             "No device is paired yet. Run `nico mobile pair` and enter the code "
             "in the app."
         )
-    if not is_loopback_host(host) and not allow_network:
-        raise click.ClickException(
-            f"Refusing to bind {host} without --allow-network: that would expose "
-            "NICO to your network. Re-run with --allow-network (the pairing code "
-            "is still required) or keep the default loopback host."
-        )
+
+    bind_host = host
+    if tailscale_bind:
+        if host != "127.0.0.1":
+            raise click.ClickException(
+                "Use either --host or --tailscale, not both: the Tailscale "
+                "address is detected for you."
+            )
+        bind_host = find_tailscale_ipv4()
+        if not bind_host:
+            report = tailscale_report()
+            raise click.ClickException(
+                "No Tailscale address was detected. "
+                + (report.get("error") or "Install Tailscale and log in first.")
+            )
+
+    decision = evaluate_bind(
+        bind_host,
+        allow_network=allow_network,
+        tailscale_only=tailscale_bind
+        or bool(getattr(config.nico, "remote_tailscale_only", False)),
+    )
+    if not decision.allowed:
+        raise click.ClickException(decision.reason)
+    if decision.warning:
+        click.echo(f"Warning: {decision.warning}")
 
     chat = NicoMobileChat(config)
-    server = create_mobile_server(chat, pairing, host=host, port=port)
+    devices = DeviceRegistry(config=config)
+    server = create_mobile_server(
+        chat, pairing, host=decision.host, port=port, devices=devices
+    )
     click.echo("NICO mobile is running.")
     click.echo(f"  On this computer: http://127.0.0.1:{port}/m/")
-    if not is_loopback_host(host):
-        address = _lan_address()
-        if address:
-            click.echo(f"  From your phone:  http://{address}:{port}/m/")
-        click.echo("  The pairing code is required; traffic is plain HTTP.")
-        click.echo(
-            "  For access outside this network, wait for `nico mobile` over "
-            "Tailscale (Phase 14)."
-        )
+    if decision.kind != "loopback":
+        click.echo(f"  Reachable on:     http://{decision.host}:{port}/m/")
+        if decision.kind == "lan" and not tailscale_bind:
+            address = _lan_address()
+            if address and address != decision.host:
+                click.echo(f"  This machine's LAN IP: http://{address}:{port}/m/")
+        click.echo("  The pairing code or a device token is required; plain HTTP.")
+    click.echo(f"  Active device tokens: {devices.count()}")
     click.echo("Press Ctrl+C to stop.")
     try:
         server.serve_forever()
@@ -206,6 +251,7 @@ def mobile_web(host: str, port: int, allow_network: bool) -> None:
     finally:
         server.shutdown()
         server.server_close()
+        devices.close()
         chat.close()
 
 

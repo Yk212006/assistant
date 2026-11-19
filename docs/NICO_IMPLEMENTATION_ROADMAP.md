@@ -81,7 +81,8 @@ store → list → recall → export → backup → purge → restore.
 
 Not done: embedding-backed retrieval is available only when a caller injects a
 semantic scorer (the native memory backend cannot be built on this host), and
-memory contents are not yet encrypted at rest (Phase 14).
+memory contents are not yet encrypted at rest (Phase 14 encrypts backups,
+not the live database).
 
 ## Phase 4 — Voice and audio  ✅ complete (local surface)
 
@@ -553,14 +554,47 @@ returned the `/status` and `/approvals` replies.
 Not done: no native iOS/Android app; the WhatsApp bridge was exercised through
 the real policy, chat and reply code with a stub Baileys channel because no
 phone was linked. LAN access needs `nico mobile web --allow-network` and is
-plain HTTP until Phase 14 adds Tailscale. A model turn whose tool needs
+plain HTTP even on a tailnet (Phase 14 restricts where NICO binds, not how
+the transport is encrypted). A model turn whose tool needs
 approval returns the approval requirement in the reply instead of blocking the
 turn.
 
-## Phase 14 — Remote access, backup, reliability
+## Phase 14 — Remote access, backup, reliability  ✅ complete (local surface)
 
-Plan: Tailscale-only binding, device auth, encrypted SQLite/config backups with
-a tested restore, crash recovery.
+Implemented:
+
+* `nico/remote.py` — `evaluate_bind` refuses wildcard and LAN binds unless
+  they were requested, accepts a tailnet address only when Tailscale reports
+  it, and enforces `remote_tailscale_only`; `tailscale_report` reads
+  `tailscale status --json` and says "not installed" rather than inventing a
+  private network; `DeviceRegistry` issues one revocable SHA-256-digest token
+  per device, and the mobile web API accepts either a device token or the
+  pairing code;
+* `nico mobile web --tailscale` binds the detected tailnet IPv4 and refuses
+  when none exists; `nico remote status|check|devices {list,issue,revoke}`
+  exposes the policy without opening a listener;
+* `nico/backup.py` — encrypted state archives: consistent SQLite snapshots
+  (backup API), a hashed ZIP manifest, AES-256-GCM under a scrypt-derived key
+  when a passphrase file is supplied, Windows DPAPI otherwise, and a restore
+  that decrypts, verifies every hash, refuses to overwrite without `--force`,
+  drops stale `-wal`/`-shm` files and re-hashes what it wrote;
+* `nico backup create|inspect|verify|restore`.
+
+Evidence on this machine: `remote status` reported "not installed" and the
+real local addresses; wildcard and LAN-without-opt-in binds were refused while
+loopback and a tailnet address were allowed; a device token authenticated a
+chat turn through real Ollama, was revoked, and then got 401 while the pairing
+code kept working; an AES backup of seven state files was created, inspected,
+verified, restored into a fresh home, and the restored pairing file accepted
+the original code; a DPAPI backup restored the same way; a wrong passphrase and
+a flipped ciphertext byte were both refused with `InvalidTag`; a second restore
+without `--force` was refused.
+
+Not done: Tailscale is not installed on this host, so no live tailnet bind or
+phone-over-Tailscale request was executed; DPAPI archives only open for the
+same Windows user on the same machine; there is still no process sandbox
+(Phase 6's in-process limitation stands); no multi-day soak or network-loss
+drill was run.
 
 ## Phase 15 — Deployment and release
 

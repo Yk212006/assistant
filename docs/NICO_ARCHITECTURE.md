@@ -442,7 +442,26 @@ The gateway remains the authority. Mobile only decides *who may chat and who
 may answer an approval*; every tool call still goes through the same decision
 flow as the CLI.
 
-## 16. Health layer (`openjarvis/nico/health.py`)
+## 16. Remote access and backups (`openjarvis/nico/remote.py`, `backup.py`)
+
+Remote access is a policy problem before it is a networking problem, so the
+policy is testable without a listener or a tailnet.
+
+| Concern | Implementation |
+|---|---|
+| Bind decision | `evaluate_bind` allows loopback always, a Tailscale address when reported, and LAN/wildcard binds only with an explicit opt-in; anything ambiguous is refused with the reason |
+| Tailscale truth | `tailscale_report` parses `tailscale status --json`; a missing CLI is `installed: False` with an install hint, never an assumed private network |
+| Per-device auth | `DeviceRegistry` issues `nico_…` tokens stored as SHA-256 digests with `last_seen`; revoking one leaves the rest working; the web API accepts a device token or the pairing code, and a device token never consumes the pairing lockout budget |
+| Backup format | ZIP payload + hashed manifest (`sha256`, size per file) inside an authenticated container: AES-256-GCM with a scrypt key when a passphrase file is supplied, Windows DPAPI (user scope) otherwise; no plaintext mode exists |
+| Consistent snapshots | SQLite files are copied through `Connection.backup`, so a backup never captures a torn write or a half-checkpointed WAL |
+| Restore contract | Decrypt → verify every hash → refuse traversal names → refuse to overwrite without `--force` → write through a temp file → drop stale `-wal`/`-shm` → re-hash what landed |
+| CLI | `nico remote {status,check,devices}`, `nico mobile web --tailscale`, `nico backup {create,inspect,verify,restore}` |
+
+DPAPI archives are bound to one Windows user on one machine; the portable
+path is a passphrase file with the `security-signing` extra. Both say which
+mode they used, so a backup is never mistaken for something it is not.
+
+## 17. Health layer (`openjarvis/nico/health.py`)
 
 `run_health_checks(config)` returns typed checks (`ok` / `warn` / `fail` /
 `skipped`) for identity, engine locality, model, live Ollama reachability and
@@ -453,7 +472,7 @@ opt-in, and hardware/disk. Missing optional dependencies are reported as
 `skipped`, never as `ok`; the desktop check warns when PowerShell is
 unavailable. `nico health` exits non-zero when a required check fails.
 
-## 17. CLI surface
+## 18. CLI surface
 
 `nico` is a second console script over the same Click group:
 `nico ask`, `nico chat`, `nico model`, `nico memory`, `nico serve`, `nico
@@ -473,9 +492,11 @@ gmail|calendar|drive|tasks …` is the Google surface described in §10, and
 are the home and shopping surfaces described in §13. `nico autonomy
 {add,status,tick,inbox,flush,start}` is the scheduled-autonomy surface
 described in §14. `nico mobile {pair,status,web,whatsapp}` is the phone surface
-described in §15.
+described in §15. `nico remote {status,check,devices}` and `nico backup
+{create,inspect,verify,restore}` are the remote-access and backup surfaces
+described in §16.
 
-## 18. Deliberate non-decisions
+## 19. Deliberate non-decisions
 
 - No second agent runtime, tool registry, memory system or config file.
 - No silent cloud fallback; no weakening of existing guardrails to make an

@@ -594,6 +594,20 @@ class _Handler(BaseHTTPRequestHandler):
                 code="unpaired",
             )
             return False
+        # A per-device token is not a pairing attempt, so it must not consume
+        # the pairing-code lockout budget.
+        devices = getattr(self.server, "devices", None)
+        if code.startswith("nico_") and devices is not None:
+            device = devices.verify(code)
+            if device is not None:
+                self._device = device
+                return True
+            self._error(
+                401,
+                "That device token is unknown or has been revoked.",
+                code="bad-device",
+            )
+            return False
         try:
             if self.server.pairing.verify(code):
                 return True
@@ -679,11 +693,16 @@ class _Handler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
         try:
             if route == "/v1/mobile/status":
+                devices = getattr(self.server, "devices", None)
                 self._json(
                     200,
                     {
                         **chat.status(),
                         "pairing": self.server.pairing.status(),
+                        "devices": devices.count() if devices is not None else 0,
+                        "device_label": getattr(self, "_device", {}).get(
+                            "label", "pairing-code"
+                        ),
                     },
                 )
                 return
@@ -812,9 +831,11 @@ class MobileHTTPServer(ThreadingHTTPServer):
         address: Tuple[str, int],
         chat: NicoMobileChat,
         pairing: Optional[PairingStore] = None,
+        devices: Any = None,
     ) -> None:
         self.chat = chat
         self.pairing = pairing or PairingStore(config=getattr(chat, "config", None))
+        self.devices = devices
         super().__init__(address, _Handler)
 
     @property
@@ -831,9 +852,10 @@ def create_mobile_server(
     *,
     host: str = "127.0.0.1",
     port: int = 8787,
+    devices: Any = None,
 ) -> MobileHTTPServer:
     """Create (but do not start) the mobile app server."""
-    return MobileHTTPServer((host, port), chat, pairing)
+    return MobileHTTPServer((host, port), chat, pairing, devices)
 
 
 def serve_forever(

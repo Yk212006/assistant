@@ -1862,6 +1862,11 @@ class NicoConfig:
     mobile_max_history: int = 20
     mobile_db_path: str = ""
     mobile_pairing_file: str = ""
+    # Remote access and backups. Tailscale-only binds refuse any other
+    # address, and device tokens can be revoked one phone at a time.
+    remote_tailscale_only: bool = False
+    device_registry_file: str = ""
+    backup_dir: str = ""
 
 
 @dataclass

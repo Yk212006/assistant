@@ -102,8 +102,7 @@ def resolve_gateway(config: Any, gateway: Any = None) -> Any:
         built = gateway_from_config(config)
     except Exception as exc:
         raise NicoSchedulerError(
-            "NICO cannot schedule unattended work without a permission "
-            f"gateway: {exc}"
+            f"NICO cannot schedule unattended work without a permission gateway: {exc}"
         ) from exc
     install_default_gateway(built)
     return built
@@ -219,9 +218,7 @@ class NicoTaskScheduler(TaskScheduler):
 
         tools = normalise_tools(kwargs.get("tools", ""))
         if len(tools) > MAX_TASK_TOOLS:
-            raise NicoSchedulerError(
-                f"A task may name at most {MAX_TASK_TOOLS} tools."
-            )
+            raise NicoSchedulerError(f"A task may name at most {MAX_TASK_TOOLS} tools.")
 
         kind, value = _validate_schedule(schedule_type, schedule_value)
 
@@ -410,12 +407,9 @@ class NicoTaskScheduler(TaskScheduler):
         if metadata.get("notify") is False:
             return None
         title = str(
-            metadata.get("notify_title")
-            or f"Scheduled task: {task.prompt[:60]}"
+            metadata.get("notify_title") or f"Scheduled task: {task.prompt[:60]}"
         )[:200]
-        body = (result if success else error) or (
-            "completed" if success else "failed"
-        )
+        body = (result if success else error) or ("completed" if success else "failed")
         body = str(body)[:MAX_NOTIFICATION_CHARS]
 
         now = self._clock()

@@ -219,12 +219,14 @@ BROWSER_TOOLS = {
     "browser",
     "browser_axtree",
     "browser_click",
+    "browser_download",
     "browser_extract",
     "browser_navigate",
     "browser_open",
     "browser_screenshot",
     "browser_search",
     "browser_type",
+    "browser_upload",
     "web_browser",
 }
 GENERIC_NETWORK_TOOLS = {"http_request"}
@@ -232,21 +234,46 @@ WEATHER_TOOLS = {"get_weather"}
 MARKET_DATA_TOOLS = {"fx_macro_data"}
 CHANNEL_OUTBOUND_TOOLS = {"channel_send", "whatsapp_send"}
 GOOGLE_WORKSPACE_TOOLS = {
+    "google_calendar_availability",
+    "google_calendar_create",
+    "google_calendar_delete",
     "google_calendar_respond",
     "google_calendar_search",
     "google_calendar_upcoming",
+    "google_calendar_update",
+    "google_drive_folder",
+    "google_drive_move",
     "google_drive_read",
+    "google_drive_rename",
     "google_drive_search",
+    "google_drive_trash",
+    "google_drive_upload",
     "google_gmail_archive",
+    "google_gmail_draft",
+    "google_gmail_forward",
+    "google_gmail_label",
+    "google_gmail_labels",
+    "google_gmail_reply",
     "google_gmail_search",
+    "google_gmail_send",
     "google_gmail_trash",
+    "google_tasks_create",
+    "google_tasks_delete",
     "google_tasks_list",
+    "google_tasks_lists",
+    "google_tasks_update",
 }
 GITHUB_TOOLS = {
     "github_add_labels",
+    "github_branches",
     "github_close_pull_request",
     "github_comment",
+    "github_commit_files",
+    "github_create_branch",
     "github_create_issue",
+    "github_create_pull_request",
+    "github_create_repository",
+    "github_delete_branch",
     "github_get_issue",
     "github_get_pull_request",
     "github_list_commits",
@@ -255,23 +282,39 @@ GITHUB_TOOLS = {
     "github_list_repositories",
     "github_merge_pull_request",
     "github_pull_request_files",
+    "github_put_file",
     "github_repository",
+    "github_review_pull_request",
     "github_search_issues",
     "github_set_issue_state",
 }
 HOME_ASSISTANT_TOOLS = {
+    "home_assistant_automations",
     "home_assistant_control",
+    "home_assistant_delete_automation",
     "home_assistant_lock",
+    "home_assistant_save_automation",
     "home_assistant_status",
 }
 SHOPPING_TOOLS = {
+    "shopping_cart_plan",
     "shopping_product",
     "shopping_search",
+    "shopping_watch_add",
+    "shopping_watch_check",
+    "shopping_watch_remove",
+    "shopping_watches",
 }
-CONNECTOR_NETWORK_TOOLS = {
-    "digest_collect",
-    "execute_pending_actions",
-} | GOOGLE_WORKSPACE_TOOLS | GITHUB_TOOLS | HOME_ASSISTANT_TOOLS | SHOPPING_TOOLS
+CONNECTOR_NETWORK_TOOLS = (
+    {
+        "digest_collect",
+        "execute_pending_actions",
+    }
+    | GOOGLE_WORKSPACE_TOOLS
+    | GITHUB_TOOLS
+    | HOME_ASSISTANT_TOOLS
+    | SHOPPING_TOOLS
+)
 CLOUD_MEDIA_TOOLS = {"audio_transcribe", "image_generate", "text_to_speech"}
 CLOUD_TTS_BACKENDS = {"cartesia", "elevenlabs", "openai", "openai_tts"}
 # Local knowledge chunks scanned by an inference engine (Deep Research path).

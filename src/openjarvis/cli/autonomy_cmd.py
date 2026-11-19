@@ -189,9 +189,7 @@ def autonomy_tick(ctx: click.Context, dry_run: bool, limit: int) -> None:
     "--all", "show_all", is_flag=True, help="Include delivered notifications."
 )
 @click.option("--limit", type=click.IntRange(1, 200), default=50, show_default=True)
-@click.option(
-    "--json", "as_json", is_flag=True, help="Emit machine-readable JSON."
-)
+@click.option("--json", "as_json", is_flag=True, help="Emit machine-readable JSON.")
 def autonomy_inbox(show_all: bool, limit: int, as_json: bool) -> None:
     """List held (and optionally delivered) notifications."""
     config = _config()
@@ -261,9 +259,7 @@ def autonomy_start(poll_interval: int) -> None:
 
     if recovered:
         click.echo(f"Recovered {len(recovered)} interrupted task(s).")
-    click.echo(
-        f"Autonomy running (poll every {poll_interval}s). Press Ctrl+C to stop."
-    )
+    click.echo(f"Autonomy running (poll every {poll_interval}s). Press Ctrl+C to stop.")
     try:
         while True:
             time.sleep(1)

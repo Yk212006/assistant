@@ -194,9 +194,7 @@ def test_calendar_response_is_limited_to_accept_or_decline() -> None:
     calendar = FakeCalendar()
     service = NicoGoogle({"gcalendar": calendar})
     assert (
-        service.calendar_respond(
-            "gcalendar:evt1", "accept", calendar_id="work"
-        )
+        service.calendar_respond("gcalendar:evt1", "accept", calendar_id="work")
         == "evt1"
     )
     assert calendar.responses == [("accept", "evt1", "work")]
@@ -283,9 +281,7 @@ def test_trash_and_calendar_response_have_their_own_risk_tiers() -> None:
         is RiskLevel.HIGH
     )
     assert (
-        classify_risk(
-            ActionRequest("google_calendar_respond", {}, capabilities=())
-        )
+        classify_risk(ActionRequest("google_calendar_respond", {}, capabilities=()))
         is RiskLevel.MEDIUM
     )
 

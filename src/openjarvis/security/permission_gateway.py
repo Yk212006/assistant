@@ -91,6 +91,10 @@ CAPABILITY_RISK: Dict[str, RiskLevel] = {
     "memory:write": RiskLevel.LOW,
     "desktop:read": RiskLevel.READ_ONLY,
     "desktop:control": RiskLevel.MEDIUM,
+    # Synthetic keyboard/mouse events can drive any foreground application.
+    "desktop:input": RiskLevel.HIGH,
+    "filesystem:read": RiskLevel.READ_ONLY,
+    "filesystem:write": RiskLevel.MEDIUM,
     "screen:capture": RiskLevel.MEDIUM,
     "tool:invoke": RiskLevel.MEDIUM,
     "file:write": RiskLevel.MEDIUM,
@@ -109,12 +113,16 @@ TOOL_RISK: Dict[str, RiskLevel] = {
     "agent_spawn": RiskLevel.HIGH,
     "audio_transcribe": RiskLevel.LOW,
     "browser_click": RiskLevel.MEDIUM,
+    # A download writes a file into an approved directory.
+    "browser_download": RiskLevel.MEDIUM,
     "browser_extract": RiskLevel.LOW,
     "browser_navigate": RiskLevel.LOW,
     # A screenshot writes a file. It is not read-only even though the page
     # contents are only being read.
     "browser_screenshot": RiskLevel.MEDIUM,
     "browser_type": RiskLevel.MEDIUM,
+    # Uploading sends a local file to a third party.
+    "browser_upload": RiskLevel.HIGH,
     "calculator": RiskLevel.READ_ONLY,
     "calendar_search": RiskLevel.READ_ONLY,
     "calendar_upcoming": RiskLevel.READ_ONLY,
@@ -123,9 +131,21 @@ TOOL_RISK: Dict[str, RiskLevel] = {
     "code_interpreter": RiskLevel.HIGH,
     "code_interpreter_docker": RiskLevel.CRITICAL,
     "db_query": RiskLevel.MEDIUM,
+    "desktop_apps": RiskLevel.READ_ONLY,
+    "desktop_clipboard": RiskLevel.MEDIUM,
+    "desktop_file_manage": RiskLevel.HIGH,
+    "desktop_file_read": RiskLevel.READ_ONLY,
+    "desktop_file_search": RiskLevel.READ_ONLY,
+    "desktop_keys": RiskLevel.HIGH,
+    "desktop_launch": RiskLevel.HIGH,
+    "desktop_mouse": RiskLevel.HIGH,
     "desktop_open": RiskLevel.MEDIUM,
+    "desktop_process_stop": RiskLevel.HIGH,
+    "desktop_processes": RiskLevel.READ_ONLY,
     "desktop_screen": RiskLevel.MEDIUM,
     "desktop_system": RiskLevel.READ_ONLY,
+    "desktop_type": RiskLevel.HIGH,
+    "desktop_window": RiskLevel.MEDIUM,
     "desktop_windows": RiskLevel.READ_ONLY,
     "digest_collect": RiskLevel.LOW,
     "docker_shell_exec": RiskLevel.CRITICAL,
@@ -138,9 +158,15 @@ TOOL_RISK: Dict[str, RiskLevel] = {
     "git_log": RiskLevel.READ_ONLY,
     "git_status": RiskLevel.READ_ONLY,
     "github_add_labels": RiskLevel.MEDIUM,
+    "github_branches": RiskLevel.READ_ONLY,
     "github_close_pull_request": RiskLevel.MEDIUM,
     "github_comment": RiskLevel.MEDIUM,
+    "github_commit_files": RiskLevel.HIGH,
+    "github_create_branch": RiskLevel.MEDIUM,
     "github_create_issue": RiskLevel.MEDIUM,
+    "github_create_pull_request": RiskLevel.HIGH,
+    "github_create_repository": RiskLevel.HIGH,
+    "github_delete_branch": RiskLevel.CRITICAL,
     "github_get_issue": RiskLevel.READ_ONLY,
     "github_get_pull_request": RiskLevel.READ_ONLY,
     "github_list_commits": RiskLevel.READ_ONLY,
@@ -150,19 +176,45 @@ TOOL_RISK: Dict[str, RiskLevel] = {
     # Merging changes the base branch and cannot be undone by NICO.
     "github_merge_pull_request": RiskLevel.HIGH,
     "github_pull_request_files": RiskLevel.READ_ONLY,
+    "github_put_file": RiskLevel.HIGH,
     "github_repository": RiskLevel.READ_ONLY,
+    "github_review_pull_request": RiskLevel.MEDIUM,
     "github_search_issues": RiskLevel.READ_ONLY,
     "github_set_issue_state": RiskLevel.MEDIUM,
+    "google_calendar_availability": RiskLevel.READ_ONLY,
+    # Creating, editing or cancelling an event notifies attendees.
+    "google_calendar_create": RiskLevel.HIGH,
+    "google_calendar_delete": RiskLevel.HIGH,
     "google_calendar_respond": RiskLevel.MEDIUM,
     "google_calendar_search": RiskLevel.READ_ONLY,
+    "google_calendar_update": RiskLevel.HIGH,
     "google_calendar_upcoming": RiskLevel.READ_ONLY,
+    "google_drive_folder": RiskLevel.MEDIUM,
+    "google_drive_move": RiskLevel.MEDIUM,
     "google_drive_read": RiskLevel.READ_ONLY,
+    "google_drive_rename": RiskLevel.MEDIUM,
     "google_drive_search": RiskLevel.READ_ONLY,
+    "google_drive_trash": RiskLevel.HIGH,
+    "google_drive_upload": RiskLevel.HIGH,
     "google_gmail_archive": RiskLevel.MEDIUM,
+    "google_gmail_draft": RiskLevel.MEDIUM,
+    "google_gmail_forward": RiskLevel.HIGH,
+    "google_gmail_label": RiskLevel.MEDIUM,
+    "google_gmail_labels": RiskLevel.READ_ONLY,
+    # Sending mail is irreversible and reaches third parties.
+    "google_gmail_reply": RiskLevel.HIGH,
     "google_gmail_search": RiskLevel.READ_ONLY,
+    "google_gmail_send": RiskLevel.HIGH,
     "google_gmail_trash": RiskLevel.HIGH,
+    "google_tasks_create": RiskLevel.MEDIUM,
+    "google_tasks_delete": RiskLevel.HIGH,
     "google_tasks_list": RiskLevel.READ_ONLY,
+    "google_tasks_lists": RiskLevel.READ_ONLY,
+    "google_tasks_update": RiskLevel.MEDIUM,
     "home_assistant_control": RiskLevel.MEDIUM,
+    "home_assistant_automations": RiskLevel.READ_ONLY,
+    "home_assistant_save_automation": RiskLevel.HIGH,
+    "home_assistant_delete_automation": RiskLevel.CRITICAL,
     # Unlocking a door or disarming an alarm is physical access.
     "home_assistant_lock": RiskLevel.HIGH,
     "home_assistant_status": RiskLevel.READ_ONLY,
@@ -186,7 +238,12 @@ TOOL_RISK: Dict[str, RiskLevel] = {
     "schedule_task": RiskLevel.MEDIUM,
     "shell_exec": RiskLevel.HIGH,
     "shopping_product": RiskLevel.READ_ONLY,
+    "shopping_cart_plan": RiskLevel.LOW,
     "shopping_search": RiskLevel.READ_ONLY,
+    "shopping_watch_add": RiskLevel.LOW,
+    "shopping_watch_check": RiskLevel.LOW,
+    "shopping_watch_remove": RiskLevel.LOW,
+    "shopping_watches": RiskLevel.READ_ONLY,
     "skill_manage": RiskLevel.MEDIUM,
     "text_to_speech": RiskLevel.LOW,
     "think": RiskLevel.READ_ONLY,
@@ -790,8 +847,12 @@ class PermissionGateway:
         bus: Any = None,
         store: Optional[GatewayStore] = None,
         clock: Callable[[], float] = time.time,
+        rbac: Any = None,
     ) -> None:
         self._store = store or GatewayStore(db_path)
+        # Role policy is enforced before approval when it is configured. A
+        # permitted role still needs approval for a high-risk action.
+        self._rbac = rbac
         self._auto_approve_max = RiskLevel.parse(
             auto_approve_max_risk, default=RiskLevel.LOW
         )
@@ -820,6 +881,7 @@ class PermissionGateway:
         agent_id: str = "",
         spec: Any = None,
         interactive_approver: Optional[Callable[[str], bool]] = None,
+        subject: str = "",
     ) -> Decision:
         """Authorize one tool dispatch.
 
@@ -835,16 +897,21 @@ class PermissionGateway:
             agent_id=str(agent_id or ""),
             capabilities=capabilities,
         )
-        return self.authorize(request, interactive_approver=interactive_approver)
+        return self.authorize(
+            request,
+            interactive_approver=interactive_approver,
+            subject=subject,
+        )
 
     def authorize(
         self,
         request: ActionRequest,
         *,
         interactive_approver: Optional[Callable[[str], bool]] = None,
+        subject: str = "",
     ) -> Decision:
         try:
-            return self._authorize(request, interactive_approver)
+            return self._authorize(request, interactive_approver, subject)
         except Exception as exc:  # pragma: no cover - defensive, fail closed
             logger.error("Permission gateway failure: %s", exc, exc_info=True)
             return Decision(
@@ -858,8 +925,20 @@ class PermissionGateway:
         self,
         request: ActionRequest,
         interactive_approver: Optional[Callable[[str], bool]],
+        subject: str = "",
     ) -> Decision:
         risk = classify_risk(request)
+        if self._rbac is not None:
+            from openjarvis.nico.rbac import current_subject
+
+            who = str(subject or request.agent_id or current_subject() or "")
+            role_decision = self._rbac.authorize(who, request.tool_name, risk)
+            if not role_decision.allowed:
+                return self._deny(
+                    request,
+                    risk,
+                    f"RBAC: {role_decision.describe()}",
+                )
         fingerprint = request.fingerprint()
         scopes = (
             f"tool:{request.tool_name}",
@@ -937,9 +1016,7 @@ class PermissionGateway:
             risk=risk,
             ttl_seconds=self._ttl,
         )
-        self._audit_decision(
-            request, risk, "approval-required", f"request {record.id}"
-        )
+        self._audit_decision(request, risk, "approval-required", f"request {record.id}")
         return Decision(
             allowed=False,
             risk=risk,
@@ -1133,12 +1210,20 @@ def gateway_from_config(
     db_path = getattr(nico, "approvals_db_path", "") or None
     auto_max = getattr(nico, "auto_approve_max_risk", "low")
     ttl = getattr(nico, "approval_ttl_seconds", 900)
+    try:
+        from openjarvis.nico.rbac import rbac_from_config
+
+        rbac = rbac_from_config(config)
+    except Exception:  # pragma: no cover - policy file is optional
+        logger.debug("RBAC policy unavailable", exc_info=True)
+        rbac = None
     return PermissionGateway(
         db_path=db_path,
         auto_approve_max_risk=RiskLevel.parse(auto_max, default=RiskLevel.LOW),
         approval_ttl_seconds=float(ttl),
         audit_logger=audit_logger,
         bus=bus,
+        rbac=rbac,
     )
 
 

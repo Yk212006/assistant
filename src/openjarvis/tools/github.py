@@ -2,9 +2,10 @@
 
 Each tool maps to a single validated operation in
 :mod:`openjarvis.nico.github`. Reads return bounded JSON documents. Writes are
-limited to a comment, a new issue, an issue state change, labels, closing a
-pull request and merging a pull request; every write requires explicit
-confirmation, and merging is high risk.
+limited to comments, issues, labels, pull-request close/merge/review,
+repository and branch creation, file commits and deleting a non-default
+branch. Every write requires explicit confirmation; repository creation,
+file commits and branch deletion are high or critical risk.
 """
 
 from __future__ import annotations
@@ -33,8 +34,7 @@ def _documents_payload(operation: str, documents: List[Document]) -> str:
             "operation": operation,
             "count": len(documents),
             "items": [
-                document_to_dict(document, content_limit=1500)
-                for document in documents
+                document_to_dict(document, content_limit=1500) for document in documents
             ],
         },
         ensure_ascii=False,
@@ -94,9 +94,7 @@ class _GitHubTool(BaseTool):
             return _error(self.tool_id, exc)
         return ToolResult(
             tool_name=self.tool_id,
-            content=_document_payload(
-                operation, document, content_limit=content_limit
-            ),
+            content=_document_payload(operation, document, content_limit=content_limit),
             success=True,
             metadata={"operation": operation, "count": 1},
         )
@@ -743,6 +741,329 @@ class GitHubMergePullRequestTool(_GitHubTool):
         )
 
 
+class _GitHubActionTool(_GitHubTool):
+    """Shared single-action JSON result."""
+
+    operation = ""
+
+    def _run(self, call: Any) -> ToolResult:
+        try:
+            result = call()
+        except (NicoGitHubError, RuntimeError, ValueError) as exc:
+            return _error(self.tool_id, exc)
+        if hasattr(result, "doc_id"):
+            payload = document_to_dict(result, content_limit=4000)
+        else:
+            payload = result
+        return ToolResult(
+            tool_name=self.tool_id,
+            content=json.dumps(
+                {"operation": self.operation, "status": "ok", "result": payload},
+                ensure_ascii=False,
+            ),
+            success=True,
+            metadata={"operation": self.operation},
+        )
+
+
+@ToolRegistry.register("github_create_repository")
+class GitHubCreateRepositoryTool(_GitHubActionTool):
+    """Create one private repository."""
+
+    tool_id = "github_create_repository"
+    operation = "repo.create"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="Create a GitHub repository for the signed-in user.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "private": {"type": "boolean", "default": True},
+                    "description": {"type": "string"},
+                },
+                "required": ["name"],
+            },
+            category="development",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._github().create_repository(
+                str(params.get("name", "")),
+                private=bool(params.get("private", True)),
+                description=str(params.get("description", "")),
+            )
+        )
+
+
+@ToolRegistry.register("github_branches")
+class GitHubBranchesTool(_GitHubActionTool):
+    """List repository branches."""
+
+    tool_id = "github_branches"
+    operation = "branch.list"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="List branches in one GitHub repository.",
+            parameters={
+                "type": "object",
+                "properties": {"repo": {"type": "string"}},
+                "required": ["repo"],
+            },
+            category="development",
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(lambda: self._github().branches(str(params.get("repo", ""))))
+
+
+@ToolRegistry.register("github_create_branch")
+class GitHubCreateBranchTool(_GitHubActionTool):
+    """Create a branch."""
+
+    tool_id = "github_create_branch"
+    operation = "branch.create"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="Create a branch from another branch's head commit.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "repo": {"type": "string"},
+                    "branch": {"type": "string"},
+                    "from_branch": {"type": "string", "default": "main"},
+                },
+                "required": ["repo", "branch"],
+            },
+            category="development",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._github().create_branch(
+                str(params.get("repo", "")),
+                str(params.get("branch", "")),
+                from_branch=str(params.get("from_branch", "main") or "main"),
+            )
+        )
+
+
+@ToolRegistry.register("github_put_file")
+class GitHubPutFileTool(_GitHubActionTool):
+    """Create or update one file on a branch."""
+
+    tool_id = "github_put_file"
+    operation = "repo.put_file"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "Create or update one UTF-8 text file on a branch with a commit "
+                "message (max 1 MB)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "repo": {"type": "string"},
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                    "message": {"type": "string"},
+                    "branch": {"type": "string", "default": "main"},
+                },
+                "required": ["repo", "path", "content", "message"],
+            },
+            category="development",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._github().put_file(
+                str(params.get("repo", "")),
+                str(params.get("path", "")),
+                params.get("content", ""),
+                message=str(params.get("message", "")),
+                branch=str(params.get("branch", "main") or "main"),
+            )
+        )
+
+
+@ToolRegistry.register("github_commit_files")
+class GitHubCommitFilesTool(_GitHubActionTool):
+    """Write several files in one approved call."""
+
+    tool_id = "github_commit_files"
+    operation = "repo.commit_files"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "Commit up to 20 text files to a branch. `files` maps path to content."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "repo": {"type": "string"},
+                    "branch": {"type": "string", "default": "main"},
+                    "message": {"type": "string"},
+                    "files": {"type": "object"},
+                },
+                "required": ["repo", "branch", "message", "files"],
+            },
+            category="development",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._github().commit_files(
+                str(params.get("repo", "")),
+                str(params.get("branch", "main") or "main"),
+                params.get("files") or {},
+                message=str(params.get("message", "")),
+            )
+        )
+
+
+@ToolRegistry.register("github_create_pull_request")
+class GitHubCreatePullRequestTool(_GitHubActionTool):
+    """Open a pull request."""
+
+    tool_id = "github_create_pull_request"
+    operation = "pr.create"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="Open a pull request from one branch into another.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "repo": {"type": "string"},
+                    "title": {"type": "string"},
+                    "head": {"type": "string"},
+                    "base": {"type": "string", "default": "main"},
+                    "body": {"type": "string"},
+                    "draft": {"type": "boolean", "default": False},
+                },
+                "required": ["repo", "title", "head"],
+            },
+            category="development",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._github().create_pull_request(
+                str(params.get("repo", "")),
+                str(params.get("title", "")),
+                str(params.get("head", "")),
+                base=str(params.get("base", "main") or "main"),
+                body=str(params.get("body", "")),
+                draft=bool(params.get("draft", False)),
+            )
+        )
+
+
+@ToolRegistry.register("github_review_pull_request")
+class GitHubReviewPullRequestTool(_GitHubActionTool):
+    """Submit a pull-request review."""
+
+    tool_id = "github_review_pull_request"
+    operation = "pr.review"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "Submit a pull-request review: APPROVE, REQUEST_CHANGES or COMMENT."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "repo": {"type": "string"},
+                    "number": {"type": "integer"},
+                    "event": {
+                        "type": "string",
+                        "enum": ["APPROVE", "REQUEST_CHANGES", "COMMENT"],
+                    },
+                    "body": {"type": "string"},
+                },
+                "required": ["repo", "number", "event"],
+            },
+            category="development",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._github().review_pull_request(
+                str(params.get("repo", "")),
+                params.get("number"),
+                event=str(params.get("event", "")),
+                body=str(params.get("body", "")),
+            )
+        )
+
+
+@ToolRegistry.register("github_delete_branch")
+class GitHubDeleteBranchTool(_GitHubActionTool):
+    """Delete one non-default branch."""
+
+    tool_id = "github_delete_branch"
+    operation = "branch.delete"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="Delete one non-default branch. This is destructive.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "repo": {"type": "string"},
+                    "branch": {"type": "string"},
+                },
+                "required": ["repo", "branch"],
+            },
+            category="development",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._github().delete_branch(
+                str(params.get("repo", "")), str(params.get("branch", ""))
+            )
+        )
+
+
 # Explicit list makes import-time registration obvious to tests and reviewers.
 GITHUB_TOOL_CLASSES = (
     GitHubListRepositoriesTool,
@@ -760,6 +1081,14 @@ GITHUB_TOOL_CLASSES = (
     GitHubAddLabelsTool,
     GitHubClosePullRequestTool,
     GitHubMergePullRequestTool,
+    GitHubCreateRepositoryTool,
+    GitHubBranchesTool,
+    GitHubCreateBranchTool,
+    GitHubPutFileTool,
+    GitHubCommitFilesTool,
+    GitHubCreatePullRequestTool,
+    GitHubReviewPullRequestTool,
+    GitHubDeleteBranchTool,
 )
 
 
@@ -771,9 +1100,15 @@ def github_tools(service: Optional[NicoGitHub] = None) -> List[BaseTool]:
 __all__ = [
     "GITHUB_TOOL_CLASSES",
     "GitHubAddLabelsTool",
+    "GitHubBranchesTool",
     "GitHubClosePullRequestTool",
     "GitHubCommentTool",
+    "GitHubCommitFilesTool",
+    "GitHubCreateBranchTool",
     "GitHubCreateIssueTool",
+    "GitHubCreatePullRequestTool",
+    "GitHubCreateRepositoryTool",
+    "GitHubDeleteBranchTool",
     "GitHubGetIssueTool",
     "GitHubGetPullRequestTool",
     "GitHubListCommitsTool",
@@ -782,7 +1117,9 @@ __all__ = [
     "GitHubListRepositoriesTool",
     "GitHubMergePullRequestTool",
     "GitHubPullRequestFilesTool",
+    "GitHubPutFileTool",
     "GitHubRepositoryTool",
+    "GitHubReviewPullRequestTool",
     "GitHubSearchIssuesTool",
     "GitHubSetIssueStateTool",
     "github_tools",

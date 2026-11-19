@@ -45,9 +45,7 @@ def test_destructive_command_escalates_to_critical():
 
 def test_destructive_command_only_escalates_for_execution_tools():
     # A read-only tool merely quoting a command string is not execution.
-    risk = classify_risk(
-        ActionRequest("calculator", {"expression": "rm -rf / etc"})
-    )
+    risk = classify_risk(ActionRequest("calculator", {"expression": "rm -rf / etc"}))
     assert risk is RiskLevel.READ_ONLY
 
 
@@ -192,9 +190,10 @@ def test_expired_approval_cannot_be_approved(gateway):
     gateway.store._conn.commit()
     with pytest.raises(ValueError, match="expired"):
         gateway.approve(decision.approval_id)
-    assert gateway.authorize_tool_call(
-        "shell_exec", {"command": "echo hello"}
-    ).allowed is False
+    assert (
+        gateway.authorize_tool_call("shell_exec", {"command": "echo hello"}).allowed
+        is False
+    )
 
 
 def test_critical_risk_requires_confirmation_code(gateway):
@@ -271,9 +270,10 @@ def test_standing_allow_covers_medium_but_not_high(gateway):
     assert gateway.authorize_tool_call(
         "file_write", {"path": "/tmp/x", "content": "hi"}
     ).allowed
-    assert gateway.authorize_tool_call(
-        "shell_exec", {"command": "echo hi"}
-    ).allowed is False
+    assert (
+        gateway.authorize_tool_call("shell_exec", {"command": "echo hi"}).allowed
+        is False
+    )
 
 
 def test_standing_deny_blocks(gateway):

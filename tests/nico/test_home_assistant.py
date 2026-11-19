@@ -72,9 +72,7 @@ class FakeHomeAssistant:
         self.calls.append(("state", entity_id))
         return self.documents[0]
 
-    def call_service(
-        self, domain: str, service: str, data: dict
-    ) -> List[Document]:
+    def call_service(self, domain: str, service: str, data: dict) -> List[Document]:
         self.calls.append(("call_service", domain, service, dict(data)))
         return list(self.documents)
 
@@ -109,9 +107,7 @@ def test_entity_ids_are_validated(bad_entity: str) -> None:
 def test_routine_control_sends_only_validated_fields() -> None:
     fake = FakeHomeAssistant()
     service = NicoHomeAssistant({"home_assistant": fake})
-    service.control(
-        "light.kitchen", "turn_on", {"brightness": 120, "transition": 2}
-    )
+    service.control("light.kitchen", "turn_on", {"brightness": 120, "transition": 2})
     assert fake.calls == [
         (
             "call_service",
@@ -155,9 +151,7 @@ def test_unknown_services_and_payload_fields_are_rejected() -> None:
 def test_payload_values_are_bounded(entity_id: str, service: str, data: dict) -> None:
     fake = FakeHomeAssistant()
     with pytest.raises(NicoHomeAssistantError):
-        NicoHomeAssistant({"home_assistant": fake}).control(
-            entity_id, service, data
-        )
+        NicoHomeAssistant({"home_assistant": fake}).control(entity_id, service, data)
     assert fake.calls == []
 
 
@@ -195,9 +189,7 @@ def test_states_are_filtered_and_bounded() -> None:
 
 
 def test_missing_connection_is_explicit() -> None:
-    service = NicoHomeAssistant(
-        {"home_assistant": FakeHomeAssistant(connected=False)}
-    )
+    service = NicoHomeAssistant({"home_assistant": FakeHomeAssistant(connected=False)})
     with pytest.raises(HomeAssistantNotConnectedError, match="nico home setup"):
         service.states()
 
@@ -253,9 +245,7 @@ def test_approved_control_executes_once(tmp_path) -> None:
         auto_approve_max_risk=RiskLevel.LOW,
     )
     executor = _executor(
-        HomeAssistantControlTool(
-            service=NicoHomeAssistant({"home_assistant": fake})
-        ),
+        HomeAssistantControlTool(service=NicoHomeAssistant({"home_assistant": fake})),
         gateway,
     )
     first = _call(
@@ -288,9 +278,7 @@ def test_lock_is_high_risk_and_needs_its_own_approval(tmp_path) -> None:
         auto_approve_max_risk=RiskLevel.MEDIUM,
     )
     executor = _executor(
-        HomeAssistantLockTool(
-            service=NicoHomeAssistant({"home_assistant": fake})
-        ),
+        HomeAssistantLockTool(service=NicoHomeAssistant({"home_assistant": fake})),
         gateway,
     )
     first = _call(
@@ -314,27 +302,21 @@ def test_lock_is_high_risk_and_needs_its_own_approval(tmp_path) -> None:
 
 def test_risk_tiers_and_confirmation_flags() -> None:
     assert (
-        classify_risk(
-            ActionRequest("home_assistant_status", {}, capabilities=())
-        )
+        classify_risk(ActionRequest("home_assistant_status", {}, capabilities=()))
         is RiskLevel.READ_ONLY
     )
     assert (
-        classify_risk(
-            ActionRequest("home_assistant_control", {}, capabilities=())
-        )
+        classify_risk(ActionRequest("home_assistant_control", {}, capabilities=()))
         is RiskLevel.MEDIUM
     )
     assert (
-        classify_risk(
-            ActionRequest("home_assistant_lock", {}, capabilities=())
-        )
+        classify_risk(ActionRequest("home_assistant_lock", {}, capabilities=()))
         is RiskLevel.HIGH
     )
     for tool_class in HOME_ASSISTANT_TOOL_CLASSES:
         spec = tool_class().spec
         assert spec.requires_confirmation is (
-            spec.name != "home_assistant_status"
+            spec.name not in {"home_assistant_status", "home_assistant_automations"}
         )
 
 
@@ -358,9 +340,7 @@ def test_home_assistant_output_is_external_and_injection_fenced() -> None:
     ]
     result = _call(
         _executor(
-            HomeAssistantStatusTool(
-                service=NicoHomeAssistant({"home_assistant": fake})
-            )
+            HomeAssistantStatusTool(service=NicoHomeAssistant({"home_assistant": fake}))
         ),
         "home_assistant_status",
         {},

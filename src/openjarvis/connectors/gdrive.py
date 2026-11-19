@@ -7,6 +7,7 @@ to make them trivially mockable in tests.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -31,6 +32,7 @@ from openjarvis.tools._stubs import ToolSpec
 # ---------------------------------------------------------------------------
 
 _GDRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
+_GDRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3"
 _GDRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 _DEFAULT_CREDENTIALS_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "gdrive.json")
 
@@ -138,6 +140,74 @@ def _gdrive_api_export(token: str, file_id: str, mime_type: str) -> str:
     )
     resp.raise_for_status()
     return resp.text
+
+
+def _gdrive_api_upload(
+    token: str,
+    name: str,
+    mime_type: str,
+    content: bytes,
+    *,
+    parent_id: str = "",
+) -> Dict[str, Any]:
+    """Create one Drive file with a multipart upload."""
+    metadata: Dict[str, Any] = {"name": name, "mimeType": mime_type}
+    if parent_id:
+        metadata["parents"] = [parent_id]
+    boundary = "nico-drive-upload-boundary"
+    body = b"".join(
+        [
+            f"--{boundary}\r\n".encode("ascii"),
+            b"Content-Type: application/json; charset=UTF-8\r\n\r\n",
+            json.dumps(metadata).encode("utf-8"),
+            b"\r\n",
+            f"--{boundary}\r\n".encode("ascii"),
+            f"Content-Type: {mime_type}\r\n\r\n".encode("ascii"),
+            content,
+            b"\r\n",
+            f"--{boundary}--".encode("ascii"),
+        ]
+    )
+    resp = httpx.post(
+        f"{_GDRIVE_UPLOAD_BASE}/files",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": f"multipart/related; boundary={boundary}",
+        },
+        params={
+            "uploadType": "multipart",
+            "fields": "id,name,mimeType,parents,webViewLink",
+        },
+        content=body,
+        timeout=60.0,
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _gdrive_api_patch_metadata(
+    token: str,
+    file_id: str,
+    body: Dict[str, Any],
+    *,
+    add_parents: str = "",
+    remove_parents: str = "",
+) -> Dict[str, Any]:
+    """Patch a Drive file's metadata or parents."""
+    params: Dict[str, str] = {"fields": "id,name,mimeType,parents,trashed"}
+    if add_parents:
+        params["addParents"] = add_parents
+    if remove_parents:
+        params["removeParents"] = remove_parents
+    resp = httpx.patch(
+        f"{_GDRIVE_API_BASE}/files/{file_id}",
+        headers={"Authorization": f"Bearer {token}"},
+        params=params,
+        json=body,
+        timeout=30.0,
+    )
+    resp.raise_for_status()
+    return resp.json()
 
 
 def _gdrive_api_get_file(token: str, file_id: str) -> Dict[str, Any]:
@@ -453,6 +523,84 @@ class GDriveConnector(BaseConnector):
                 "description": file_meta.get("description", ""),
             },
         )
+
+    def upload_file(
+        self,
+        name: str,
+        content: bytes,
+        *,
+        mime_type: str = "application/octet-stream",
+        parent_id: str = "",
+    ) -> Dict[str, Any]:
+        """Upload one new file to Drive (optionally into a folder)."""
+        cleaned = str(name or "").strip()
+        if not cleaned or any(char in cleaned for char in "\r\n\x00/"):
+            raise ValueError("A plain file name is required")
+        if not content:
+            raise ValueError("Uploaded content is empty")
+        return call_with_refresh(
+            _gdrive_api_upload,
+            self._credentials_path,
+            cleaned,
+            mime_type,
+            content,
+            parent_id=parent_id or "",
+        )
+
+    def create_folder(self, name: str, *, parent_id: str = "") -> Dict[str, Any]:
+        """Create one Drive folder."""
+        cleaned = str(name or "").strip()
+        if not cleaned or any(char in cleaned for char in "\r\n\x00/"):
+            raise ValueError("A plain folder name is required")
+        return call_with_refresh(
+            _gdrive_api_upload,
+            self._credentials_path,
+            cleaned,
+            "application/vnd.google-apps.folder",
+            b"",
+            parent_id=parent_id or "",
+        )
+
+    def rename_file(self, file_id: str, new_name: str) -> Dict[str, Any]:
+        """Rename one Drive file or folder."""
+        cleaned = str(new_name or "").strip()
+        if not cleaned or any(char in cleaned for char in "\r\n\x00/"):
+            raise ValueError("A plain file name is required")
+        return call_with_refresh(
+            _gdrive_api_patch_metadata,
+            self._credentials_path,
+            str(file_id),
+            {"name": cleaned},
+        )
+
+    def move_file(
+        self,
+        file_id: str,
+        new_parent_id: str,
+        *,
+        old_parent_id: str = "",
+    ) -> Dict[str, Any]:
+        """Move a file to another folder."""
+        if not str(new_parent_id or "").strip():
+            raise ValueError("A destination folder id is required")
+        return call_with_refresh(
+            _gdrive_api_patch_metadata,
+            self._credentials_path,
+            str(file_id),
+            {},
+            add_parents=str(new_parent_id),
+            remove_parents=str(old_parent_id or ""),
+        )
+
+    def trash_file(self, file_id: str) -> str:
+        """Move one Drive file to the trash (recoverable)."""
+        call_with_refresh(
+            _gdrive_api_patch_metadata,
+            self._credentials_path,
+            str(file_id),
+            {"trashed": True},
+        )
+        return str(file_id)
 
     # ------------------------------------------------------------------
     # MCP tools

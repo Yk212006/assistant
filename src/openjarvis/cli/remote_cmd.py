@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Optional
 
 import click
 
@@ -57,14 +57,10 @@ def remote_status_cmd(as_json: bool) -> None:
         + ("required" if payload["tailscale_only"] else "optional")
     )
     click.echo(
-        "Local addresses: "
-        + (", ".join(payload["local_addresses"]) or "none detected")
+        "Local addresses: " + (", ".join(payload["local_addresses"]) or "none detected")
     )
     pairing = payload["pairing"]
-    click.echo(
-        "Mobile pairing: "
-        + ("paired" if pairing["paired"] else "not paired")
-    )
+    click.echo("Mobile pairing: " + ("paired" if pairing["paired"] else "not paired"))
     devices = payload["devices"]
     click.echo(f"Device tokens: {payload['active_devices']} active")
     for device in devices:
@@ -177,6 +173,61 @@ def devices_revoke(device_id: str) -> None:
             "list` to see them."
         )
     click.echo(f"Revoked device {device_id}. Its next request will be refused.")
+
+
+@remote.group("tls")
+def tls_group() -> None:
+    """Create or inspect the HTTPS certificate used by the mobile server."""
+
+
+@tls_group.command("generate")
+@click.option("--out-dir", default=None, help="Directory for cert.pem and key.pem.")
+@click.option("--host", "hosts", multiple=True, help="DNS name or IP for the SAN.")
+@click.option("--force", is_flag=True)
+def tls_generate(out_dir: Optional[str], hosts: tuple[str, ...], force: bool) -> None:
+    """Generate a self-signed certificate for this machine."""
+    from pathlib import Path
+
+    from openjarvis.nico.tls import TlsError, create_self_signed
+
+    target = Path(out_dir).expanduser() if out_dir else None
+    if target is None:
+        click.echo(
+            "Give --out-dir so the certificate lands where you can inspect it.",
+            err=True,
+        )
+        raise SystemExit(1)
+    names = list(hosts) or ["localhost", "127.0.0.1", "::1"]
+    try:
+        result = create_self_signed(
+            target / "cert.pem", target / "key.pem", hosts=names, force=force
+        )
+    except TlsError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Certificate: {result['cert_file']}")
+    click.echo(f"Key:         {result['key_file']}")
+    click.echo(
+        "Set nico.tls_cert_file and nico.tls_key_file to these paths, then "
+        "restart the mobile server. Devices must trust this certificate."
+    )
+
+
+@tls_group.command("show")
+@click.argument("cert_file", required=False, type=click.Path())
+def tls_show(cert_file: Optional[str]) -> None:
+    """Show the configured certificate's names and validity."""
+    from openjarvis.nico.tls import TlsError, describe_certificate
+
+    path = cert_file or str(getattr(_config().nico, "tls_cert_file", "") or "")
+    if not path:
+        raise click.ClickException(
+            "No certificate given and nico.tls_cert_file is empty."
+        )
+    try:
+        info = describe_certificate(path)
+    except TlsError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(info, indent=2))
 
 
 __all__ = ["remote"]

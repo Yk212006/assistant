@@ -156,9 +156,7 @@ def test_metadata_is_read_through_a_telemetry_wrapper(tmp_path, monkeypatch):
         return _Response({"models": []})
 
     monkeypatch.setattr(httpx_module, "get", _fake_get)
-    manager = NicoModelManager(
-        config, engine=wrapped, gateway=_gateway(tmp_path)
-    )
+    manager = NicoModelManager(config, engine=wrapped, gateway=_gateway(tmp_path))
     status = manager.status("gemma4:12b")
     assert status.size_gb == pytest.approx(7.04, rel=0.01)
     assert status.fits is False
@@ -235,9 +233,7 @@ def test_approved_pull_downloads_and_verifies(tmp_path, monkeypatch):
         gateway.close()
 
 
-def test_switch_requires_approval_and_persists_both_defaults(
-    tmp_path, monkeypatch
-):
+def test_switch_requires_approval_and_persists_both_defaults(tmp_path, monkeypatch):
     config_path = tmp_path / "config.toml"
     config_path.write_text(
         '[engine]\ndefault = "ollama"\n\n[nico]\nenabled = true\n\n'
@@ -245,9 +241,7 @@ def test_switch_requires_approval_and_persists_both_defaults(
         encoding="utf-8",
     )
     monkeypatch.setenv("OPENJARVIS_CONFIG", str(config_path))
-    config, engine = _config(
-        models=["qwen3.5:2b", "qwen3.5:4b"], active="qwen3.5:2b"
-    )
+    config, engine = _config(models=["qwen3.5:2b", "qwen3.5:4b"], active="qwen3.5:2b")
     gateway = _gateway(tmp_path)
     manager = NicoModelManager(config, engine=engine, gateway=gateway)
     try:
@@ -287,9 +281,7 @@ def test_agents_refuse_a_missing_model_when_nico_is_active(monkeypatch):
     from openjarvis.agents.orchestrator import OrchestratorAgent
 
     config, engine = _config(models=["qwen3.5:2b"], active="qwen3.5:2b")
-    monkeypatch.setattr(
-        "openjarvis.agents._stubs.load_config", lambda: config
-    )
+    monkeypatch.setattr("openjarvis.agents._stubs.load_config", lambda: config)
     with pytest.raises(NicoModelNotInstalled):
         OrchestratorAgent(engine, "qwen3.5:4b").run("hello")
     with pytest.raises(NicoModelNotInstalled):
@@ -301,9 +293,7 @@ def test_agents_run_when_the_local_model_is_ready(monkeypatch):
     from openjarvis.agents.orchestrator import OrchestratorAgent
 
     config, engine = _config(models=["qwen3.5:4b"], active="qwen3.5:4b")
-    monkeypatch.setattr(
-        "openjarvis.agents._stubs.load_config", lambda: config
-    )
+    monkeypatch.setattr("openjarvis.agents._stubs.load_config", lambda: config)
     assert OrchestratorAgent(engine, "qwen3.5:4b").run("hello").content == "done"
     assert NativeReActAgent(engine, "qwen3.5:4b").run("hello").content == "done"
 

@@ -169,6 +169,53 @@ def _gmail_api_modify_message(
     resp.raise_for_status()
 
 
+def _gmail_encode_raw(message: Any) -> str:
+    """Return a Gmail-compatible base64url encoded RFC 2822 message."""
+    import base64
+
+    return base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
+
+
+def _gmail_api_send_message(
+    token: str, raw: str, *, thread_id: str = ""
+) -> Dict[str, Any]:
+    """Send a pre-built RFC 2822 message via ``messages.send``."""
+    body: Dict[str, Any] = {"raw": raw}
+    if thread_id:
+        body["threadId"] = thread_id
+    resp = httpx.post(
+        f"{_GMAIL_API_BASE}/messages/send",
+        headers={"Authorization": f"Bearer {token}"},
+        json=body,
+        timeout=30.0,
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _gmail_api_create_draft(token: str, raw: str) -> Dict[str, Any]:
+    """Create a draft from a pre-built RFC 2822 message."""
+    resp = httpx.post(
+        f"{_GMAIL_API_BASE}/drafts",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"message": {"raw": raw}},
+        timeout=30.0,
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _gmail_api_list_labels(token: str) -> List[Dict[str, Any]]:
+    """List mailbox labels."""
+    resp = httpx.get(
+        f"{_GMAIL_API_BASE}/labels",
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=30.0,
+    )
+    resp.raise_for_status()
+    return list(resp.json().get("labels", []) or [])
+
+
 def _gmail_api_get_message(token: str, msg_id: str) -> Dict[str, Any]:
     """Fetch a single Gmail message by ID (``full`` format).
 
@@ -605,6 +652,101 @@ class GmailConnector(BaseConnector):
         self._call_with_refresh(
             _gmail_api_modify_message, msg_id, remove_labels=["INBOX"]
         )
+
+    def get_message(self, msg_id: str) -> Dict[str, Any]:
+        """Return one full Gmail message resource."""
+        return self._call_with_refresh(_gmail_api_get_message, msg_id)
+
+    def list_labels(self) -> List[Dict[str, Any]]:
+        """Return the mailbox's labels (system and user)."""
+        return self._call_with_refresh(_gmail_api_list_labels)
+
+    def add_label(self, msg_id: str, label_id: str) -> None:
+        """Add one label to a message."""
+        self._call_with_refresh(
+            _gmail_api_modify_message, msg_id, add_labels=[label_id]
+        )
+
+    def remove_label(self, msg_id: str, label_id: str) -> None:
+        """Remove one label from a message."""
+        self._call_with_refresh(
+            _gmail_api_modify_message, msg_id, remove_labels=[label_id]
+        )
+
+    def send_message(
+        self,
+        to: List[str],
+        subject: str,
+        body: str,
+        *,
+        cc: Optional[List[str]] = None,
+        bcc: Optional[List[str]] = None,
+        html: bool = False,
+        thread_id: str = "",
+        in_reply_to: str = "",
+    ) -> Dict[str, Any]:
+        """Send one plain-text or HTML email through the Gmail API.
+
+        Header values are validated by the NICO layer before they reach this
+        method; this method still refuses CR/LF in every header so a caller
+        cannot inject extra headers.
+        """
+        from email.message import EmailMessage
+
+        message = EmailMessage()
+        message["To"] = ", ".join(to)
+        if cc:
+            message["Cc"] = ", ".join(cc)
+        if bcc:
+            message["Bcc"] = ", ".join(bcc)
+        message["Subject"] = subject
+        if in_reply_to:
+            message["In-Reply-To"] = in_reply_to
+            message["References"] = in_reply_to
+        for header in ("To", "Cc", "Bcc", "Subject", "In-Reply-To", "References"):
+            value = message.get(header)
+            if value and ("\r" in str(value) or "\n" in str(value)):
+                raise ValueError(f"Header injection refused in {header}")
+        if html:
+            message.set_content("This message contains HTML.")
+            message.add_alternative(body, subtype="html")
+        else:
+            message.set_content(body)
+        raw = _gmail_encode_raw(message)
+        return self._call_with_refresh(
+            _gmail_api_send_message, raw, thread_id=thread_id
+        )
+
+    def create_draft(
+        self,
+        to: List[str],
+        subject: str,
+        body: str,
+        *,
+        cc: Optional[List[str]] = None,
+        bcc: Optional[List[str]] = None,
+        html: bool = False,
+    ) -> Dict[str, Any]:
+        """Create (but do not send) one Gmail draft."""
+        from email.message import EmailMessage
+
+        message = EmailMessage()
+        message["To"] = ", ".join(to)
+        if cc:
+            message["Cc"] = ", ".join(cc)
+        if bcc:
+            message["Bcc"] = ", ".join(bcc)
+        message["Subject"] = subject
+        for header in ("To", "Cc", "Bcc", "Subject"):
+            value = message.get(header)
+            if value and ("\r" in str(value) or "\n" in str(value)):
+                raise ValueError(f"Header injection refused in {header}")
+        if html:
+            message.set_content("This message contains HTML.")
+            message.add_alternative(body, subtype="html")
+        else:
+            message.set_content(body)
+        return self._call_with_refresh(_gmail_api_create_draft, _gmail_encode_raw(message))
 
     def search_messages(
         self, query: str, *, max_results: int = 20

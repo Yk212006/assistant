@@ -450,9 +450,7 @@ def chat(
 
         if voice_mode:
             assert voice_session is not None
-            result = read_voice_input(
-                console, voice_session, matcher=voice_matcher
-            )
+            result = read_voice_input(console, voice_session, matcher=voice_matcher)
             if result is VOICE_EXIT:
                 console.print("\n[dim]Goodbye![/dim]")
                 break

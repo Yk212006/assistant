@@ -35,6 +35,29 @@ def _tasks_api_get(
     return resp.json()
 
 
+def _tasks_api_request(
+    token: str,
+    method: str,
+    endpoint: str,
+    *,
+    body: Optional[Dict[str, Any]] = None,
+    params: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Call a Google Tasks API v1 endpoint with a write method."""
+    resp = httpx.request(
+        method,
+        f"{_TASKS_API_BASE}/{endpoint}",
+        headers={"Authorization": f"Bearer {token}"},
+        params=params or {},
+        json=body,
+        timeout=30.0,
+    )
+    resp.raise_for_status()
+    if not resp.content:
+        return {}
+    return resp.json()
+
+
 @ConnectorRegistry.register("google_tasks")
 class GoogleTasksConnector(BaseConnector):
     """Sync tasks from Google Tasks."""
@@ -131,6 +154,94 @@ class GoogleTasksConnector(BaseConnector):
 
     def sync_status(self) -> SyncStatus:
         return self._status
+
+    def list_task_lists(self) -> List[Dict[str, str]]:
+        """Return every task list with its id and title."""
+        response = call_with_refresh(
+            _tasks_api_get, str(self._credentials_path), "users/@me/lists"
+        )
+        return [
+            {"id": str(item.get("id", "")), "title": str(item.get("title", ""))}
+            for item in response.get("items", [])
+            if item.get("id")
+        ]
+
+    def create_task(
+        self,
+        title: str,
+        *,
+        notes: str = "",
+        due: str = "",
+        task_list: str = "@default",
+    ) -> Dict[str, Any]:
+        """Create one task in a list (``@default`` is the primary list)."""
+        cleaned = str(title or "").strip()
+        if not cleaned:
+            raise ValueError("A task title is required")
+        body: Dict[str, Any] = {"title": cleaned}
+        if notes:
+            body["notes"] = str(notes)
+        if due:
+            body["due"] = str(due)
+        return call_with_refresh(
+            _tasks_api_request,
+            str(self._credentials_path),
+            "POST",
+            f"lists/{task_list or '@default'}/tasks",
+            body=body,
+        )
+
+    def update_task(
+        self,
+        task_id: str,
+        *,
+        task_list: str = "@default",
+        title: Optional[str] = None,
+        notes: Optional[str] = None,
+        due: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Patch the supplied fields on one task."""
+        body: Dict[str, Any] = {}
+        if title is not None:
+            body["title"] = str(title).strip()
+        if notes is not None:
+            body["notes"] = str(notes)
+        if due is not None:
+            body["due"] = str(due)
+        if status is not None:
+            if status not in {"needsAction", "completed"}:
+                raise ValueError("Task status must be needsAction or completed")
+            body["status"] = status
+        if not body:
+            raise ValueError("No task fields to update")
+        return call_with_refresh(
+            _tasks_api_request,
+            str(self._credentials_path),
+            "PATCH",
+            f"lists/{task_list or '@default'}/tasks/{task_id}",
+            body=body,
+        )
+
+    def complete_task(
+        self, task_id: str, *, task_list: str = "@default", completed: bool = True
+    ) -> Dict[str, Any]:
+        """Mark one task complete or reopen it."""
+        return self.update_task(
+            task_id,
+            task_list=task_list,
+            status="completed" if completed else "needsAction",
+        )
+
+    def delete_task(self, task_id: str, *, task_list: str = "@default") -> str:
+        """Delete one task permanently."""
+        call_with_refresh(
+            _tasks_api_request,
+            str(self._credentials_path),
+            "DELETE",
+            f"lists/{task_list or '@default'}/tasks/{task_id}",
+        )
+        return str(task_id)
 
     def list_tasks(
         self,

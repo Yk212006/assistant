@@ -104,9 +104,7 @@ def test_research_can_fetch_source_excerpts(monkeypatch):
         "openjarvis.tools.web_search.WebSearchTool._fetch_url",
         lambda _self, _url, max_chars=1800: "extracted page text",
     )
-    report = NicoResearch(max_results=2, max_sources=2).run(
-        "query", fetch_sources=True
-    )
+    report = NicoResearch(max_results=2, max_sources=2).run("query", fetch_sources=True)
     assert [source.excerpt for source in report.sources] == [
         "extracted page text",
         "extracted page text",

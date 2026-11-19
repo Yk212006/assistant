@@ -95,6 +95,10 @@ class BrowserGuard:
 
     blocked_requests: List[Dict[str, str]] = field(default_factory=list)
     blocked_downloads: List[str] = field(default_factory=list)
+    #: Downloads are cancelled unless an approved download tool explicitly
+    #: opens this gate for the duration of one save.
+    allow_downloads: bool = False
+    downloads: List[Dict[str, str]] = field(default_factory=list)
     _host_cache: Dict[str, Optional[str]] = field(default_factory=dict)
 
     def install(self, page: Any) -> "BrowserGuard":
@@ -127,6 +131,17 @@ class BrowserGuard:
     def _on_download(self, download: Any) -> None:
         try:
             url = str(getattr(download, "url", "") or "")
+            if self.allow_downloads:
+                if len(self.downloads) < _MAX_REPORTED_BLOCKS:
+                    self.downloads.append(
+                        {
+                            "url": url,
+                            "filename": str(
+                                getattr(download, "suggested_filename", "") or ""
+                            ),
+                        }
+                    )
+                return
             self.blocked_downloads.append(url)
             download.cancel()
         except Exception:  # pragma: no cover - browser-dependent
@@ -161,6 +176,9 @@ class BrowserGuard:
             "blocked_requests": list(self.blocked_requests),
             "blocked_download_count": len(self.blocked_downloads),
             "blocked_downloads": list(self.blocked_downloads[:_MAX_REPORTED_BLOCKS]),
+            "allowed_download_count": len(self.downloads),
+            "allowed_downloads": list(self.downloads[:_MAX_REPORTED_BLOCKS]),
+            "downloads_allowed_now": self.allow_downloads,
         }
 
 

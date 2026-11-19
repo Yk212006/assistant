@@ -302,9 +302,7 @@ def test_once_schedule_is_normalised_to_utc(store, gateway):
     scheduler = NicoTaskScheduler(
         store, FakeSystem(), config=_config(), gateway=gateway
     )
-    task = scheduler.create_task(
-        "report", "once", "2030-01-01T00:00:00", tools="think"
-    )
+    task = scheduler.create_task("report", "once", "2030-01-01T00:00:00", tools="think")
     assert task.schedule_value.endswith("+00:00")
 
 
@@ -321,9 +319,7 @@ def test_create_task_refuses_without_a_gateway(store):
 
 def test_tick_runs_a_due_task_and_reschedules(store, gateway):
     system = FakeSystem("report ready")
-    scheduler = NicoTaskScheduler(
-        store, system, config=_config(), gateway=gateway
-    )
+    scheduler = NicoTaskScheduler(store, system, config=_config(), gateway=gateway)
     _insert(store, tools="think")
 
     outcomes = scheduler.tick()
@@ -344,9 +340,7 @@ def test_tick_runs_a_due_task_and_reschedules(store, gateway):
 
 def test_tick_records_a_failed_run(store, gateway):
     system = FakeSystem(error=RuntimeError("ollama is down"))
-    scheduler = NicoTaskScheduler(
-        store, system, config=_config(), gateway=gateway
-    )
+    scheduler = NicoTaskScheduler(store, system, config=_config(), gateway=gateway)
     _insert(store, tools="think")
 
     outcomes = scheduler.tick()
@@ -362,9 +356,7 @@ def test_tick_records_a_failed_run(store, gateway):
 
 def test_structured_results_are_logged_as_json(store, gateway):
     system = FakeSystem({"answer": "ready", "tokens": 3})
-    scheduler = NicoTaskScheduler(
-        store, system, config=_config(), gateway=gateway
-    )
+    scheduler = NicoTaskScheduler(store, system, config=_config(), gateway=gateway)
     _insert(store, tools="think")
 
     outcomes = scheduler.tick()
@@ -386,9 +378,7 @@ def test_tick_without_a_system_marks_a_dry_run(store, gateway):
 
 def test_blocked_task_is_paused_and_never_reaches_the_system(store, gateway):
     system = FakeSystem()
-    scheduler = NicoTaskScheduler(
-        store, system, config=_config(), gateway=gateway
-    )
+    scheduler = NicoTaskScheduler(store, system, config=_config(), gateway=gateway)
     _insert(store, tools="home_assistant_control")
 
     outcomes = scheduler.tick()
@@ -422,9 +412,7 @@ def test_blocked_task_without_a_gateway_is_paused(store):
 
 def test_dry_run_tick_does_not_execute_or_log(store, gateway):
     system = FakeSystem()
-    scheduler = NicoTaskScheduler(
-        store, system, config=_config(), gateway=gateway
-    )
+    scheduler = NicoTaskScheduler(store, system, config=_config(), gateway=gateway)
     _insert(store, tools="think")
 
     outcomes = scheduler.tick(dry_run=True)
@@ -441,15 +429,11 @@ def test_resumed_task_runs_once_the_tier_allows_it(store, tmp_path):
     high = _gateway(tmp_path, RiskLevel.HIGH)
     try:
         system = FakeSystem("unlocked")
-        blocking = NicoTaskScheduler(
-            store, system, config=_config(), gateway=low
-        )
+        blocking = NicoTaskScheduler(store, system, config=_config(), gateway=low)
         _insert(store, tools="shell_exec")
         assert blocking.tick()[0].status == "paused"
 
-        relaxed = NicoTaskScheduler(
-            store, system, config=_config(), gateway=high
-        )
+        relaxed = NicoTaskScheduler(store, system, config=_config(), gateway=high)
         relaxed.resume_task("t1")
         row = store.get_task("t1")
         row["next_run"] = datetime.now(timezone.utc).isoformat()
@@ -538,9 +522,7 @@ def test_notification_decision_holds_during_quiet_hours():
     )
     assert decision.deliver is False
     assert decision.quiet is True
-    assert decision.deliver_after == datetime(
-        2026, 1, 2, 7, 0, tzinfo=timezone.utc
-    )
+    assert decision.deliver_after == datetime(2026, 1, 2, 7, 0, tzinfo=timezone.utc)
 
 
 # ---------------------------------------------------------------------------
@@ -580,9 +562,9 @@ def test_notification_is_held_overnight_then_delivered(store, gateway):
     assert delivered[0][0].startswith("Scheduled task")
     assert delivered[0][1] == "nightly report"
     assert store.list_deferred_notifications() == []
-    assert scheduler.deliver_due(
-        now=datetime(2026, 1, 2, 8, 0, tzinfo=timezone.utc)
-    ) == []
+    assert (
+        scheduler.deliver_due(now=datetime(2026, 1, 2, 8, 0, tzinfo=timezone.utc)) == []
+    )
 
 
 def test_notification_is_immediate_outside_quiet_hours(store, gateway):
@@ -695,9 +677,7 @@ def test_recover_returns_interrupted_tasks_to_the_queue(store, gateway):
     )
     _insert(store, status="running", next_run=None)
 
-    recovered = scheduler.recover(
-        now=datetime(2026, 1, 1, 9, 0, tzinfo=timezone.utc)
-    )
+    recovered = scheduler.recover(now=datetime(2026, 1, 1, 9, 0, tzinfo=timezone.utc))
 
     assert recovered == ["t1"]
     row = store.get_task("t1")
@@ -709,9 +689,7 @@ def test_recover_returns_interrupted_tasks_to_the_queue(store, gateway):
 
 def test_tick_recovers_a_crashed_run_before_polling(store, gateway):
     system = FakeSystem("recovered")
-    scheduler = NicoTaskScheduler(
-        store, system, config=_config(), gateway=gateway
-    )
+    scheduler = NicoTaskScheduler(store, system, config=_config(), gateway=gateway)
     _insert(store, tools="think", status="running", next_run=None)
 
     outcomes = scheduler.tick()

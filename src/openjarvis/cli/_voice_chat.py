@@ -273,7 +273,7 @@ def record_voice(
             if not heard.matched:
                 console.print(
                     "[dim]Ignored — that was not addressed to "
-                    f'\"{_terminal_safe_text(matcher.wake_word)}\".[/dim]'
+                    f'"{_terminal_safe_text(matcher.wake_word)}".[/dim]'
                 )
                 return None
             text = heard.command

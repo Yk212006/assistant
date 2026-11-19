@@ -65,9 +65,7 @@ def _render(result: Any, *, as_json: bool) -> None:
     )
     for index, item in enumerate(items, start=1):
         metadata = item.get("metadata") or {}
-        click.echo(
-            f"\n[{index}] {item.get('title') or metadata.get('entity_id')}"
-        )
+        click.echo(f"\n[{index}] {item.get('title') or metadata.get('entity_id')}")
         click.echo(f"    entity: {metadata.get('entity_id')}")
         click.echo(f"    state: {metadata.get('state')}")
         if item.get("timestamp"):

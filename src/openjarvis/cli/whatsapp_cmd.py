@@ -29,9 +29,7 @@ def _run_send(account: str, contact: str, message: str) -> Any:
     from openjarvis.tools.whatsapp import WhatsAppSendTool
 
     _service()
-    result = ToolExecutor(
-        [WhatsAppSendTool()], agent_id="nico.whatsapp.send"
-    ).execute(
+    result = ToolExecutor([WhatsAppSendTool()], agent_id="nico.whatsapp.send").execute(
         ToolCall(
             id="nico-whatsapp-send",
             name="whatsapp_send",

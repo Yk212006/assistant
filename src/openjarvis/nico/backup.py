@@ -85,8 +85,7 @@ def resolve_passphrase(
     passphrase = raw.strip()
     if passphrase and len(passphrase) < MIN_PASSPHRASE_CHARS:
         raise NicoBackupError(
-            "The backup passphrase must be at least "
-            f"{MIN_PASSPHRASE_CHARS} characters."
+            f"The backup passphrase must be at least {MIN_PASSPHRASE_CHARS} characters."
         )
     return passphrase
 
@@ -229,9 +228,7 @@ def _open(container: Dict[str, Any], passphrase: str) -> bytes:
             nonce = base64.b64decode(str(container.get("nonce") or ""))
             sealed = base64.b64decode(str(container.get("ciphertext") or ""))
         except (ValueError, TypeError) as exc:
-            raise NicoBackupError(
-                f"The backup container is malformed: {exc}"
-            ) from exc
+            raise NicoBackupError(f"The backup container is malformed: {exc}") from exc
         key = _derive_key(passphrase, salt)
         try:
             return implementation(key).decrypt(
@@ -251,9 +248,7 @@ def _open(container: Dict[str, Any], passphrase: str) -> bytes:
         try:
             sealed = base64.b64decode(str(container.get("data") or ""))
         except (ValueError, TypeError) as exc:
-            raise NicoBackupError(
-                f"The backup container is malformed: {exc}"
-            ) from exc
+            raise NicoBackupError(f"The backup container is malformed: {exc}") from exc
         try:
             return _dpapi(False, sealed)
         except OSError as exc:
@@ -520,9 +515,7 @@ class BackupEntry:
     def from_dict(cls, raw: Dict[str, Any]) -> "BackupEntry":
         name = str(raw.get("name") or "")
         if not _SAFE_NAME.fullmatch(name) or ".." in name.split("/"):
-            raise NicoBackupError(
-                f"Refusing an unsafe backup entry name: {name!r}"
-            )
+            raise NicoBackupError(f"Refusing an unsafe backup entry name: {name!r}")
         size = int(raw.get("size") or -1)
         digest = str(raw.get("sha256") or "")
         if size < 0 or len(digest) != 64:
@@ -540,9 +533,7 @@ def _open_payload(
     try:
         archive_file = zipfile.ZipFile(io.BytesIO(payload))
     except zipfile.BadZipFile as exc:
-        raise NicoBackupError(
-            "The decrypted payload is not a valid archive."
-        ) from exc
+        raise NicoBackupError("The decrypted payload is not a valid archive.") from exc
     try:
         info = archive_file.getinfo("manifest.json")
     except KeyError as exc:
@@ -601,9 +592,7 @@ def restore_backup(
 ) -> Dict[str, Any]:
     """Restore a backup into *target_home* after verifying every entry."""
     home = (
-        Path(target_home).expanduser().resolve()
-        if target_home
-        else _home().resolve()
+        Path(target_home).expanduser().resolve() if target_home else _home().resolve()
     )
     home.mkdir(parents=True, exist_ok=True)
     archive_file, entries = _open_payload(archive, passphrase)
@@ -636,9 +625,7 @@ def restore_backup(
             temporary = destination.with_name(destination.name + ".nico-restore")
             # All NICO state is personal: restore it owner-only.
             mode = 0o600
-            descriptor = os.open(
-                temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode
-            )
+            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
             try:
                 with os.fdopen(descriptor, "wb") as handle:
                     handle.write(data)

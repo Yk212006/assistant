@@ -87,7 +87,7 @@ def home(isolated_openjarvis_home):
 @pytest.fixture
 def populated(home):
     """A NICO home with config, two databases and a pairing file."""
-    (home / "config.toml").write_text('[nico]\nenabled = true\n', encoding="utf-8")
+    (home / "config.toml").write_text("[nico]\nenabled = true\n", encoding="utf-8")
     make_sqlite(home / "approvals_gateway.db", "approval-one")
     make_sqlite(home / "nico_mobile.db", "mobile-message")
     from openjarvis.nico.mobile import PairingStore
@@ -143,9 +143,7 @@ class TestCreateAndInspect:
     def test_passphrase_backup_uses_aes(self, populated, tmp_path):
         require_cryptography()
         archive = tmp_path / "state.nico-backup"
-        report = create_backup(
-            archive, passphrase=PASSPHRASE, config=populated.config
-        )
+        report = create_backup(archive, passphrase=PASSPHRASE, config=populated.config)
         assert report["cipher"] == "aes-256-gcm"
         assert report["entries"] == 4
         assert "config.toml" in report["files"]
@@ -223,9 +221,7 @@ class TestVerifyAndRestore:
         archive = tmp_path / "state.nico-backup"
         create_backup(archive, passphrase=PASSPHRASE, config=populated.config)
         target = tmp_path / "restored"
-        report = restore_backup(
-            archive, passphrase=PASSPHRASE, target_home=target
-        )
+        report = restore_backup(archive, passphrase=PASSPHRASE, target_home=target)
         assert report["verified"] is True
         assert (target / "config.toml").read_text(encoding="utf-8").startswith("[nico]")
         assert read_sqlite(target / "approvals_gateway.db") == "approval-one"
@@ -247,9 +243,7 @@ class TestVerifyAndRestore:
         archive = tmp_path / "state.nico-backup"
         create_backup(archive, passphrase=PASSPHRASE, config=populated.config)
         with pytest.raises(NicoBackupError, match="--force"):
-            restore_backup(
-                archive, passphrase=PASSPHRASE, target_home=populated.home
-            )
+            restore_backup(archive, passphrase=PASSPHRASE, target_home=populated.home)
 
     def test_force_replaces_state_and_drops_stale_wal(self, populated, tmp_path):
         require_cryptography()

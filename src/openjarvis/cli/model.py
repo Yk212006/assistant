@@ -275,9 +275,7 @@ def pull(model_name: str, engine: str | None) -> None:
 
                 result = manager.pull(model_name, progress=_progress)
                 if result.downloaded:
-                    console.print(
-                        f"\n[green]Successfully pulled {model_name}[/green]"
-                    )
+                    console.print(f"\n[green]Successfully pulled {model_name}[/green]")
                 else:
                     console.print(f"[green]{model_name} is already installed.[/green]")
                 return
@@ -787,9 +785,7 @@ def model_status(model_name: str | None, as_json: bool) -> None:
     config = load_config()
     manager = _nico_manager(config)
     try:
-        statuses = (
-            [manager.status(model_name)] if model_name else manager.statuses()
-        )
+        statuses = [manager.status(model_name)] if model_name else manager.statuses()
     except Exception as exc:
         _model_error(exc)
 
@@ -844,10 +840,7 @@ def use(model_name: str) -> None:
         status = manager.switch(model_name)
     except Exception as exc:
         _model_error(exc)
-    console.print(
-        f"[green]Active model:[/green] {status.model_id} "
-        f"({status.engine})"
-    )
+    console.print(f"[green]Active model:[/green] {status.model_id} ({status.engine})")
     if status.fit_reason:
         console.print(f"[dim]{status.fit_reason}[/dim]")
 

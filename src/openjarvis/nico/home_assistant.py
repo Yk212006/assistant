@@ -86,9 +86,7 @@ _ALLOWED_DATA: Dict[str, frozenset[str]] = {
     "alarm_control_panel": frozenset(),
 }
 
-_HVAC_MODES = frozenset(
-    {"off", "heat", "cool", "heat_cool", "auto", "dry", "fan_only"}
-)
+_HVAC_MODES = frozenset({"off", "heat", "cool", "heat_cool", "auto", "dry", "fan_only"})
 
 
 class NicoHomeAssistantError(RuntimeError):
@@ -131,9 +129,7 @@ def _number(value: Any, *, what: str, minimum: float, maximum: float) -> float:
         raise NicoHomeAssistantError(f"{what} must be a number.")
     parsed = float(value)
     if parsed < minimum or parsed > maximum:
-        raise NicoHomeAssistantError(
-            f"{what} must be between {minimum} and {maximum}."
-        )
+        raise NicoHomeAssistantError(f"{what} must be between {minimum} and {maximum}.")
     return parsed
 
 
@@ -304,9 +300,91 @@ class NicoHomeAssistant:
         payload = _clean_data(domain, data)
         call = {"entity_id": target}
         call.update(payload)
-        return self._guard(
-            lambda: self._connector().call_service(domain, name, call)
+        return self._guard(lambda: self._connector().call_service(domain, name, call))
+
+    # -- automations -------------------------------------------------------
+
+    def automations(self) -> List[Dict[str, Any]]:
+        """List the automations this instance exposes."""
+        return self._guard(lambda: self._connector().automations())
+
+    def save_automation(self, automation_id: str, config: Any) -> Dict[str, Any]:
+        """Create or replace one automation after validating its shape."""
+        target = _automation_id(automation_id)
+        payload = _clean_automation(config)
+        self._guard(lambda: self._connector().save_automation(target, payload))
+        return {"id": target, "alias": payload["alias"], "saved": True}
+
+    def delete_automation(self, automation_id: str) -> Dict[str, Any]:
+        """Delete one automation configuration (destructive)."""
+        target = _automation_id(automation_id)
+        self._guard(lambda: self._connector().delete_automation(target))
+        return {"id": target, "deleted": True}
+
+
+_AUTOMATION_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_FORBIDDEN_AUTOMATION_SERVICES = (
+    "shell_command.",
+    "python_script.",
+    "hassio.",
+    "homeassistant.restart",
+    "homeassistant.stop",
+)
+
+
+def _automation_id(value: Any) -> str:
+    text = str(value or "").strip()
+    if not _AUTOMATION_ID.fullmatch(text):
+        raise NicoHomeAssistantError(
+            "Automation ids use letters, numbers, underscores and hyphens only."
         )
+    return text
+
+
+def _reject_unsafe_actions(node: Any, depth: int = 0) -> None:
+    if depth > 12:
+        raise NicoHomeAssistantError("The automation is nested too deeply.")
+    if isinstance(node, dict):
+        service = node.get("service") or node.get("action")
+        if isinstance(service, str):
+            lowered = service.strip().lower()
+            if any(lowered.startswith(item) for item in _FORBIDDEN_AUTOMATION_SERVICES):
+                raise NicoHomeAssistantError(
+                    f"Automation action '{service}' is not allowed."
+                )
+        for value in node.values():
+            _reject_unsafe_actions(value, depth + 1)
+    elif isinstance(node, list):
+        for item in node:
+            _reject_unsafe_actions(item, depth + 1)
+
+
+def _clean_automation(config: Any) -> Dict[str, Any]:
+    if not isinstance(config, Mapping):
+        raise NicoHomeAssistantError("An automation configuration is required.")
+    payload = dict(config)
+    alias = str(payload.get("alias") or "").strip()
+    if not alias or len(alias) > 100:
+        raise NicoHomeAssistantError(
+            "An automation needs an alias of 1-100 characters."
+        )
+    payload["alias"] = alias
+    description = payload.get("description")
+    if description is not None:
+        text = str(description).strip()
+        if len(text) > 500:
+            raise NicoHomeAssistantError("The automation description is too long.")
+        payload["description"] = text
+    triggers = payload.get("trigger") or payload.get("triggers")
+    actions = payload.get("action") or payload.get("actions")
+    if not isinstance(triggers, (list, dict)) or not triggers:
+        raise NicoHomeAssistantError("An automation needs at least one trigger.")
+    if not isinstance(actions, (list, dict)) or not actions:
+        raise NicoHomeAssistantError("An automation needs at least one action.")
+    if payload.get("mode") not in {None, "single", "restart", "queued", "parallel"}:
+        raise NicoHomeAssistantError("Unsupported automation mode.")
+    _reject_unsafe_actions(payload)
+    return payload
 
 
 __all__ = [

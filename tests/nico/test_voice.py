@@ -131,9 +131,7 @@ def test_push_to_talk_waits_for_the_configured_chord():
 
 
 def test_push_to_talk_returns_false_on_timeout():
-    listener = PushToTalkListener(
-        "ctrl+alt+n", key_source=lambda timeout: None
-    )
+    listener = PushToTalkListener("ctrl+alt+n", key_source=lambda timeout: None)
     assert listener.wait(timeout=0.01) is False
 
 
@@ -304,9 +302,7 @@ def test_speak_fails_closed_when_the_gateway_raises(monkeypatch):
         def authorize_tool_call(self, *args, **kwargs):
             raise RuntimeError("approval store unavailable")
 
-    monkeypatch.setattr(
-        gateway_module, "get_default_gateway", lambda: _BrokenGateway()
-    )
+    monkeypatch.setattr(gateway_module, "get_default_gateway", lambda: _BrokenGateway())
 
     output = io.StringIO()
     speak(
@@ -336,10 +332,20 @@ def test_audio_devices_separates_inputs_and_outputs(monkeypatch):
     _fake_sounddevice(
         monkeypatch,
         [
-            {"name": "Mic", "max_input_channels": 2, "max_output_channels": 0,
-             "default_samplerate": 48000, "hostapi": 0},
-            {"name": "Speakers", "max_input_channels": 0, "max_output_channels": 2,
-             "default_samplerate": 44100, "hostapi": 0},
+            {
+                "name": "Mic",
+                "max_input_channels": 2,
+                "max_output_channels": 0,
+                "default_samplerate": 48000,
+                "hostapi": 0,
+            },
+            {
+                "name": "Speakers",
+                "max_input_channels": 0,
+                "max_output_channels": 2,
+                "default_samplerate": 44100,
+                "hostapi": 0,
+            },
         ],
     )
     listing = audio_devices()
@@ -360,10 +366,20 @@ def test_speech_status_counts_real_devices(monkeypatch):
     _fake_sounddevice(
         monkeypatch,
         [
-            {"name": "Mic", "max_input_channels": 1, "max_output_channels": 0,
-             "default_samplerate": 16000, "hostapi": 0},
-            {"name": "Speakers", "max_input_channels": 0, "max_output_channels": 2,
-             "default_samplerate": 24000, "hostapi": 0},
+            {
+                "name": "Mic",
+                "max_input_channels": 1,
+                "max_output_channels": 0,
+                "default_samplerate": 16000,
+                "hostapi": 0,
+            },
+            {
+                "name": "Speakers",
+                "max_input_channels": 0,
+                "max_output_channels": 2,
+                "default_samplerate": 24000,
+                "hostapi": 0,
+            },
         ],
     )
     status = speech_status(_nico_config())
@@ -379,10 +395,20 @@ def test_health_reports_the_speech_device_counts(monkeypatch):
     _fake_sounddevice(
         monkeypatch,
         [
-            {"name": "Mic", "max_input_channels": 1, "max_output_channels": 0,
-             "default_samplerate": 16000, "hostapi": 0},
-            {"name": "Speakers", "max_input_channels": 0, "max_output_channels": 2,
-             "default_samplerate": 24000, "hostapi": 0},
+            {
+                "name": "Mic",
+                "max_input_channels": 1,
+                "max_output_channels": 0,
+                "default_samplerate": 16000,
+                "hostapi": 0,
+            },
+            {
+                "name": "Speakers",
+                "max_input_channels": 0,
+                "max_output_channels": 2,
+                "default_samplerate": 24000,
+                "hostapi": 0,
+            },
         ],
     )
     reset_default_gateway()

@@ -81,9 +81,7 @@ def mobile_pair(rotate: bool, code: str | None, forget: bool, as_json: bool) -> 
 
     if as_json:
         click.echo(
-            json.dumps(
-                {"status": "paired", "code": created, "path": str(store.path)}
-            )
+            json.dumps({"status": "paired", "code": created, "path": str(store.path)})
         )
         return
     click.echo("Paired. Enter this code in the NICO mobile app:\n")
@@ -156,9 +154,7 @@ def mobile_status(as_json: bool) -> None:
         f"{len(contacts)} allow-listed contact(s)"
     )
     if not payload["enabled"]:
-        click.echo(
-            "\nEnable with: nico config set nico.mobile_enabled true"
-        )
+        click.echo("\nEnable with: nico config set nico.mobile_enabled true")
     elif not pairing_info["paired"]:
         click.echo("\nPair a device with: nico mobile pair")
 
@@ -289,9 +285,7 @@ def mobile_whatsapp(account: str, check: bool) -> None:
     if check:
         payload = service.status()
         click.echo(f"WhatsApp enabled: {'yes' if payload['enabled'] else 'no'}")
-        click.echo(
-            f"Allow-listed contacts: {len(payload.get('allowlist') or [])}"
-        )
+        click.echo(f"Allow-listed contacts: {len(payload.get('allowlist') or [])}")
         for item in payload.get("accounts") or []:
             state = "connected" if item.get("connected") else "not connected"
             click.echo(f"  {item['id']} ({item['role']}): {state}")

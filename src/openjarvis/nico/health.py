@@ -173,9 +173,7 @@ def run_health_checks(
             )
         )
 
-    report.checks.append(
-        _check_model_lifecycle(config, model, probe_network, timeout)
-    )
+    report.checks.append(_check_model_lifecycle(config, model, probe_network, timeout))
     report.checks.append(_check_desktop(config))
 
     gateway = _gateway_status(config)
@@ -193,9 +191,7 @@ def run_health_checks(
         )
     else:
         report.checks.append(
-            HealthCheck(
-                "audit_log", FAIL, f"Cannot write audit log at {audit_path}"
-            )
+            HealthCheck("audit_log", FAIL, f"Cannot write audit log at {audit_path}")
         )
 
     config_dir = _config_dir(config)
@@ -286,17 +282,13 @@ def _check_ollama(
         )
         return checks
 
-    names = [
-        str(item.get("name", "")) for item in payload.get("models", []) or []
-    ]
+    names = [str(item.get("name", "")) for item in payload.get("models", []) or []]
     checks.append(
         HealthCheck("ollama", OK, f"Ollama reachable at {host} ({len(names)} model(s))")
     )
     if model:
         base = model.split(":")[0]
-        available = any(
-            name == model or name.split(":")[0] == base for name in names
-        )
+        available = any(name == model or name.split(":")[0] == base for name in names)
         checks.append(
             HealthCheck(
                 "model_available",

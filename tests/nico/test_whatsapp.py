@@ -65,9 +65,7 @@ class FakeChannel:
         conversation_id: str = "",
         metadata: Dict[str, Any] | None = None,
     ) -> bool:
-        self.sent.append(
-            (channel, content, conversation_id, dict(metadata or {}))
-        )
+        self.sent.append((channel, content, conversation_id, dict(metadata or {})))
         return self.send_result
 
 
@@ -93,9 +91,7 @@ def _account(
 ) -> SimpleNamespace:
     return SimpleNamespace(
         id=account_id,
-        auth_dir=(
-            f"C:/nico/whatsapp/{account_id}" if auth_dir is None else auth_dir
-        ),
+        auth_dir=(f"C:/nico/whatsapp/{account_id}" if auth_dir is None else auth_dir),
         display_name=account_id.title(),
         role=role,
         enabled=enabled,
@@ -173,9 +169,10 @@ def test_contact_jid_is_individual() -> None:
 
 
 def test_parse_allowlist_dedupes_and_rejects_invalid_entries() -> None:
-    assert parse_allowlist(
-        f"{_PERSONAL}, 15551234567 ,15557654321"
-    ) == ["15551234567", "15557654321"]
+    assert parse_allowlist(f"{_PERSONAL}, 15551234567 ,15557654321") == [
+        "15551234567",
+        "15557654321",
+    ]
     with pytest.raises(NicoWhatsAppError):
         parse_allowlist("not-a-number")
 
@@ -257,9 +254,7 @@ def test_disabled_whatsapp_refuses_send_and_inbound() -> None:
     with pytest.raises(WhatsAppNotConfiguredError):
         service.send("personal", _PERSONAL, "hello")
     assert factory.calls == []
-    assert (
-        service.filter_inbound("personal", _PERSONAL, "hello") is None
-    )
+    assert service.filter_inbound("personal", _PERSONAL, "hello") is None
 
 
 def test_unknown_or_disabled_account_is_refused() -> None:
@@ -376,10 +371,7 @@ def test_filter_inbound_blocks_groups_unless_allowed() -> None:
 def test_filter_inbound_blocks_unknown_senders_and_own_messages() -> None:
     service = _service()
     assert service.filter_inbound("personal", "+15550000000", "hi") is None
-    assert (
-        service.filter_inbound("personal", _PERSONAL, "hi", from_me=True)
-        is None
-    )
+    assert service.filter_inbound("personal", _PERSONAL, "hi", from_me=True) is None
     assert service.filter_inbound("missing", _PERSONAL, "hi") is None
 
 
@@ -449,9 +441,7 @@ def test_gateway_denial_never_creates_a_channel(tmp_path) -> None:
         auto_approve_max_risk=RiskLevel.LOW,
     )
     result = _call(
-        _executor(
-            WhatsAppSendTool(service=_service(factory)), gateway
-        ),
+        _executor(WhatsAppSendTool(service=_service(factory)), gateway),
         "whatsapp_send",
         {"account": "personal", "contact": _PERSONAL, "message": "hello"},
     )
@@ -467,9 +457,7 @@ def test_approved_send_executes_once(tmp_path) -> None:
         db_path=str(tmp_path / "whatsapp-approve.db"),
         auto_approve_max_risk=RiskLevel.LOW,
     )
-    executor = _executor(
-        WhatsAppSendTool(service=_service(factory)), gateway
-    )
+    executor = _executor(WhatsAppSendTool(service=_service(factory)), gateway)
     params = {
         "account": "assistant",
         "contact": _PERSONAL,

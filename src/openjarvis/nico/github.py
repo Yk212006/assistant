@@ -7,9 +7,9 @@ policy and shaping layer the NICO tools and CLI share:
 * repository names and issue/PR numbers are validated before they become REST
   path segments;
 * reads are bounded (result count, query length, labels);
-* writes are limited to a comment, a new issue, an issue state change, labels,
-  closing a pull request and merging a pull request;
-* no operation deletes a repository, branch, issue or pull request.
+* writes cover comments, issues, labels, pull-request close/merge/review,
+  repository and branch creation, file commits, and deleting a non-default
+  branch. No operation deletes a repository, issue or pull request.
 
 The permission gateway is still the authority for whether a tool body runs.
 This layer validates the action that was already approved.
@@ -18,7 +18,7 @@ This layer validates the action that was already approved.
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable, List, Mapping, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 import httpx
 
@@ -34,6 +34,9 @@ _MAX_LABEL_CHARS = 50
 _MAX_NUMBER = 10_000_000
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _REPO_CHARS = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_REPO_NAME = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+_BRANCH_NAME = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
+_FILE_LIMIT = 1_000_000
 _LIST_STATES = frozenset({"open", "closed", "all"})
 _SET_STATES = frozenset({"open", "closed"})
 _MERGE_METHODS = frozenset({"merge", "squash", "rebase"})
@@ -41,6 +44,28 @@ _MERGE_METHODS = frozenset({"merge", "squash", "rebase"})
 
 class NicoGitHubError(RuntimeError):
     """Raised when a GitHub operation is invalid or cannot run."""
+
+
+def _clean_branch(value: Any) -> str:
+    text = str(value or "").strip()
+    if (
+        not _BRANCH_NAME.fullmatch(text)
+        or ".." in text
+        or "//" in text
+        or text.startswith(("/", "."))
+        or text.endswith(("/", "."))
+    ):
+        raise NicoGitHubError("A safe branch name is required.")
+    return text
+
+
+def _clean_path(value: Any) -> str:
+    text = str(value or "").strip().lstrip("/")
+    if not text or len(text) > 400 or _CONTROL_CHARS.search(text):
+        raise NicoGitHubError("A safe repository file path is required.")
+    if any(part in {"", ".", ".."} for part in text.split("/")):
+        raise NicoGitHubError("A safe repository file path is required.")
+    return text
 
 
 class GitHubNotConnectedError(NicoGitHubError):
@@ -413,6 +438,148 @@ class NicoGitHub:
             lambda: self._connector().list_commits(
                 _clean_repo(repo),
                 max_results=_bounded_int(max_results, 20, 1, 100),
+            )
+        )
+
+    # -- repository and code changes ---------------------------------------
+
+    def create_repository(
+        self,
+        name: str,
+        *,
+        private: bool = True,
+        description: str = "",
+    ) -> Document:
+        """Create one repository for the signed-in user."""
+        cleaned = str(name or "").strip()
+        if not _REPO_NAME.fullmatch(cleaned):
+            raise NicoGitHubError(
+                "A repository name must use letters, digits, dots, dashes "
+                "or underscores."
+            )
+        return self._guard(
+            lambda: self._connector().create_repository(
+                cleaned,
+                private=bool(private),
+                description=_clean_optional_body(description),
+            )
+        )
+
+    def branches(self, repo: str, *, max_results: int = 50) -> List[Dict[str, Any]]:
+        """List branches in one repository."""
+        return self._guard(
+            lambda: self._connector().list_branches(
+                _clean_repo(repo),
+                max_results=_bounded_int(max_results, 50, 1, 100),
+            )
+        )
+
+    def create_branch(
+        self, repo: str, branch: str, *, from_branch: str = "main"
+    ) -> Dict[str, Any]:
+        """Create a branch from another branch's head."""
+        return self._guard(
+            lambda: self._connector().create_branch(
+                _clean_repo(repo),
+                _clean_branch(branch),
+                from_branch=_clean_branch(from_branch),
+            )
+        )
+
+    def put_file(
+        self,
+        repo: str,
+        path: str,
+        content: Any,
+        *,
+        message: str,
+        branch: str = "main",
+    ) -> Dict[str, Any]:
+        """Create or update one file on a branch."""
+        if not str(content or ""):
+            raise NicoGitHubError("File content is empty.")
+        if len(str(content)) > _FILE_LIMIT:
+            raise NicoGitHubError("A single file change is limited to 1 MB.")
+        return self._guard(
+            lambda: self._connector().put_file(
+                _clean_repo(repo),
+                _clean_path(path),
+                str(content),
+                message=_clean_title(message),
+                branch=_clean_branch(branch),
+            )
+        )
+
+    def commit_files(
+        self,
+        repo: str,
+        branch: str,
+        files: Mapping[str, Any],
+        *,
+        message: str,
+    ) -> Dict[str, Any]:
+        """Write several files in one call and report each commit."""
+        if not isinstance(files, Mapping) or not files:
+            raise NicoGitHubError("A non-empty mapping of path -> content is required.")
+        if len(files) > 20:
+            raise NicoGitHubError("At most 20 files may change in one call.")
+        commits = []
+        for path, content in files.items():
+            commits.append(
+                self.put_file(repo, str(path), content, message=message, branch=branch)
+            )
+        return {"branch": branch, "files": commits}
+
+    def create_pull_request(
+        self,
+        repo: str,
+        title: str,
+        head: str,
+        *,
+        base: str = "main",
+        body: str = "",
+        draft: bool = False,
+    ) -> Document:
+        """Open a pull request."""
+        return self._guard(
+            lambda: self._connector().create_pull_request(
+                _clean_repo(repo),
+                _clean_title(title),
+                _clean_branch(head),
+                base=_clean_branch(base),
+                body=_clean_optional_body(body),
+                draft=bool(draft),
+            )
+        )
+
+    def review_pull_request(
+        self,
+        repo: str,
+        number: Any,
+        *,
+        event: str,
+        body: str = "",
+    ) -> Dict[str, Any]:
+        """Approve, request changes on, or comment on a pull request."""
+        cleaned = str(event or "").strip().upper().replace(" ", "_")
+        if cleaned not in {"APPROVE", "REQUEST_CHANGES", "COMMENT"}:
+            raise NicoGitHubError(
+                "Review event must be APPROVE, REQUEST_CHANGES or COMMENT."
+            )
+        return self._guard(
+            lambda: self._connector().review_pull_request(
+                _clean_repo(repo),
+                _clean_number(number, what="pull request number"),
+                event=cleaned,
+                body=_clean_optional_body(body),
+            )
+        )
+
+    def delete_branch(self, repo: str, branch: str) -> str:
+        """Delete one non-default branch."""
+        return self._guard(
+            lambda: self._connector().delete_branch(
+                _clean_repo(repo), _clean_branch(branch)
             )
         )
 

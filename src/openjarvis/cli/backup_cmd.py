@@ -115,9 +115,7 @@ def backup_inspect(archive: str, as_json: bool) -> None:
 @click.argument("archive")
 @click.option("--passphrase-file", default=None)
 @click.option("--json", "as_json", is_flag=True, help="Emit machine-readable JSON.")
-def backup_verify(
-    archive: str, passphrase_file: Optional[str], as_json: bool
-) -> None:
+def backup_verify(archive: str, passphrase_file: Optional[str], as_json: bool) -> None:
     """Decrypt and hash-check an archive without restoring it."""
     from openjarvis.nico.backup import NicoBackupError, verify_backup
 
@@ -130,9 +128,7 @@ def backup_verify(
     if as_json:
         click.echo(json.dumps(report, indent=2))
         return
-    click.echo(
-        f"Verified {report['entries']} file(s), {report['bytes']} bytes."
-    )
+    click.echo(f"Verified {report['entries']} file(s), {report['bytes']} bytes.")
     for name in report["files"]:
         click.echo(f"  {name}")
 
@@ -176,6 +172,64 @@ def backup_restore(
     for name in report["restored"]:
         click.echo(f"  {name}")
     click.echo("Every restored file was hash-verified after writing.")
+
+
+@backup.command("status")
+@click.option("--json", "as_json", is_flag=True)
+def backup_status(as_json: bool) -> None:
+    """Show the backup directory, drive and schedule state."""
+    from openjarvis.nico import backup_schedule
+
+    report = backup_schedule.status(_config())
+    if as_json:
+        click.echo(json.dumps(report, indent=2))
+        return
+    click.echo(f"Directory: {report['directory'] or '(not configured)'}")
+    click.echo(f"Enabled:   {'yes' if report['enabled'] else 'no'}")
+    if report["interval_hours"]:
+        click.echo(f"Interval:  every {report['interval_hours']} hour(s)")
+    click.echo(f"Archives:  {report['count']} (keep {report['keep']})")
+    if report["latest"]:
+        click.echo(f"Latest:    {report['latest']}")
+    if report["next_due"]:
+        click.echo(f"Next due:  {report['next_due']}")
+    drive = report.get("drive") or {}
+    if drive:
+        external = drive.get("is_external")
+        label = "unknown" if external is None else ("yes" if external else "no")
+        click.echo(
+            f"Drive:     {drive.get('device') or drive.get('path')} "
+            f"external={label} free={drive.get('free_gb')} GB"
+        )
+
+
+@backup.command("schedule")
+@click.option("--passphrase-file", default=None)
+@click.option("--force", is_flag=True, help="Run even when not due.")
+@click.option("--json", "as_json", is_flag=True)
+def backup_schedule_run(
+    passphrase_file: Optional[str], force: bool, as_json: bool
+) -> None:
+    """Create and verify a backup when the schedule says it is due."""
+    from openjarvis.nico.backup import NicoBackupError
+    from openjarvis.nico.backup_schedule import BackupScheduleError, run_scheduled
+
+    config = _config()
+    try:
+        report = run_scheduled(
+            config, passphrase=_passphrase(passphrase_file), force=force
+        )
+    except (NicoBackupError, BackupScheduleError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if as_json:
+        click.echo(json.dumps(report, indent=2))
+        return
+    if not report["ran"]:
+        click.echo(f"No backup needed: {report['reason']}")
+        return
+    click.echo(f"Backup written and verified: {report['backup']['path']}")
+    if report["rotated"]:
+        click.echo(f"Rotated {len(report['rotated'])} old archive(s).")
 
 
 __all__ = ["backup"]

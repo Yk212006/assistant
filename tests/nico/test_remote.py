@@ -159,17 +159,13 @@ class TestBindPolicy:
 
     def test_tailscale_only_refuses_unreported_tailnet_address(self):
         report = {"installed": True, "state": "Running", "ips": ["100.1.1.1"]}
-        decision = evaluate_bind(
-            "100.101.102.103", tailscale_only=True, report=report
-        )
+        decision = evaluate_bind("100.101.102.103", tailscale_only=True, report=report)
         assert decision.allowed is False
         assert "does not report" in decision.reason
 
     def test_tailscale_only_accepts_reported_address(self):
         report = {"installed": True, "state": "Running", "ips": ["100.101.102.103"]}
-        decision = evaluate_bind(
-            "100.101.102.103", tailscale_only=True, report=report
-        )
+        decision = evaluate_bind("100.101.102.103", tailscale_only=True, report=report)
         assert decision.allowed is True
 
     def test_hostname_is_refused(self):

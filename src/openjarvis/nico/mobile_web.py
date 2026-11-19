@@ -84,6 +84,7 @@ _PAGE = """<!doctype html>
 <header class="bar">
   <div class="brand"><span class="dot" id="dot"></span>NICO</div>
   <div class="actions">
+    <button class="ghost" id="statusBtn" type="button">Status</button>
     <button class="ghost" id="approvalsBtn" type="button">Approvals<span class="badge" id="approvalBadge" hidden>0</span></button>
     <button class="ghost" id="newBtn" type="button">New</button>
   </div>
@@ -110,6 +111,15 @@ _PAGE = """<!doctype html>
     <p class="muted">NICO never runs these until you decide.</p>
     <div id="approvalList"></div>
     <button class="ghost wide" id="closeApprovals" type="button">Close</button>
+  </div>
+</section>
+
+<section class="sheet" id="statusSheet" hidden>
+  <div class="sheet-body">
+    <h1>Status</h1>
+    <p class="muted" id="statusUpdated"></p>
+    <div class="grid" id="statusGrid"></div>
+    <button class="ghost wide" id="closeStatus" type="button">Close</button>
   </div>
 </section>
 
@@ -209,6 +219,11 @@ button:disabled { opacity: .55; }
 .approval .row button { flex: 1; }
 .approval .deny { background: transparent; border-color: var(--danger); color: var(--danger); }
 code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+.card { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--bg); }
+.card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 6px; }
+.card p { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+.card.full { grid-column: 1 / -1; }
 """
 
 _JS = """(function () {
@@ -385,6 +400,57 @@ _JS = """(function () {
       .catch(function (error) { approvalList.textContent = error.message; });
   }
 
+  function card(title, value, full) {
+    var node = document.createElement('div');
+    node.className = 'card' + (full ? ' full' : '');
+    var heading = document.createElement('h2');
+    heading.textContent = title;
+    var body = document.createElement('p');
+    body.textContent = value;
+    node.appendChild(heading);
+    node.appendChild(body);
+    return node;
+  }
+
+  function openStatus() {
+    var sheet = document.getElementById('statusSheet');
+    var grid = document.getElementById('statusGrid');
+    var updated = document.getElementById('statusUpdated');
+    sheet.hidden = false;
+    grid.textContent = '';
+    updated.textContent = 'Loading…';
+    api('/v1/mobile/dashboard').then(function (data) {
+      var model = data.model || {};
+      var system = data.system || {};
+      var health = data.health || {};
+      var approvals = data.approvals || {};
+      var backups = data.backups || {};
+      var scheduler = data.scheduler || {};
+      var security = data.security || {};
+      var whatsapp = data.whatsapp || {};
+      var healthSummary = health.summary || {};
+      grid.appendChild(card('Assistant', (data.assistant || {}).name || 'NICO'));
+      grid.appendChild(card('Model', model.model || model.error || 'unknown'));
+      grid.appendChild(card('Engine', (model.engine || '') + (model.loaded ? ' · loaded' : '')));
+      grid.appendChild(card('Health', health.ok ? 'all checks pass' : (healthSummary.failed || 0) + ' failing'));
+      grid.appendChild(card('CPU', system.cpu_percent == null ? 'n/a' : system.cpu_percent + '%'));
+      grid.appendChild(card('RAM', system.ram_percent == null ? 'n/a' : system.ram_percent + '%'));
+      grid.appendChild(card('Disk free', system.disk_free_gb == null ? 'n/a' : system.disk_free_gb + ' GB'));
+      grid.appendChild(card('Approvals', String(approvals.pending || 0) + ' pending'));
+      grid.appendChild(card('Backups', (backups.count || 0) + (backups.enabled ? ' · scheduled' : ' · manual')));
+      grid.appendChild(card('Scheduler', JSON.stringify(scheduler.tasks || {})));
+      grid.appendChild(card('WhatsApp', whatsapp.enabled ? ((whatsapp.accounts || []).length + ' account(s)') : 'off'));
+      grid.appendChild(card('Security', security.locked_down ? 'LOCKDOWN' : (security.rbac_enforced ? 'RBAC enforced' : 'RBAC off')));
+      var integrations = (data.integrations || []).map(function (item) {
+        return item.id + ': ' + (item.connected ? 'connected' : 'off');
+      }).join('\n');
+      grid.appendChild(card('Integrations', integrations || 'none', true));
+      updated.textContent = 'Updated ' + (data.generated_at || '');
+    }).catch(function (error) {
+      updated.textContent = 'Could not load status: ' + error.message;
+    });
+  }
+
   document.getElementById('composer').addEventListener('submit', function (event) {
     event.preventDefault();
     var text = input.value;
@@ -416,6 +482,10 @@ _JS = """(function () {
   });
 
   document.getElementById('approvalsBtn').addEventListener('click', openApprovals);
+  document.getElementById('statusBtn').addEventListener('click', openStatus);
+  document.getElementById('closeStatus').addEventListener('click', function () {
+    document.getElementById('statusSheet').hidden = true;
+  });
   document.getElementById('closeApprovals').addEventListener('click', function () {
     approvalsSheet.hidden = true;
   });
@@ -726,6 +796,14 @@ class _Handler(BaseHTTPRequestHandler):
             if route == "/v1/mobile/approvals":
                 self._json(200, {"approvals": chat.pending_approvals()})
                 return
+            if route == "/v1/mobile/dashboard":
+                from openjarvis.nico.dashboard import snapshot
+
+                self._json(
+                    200,
+                    snapshot(getattr(chat, "config", None)),
+                )
+                return
             self._error(404, "Not found.", code="not-found")
         except NicoMobileError as exc:
             self._error(400, str(exc), code="invalid")
@@ -832,18 +910,25 @@ class MobileHTTPServer(ThreadingHTTPServer):
         chat: NicoMobileChat,
         pairing: Optional[PairingStore] = None,
         devices: Any = None,
+        tls: Any = None,
     ) -> None:
         self.chat = chat
         self.pairing = pairing or PairingStore(config=getattr(chat, "config", None))
         self.devices = devices
+        self._tls = tls
         super().__init__(address, _Handler)
+        if self._tls is not None:
+            # Wrap after the socket is bound and listening; every accepted
+            # connection then goes through authenticated TLS.
+            self.socket = self._tls.wrap_socket(self.socket, server_side=True)
 
     @property
     def origin(self) -> str:
         host, port = self.server_address[:2]
         if str(host) in {"0.0.0.0", "::", ""}:
             host = "127.0.0.1"
-        return f"http://{host}:{port}"
+        scheme = "https" if self._tls is not None else "http"
+        return f"{scheme}://{host}:{port}"
 
 
 def create_mobile_server(
@@ -855,7 +940,10 @@ def create_mobile_server(
     devices: Any = None,
 ) -> MobileHTTPServer:
     """Create (but do not start) the mobile app server."""
-    return MobileHTTPServer((host, port), chat, pairing, devices)
+    from openjarvis.nico.tls import resolve_config_tls
+
+    tls = resolve_config_tls(getattr(chat, "config", None))
+    return MobileHTTPServer((host, port), chat, pairing, devices, tls)
 
 
 def serve_forever(

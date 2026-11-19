@@ -129,8 +129,7 @@ def about(as_json: bool) -> None:
     "--push-to-talk",
     is_flag=True,
     help=(
-        "Start each request with [nico] push_to_talk_hotkey instead of the "
-        "wake word."
+        "Start each request with [nico] push_to_talk_hotkey instead of the wake word."
     ),
 )
 @click.option("--once", is_flag=True, help="Handle a single request, then exit.")
@@ -223,9 +222,7 @@ def permissions_pending() -> None:
 @click.option("--code", default="", help="Confirmation code for critical actions.")
 @click.option("--remember", is_flag=True, help="Remember this approval.")
 @click.option("--by", default="local-user", help="Approver identity.")
-def permissions_approve(
-    approval_id: str, code: str, remember: bool, by: str
-) -> None:
+def permissions_approve(approval_id: str, code: str, remember: bool, by: str) -> None:
     """Approve one pending action (single use)."""
     gateway = _active_gateway()
     try:

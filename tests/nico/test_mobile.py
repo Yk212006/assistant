@@ -144,9 +144,7 @@ class FakeGateway:
                 "approval was requested"
             )
         record.status = "approved"
-        self.decisions.append(
-            {"id": approval_id, "approve": True, "by": decided_by}
-        )
+        self.decisions.append({"id": approval_id, "approve": True, "by": decided_by})
         return record
 
     def deny(self, approval_id, *, decided_by="", remember=False):
@@ -157,9 +155,7 @@ class FakeGateway:
         if record is None:
             raise ValueError(f"Unknown approval request: {approval_id}")
         record.status = "denied"
-        self.decisions.append(
-            {"id": approval_id, "approve": False, "by": decided_by}
-        )
+        self.decisions.append({"id": approval_id, "approve": False, "by": decided_by})
         return record
 
 
@@ -555,9 +551,7 @@ class TestWhatsAppBridge:
     def test_group_message_is_ignored(self, chat):
         bridge, _ = self.bridge(chat)
         assert (
-            bridge.handle_inbound(
-                "default", ALLOWED, "hi", conversation_id="123@g.us"
-            )
+            bridge.handle_inbound("default", ALLOWED, "hi", conversation_id="123@g.us")
             is None
         )
 
@@ -568,9 +562,7 @@ class TestWhatsAppBridge:
 
     def test_transport_jid_sender_is_normalized(self, chat):
         bridge, _ = self.bridge(chat)
-        reply = bridge.handle_inbound(
-            "default", f"{ALLOWED}@s.whatsapp.net", "hello"
-        )
+        reply = bridge.handle_inbound("default", f"{ALLOWED}@s.whatsapp.net", "hello")
         assert reply == "echo: hello"
 
     def test_duplicate_message_id_is_answered_once(self, chat):
@@ -802,9 +794,7 @@ class TestMobileWeb:
         assert payload["code"] == "bad-code"
 
     def test_status_with_code(self, web):
-        status, _, payload, _ = request(
-            web.server, "/v1/mobile/status", token=web.code
-        )
+        status, _, payload, _ = request(web.server, "/v1/mobile/status", token=web.code)
         assert status == 200
         assert payload["assistant"] == "NICO"
         assert payload["pairing"]["paired"] is True
@@ -994,15 +984,11 @@ class TestMobileCli:
     def invoke(self, monkeypatch, config, args):
         from openjarvis.cli.mobile_cmd import mobile
 
-        monkeypatch.setattr(
-            "openjarvis.core.config.load_config", lambda: config
-        )
+        monkeypatch.setattr("openjarvis.core.config.load_config", lambda: config)
         return CliRunner().invoke(mobile, args)
 
     def test_pair_requires_mobile_enabled(self, monkeypatch):
-        result = self.invoke(
-            monkeypatch, nico_config(mobile_enabled=False), ["pair"]
-        )
+        result = self.invoke(monkeypatch, nico_config(mobile_enabled=False), ["pair"])
         assert result.exit_code != 0
         assert "Mobile access is disabled" in result.output
 

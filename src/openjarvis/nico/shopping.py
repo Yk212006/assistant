@@ -39,9 +39,7 @@ def _bounded_int(value: Any, default: int, minimum: int, maximum: int) -> int:
 def _clean_provider(value: Any) -> str:
     provider = str(value or "").strip().lower()
     if provider and provider not in PROVIDERS:
-        raise NicoShoppingError(
-            "Provider must be 'amazon' or 'flipkart'."
-        )
+        raise NicoShoppingError("Provider must be 'amazon' or 'flipkart'.")
     return provider
 
 
@@ -63,9 +61,7 @@ def _clean_item_id(value: Any) -> str:
     if not text:
         raise NicoShoppingError("A product id is required.")
     if not _ITEM_ID.fullmatch(text):
-        raise NicoShoppingError(
-            "The product id contains unsupported characters."
-        )
+        raise NicoShoppingError("The product id contains unsupported characters.")
     return text
 
 

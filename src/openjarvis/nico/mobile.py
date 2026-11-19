@@ -262,9 +262,7 @@ class PairingStore:
             while self._failures and now - self._failures[0] > PAIRING_LOCKOUT_SECONDS:
                 self._failures.popleft()
             if len(self._failures) >= MAX_PAIRING_FAILURES:
-                wait = int(
-                    PAIRING_LOCKOUT_SECONDS - (now - self._failures[0])
-                )
+                wait = int(PAIRING_LOCKOUT_SECONDS - (now - self._failures[0]))
                 raise MobilePairingLockedError(
                     "Too many incorrect pairing attempts; try again in "
                     f"{max(wait, 1)} seconds."
@@ -309,9 +307,7 @@ class MobileConversationStore:
     """SQLite history shared by the web app and the WhatsApp bridge."""
 
     def __init__(self, db_path: Optional[Any] = None, *, config: Any = None) -> None:
-        self._db_path = (
-            Path(db_path) if db_path is not None else mobile_db_path(config)
-        )
+        self._db_path = Path(db_path) if db_path is not None else mobile_db_path(config)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(
@@ -529,13 +525,9 @@ class NicoMobileChat:
         self._clock = clock
         nico = getattr(config, "nico", None)
         configured_limit = int(getattr(nico, "mobile_max_history", 20) or 20)
-        requested = (
-            configured_limit if history_limit is None else int(history_limit)
-        )
+        requested = configured_limit if history_limit is None else int(history_limit)
         self._history_limit = max(0, min(requested, 200))
-        self._allow_approvals = bool(
-            getattr(nico, "mobile_allow_approvals", True)
-        )
+        self._allow_approvals = bool(getattr(nico, "mobile_allow_approvals", True))
         self._build_lock = threading.Lock()
 
     # -- shared state ------------------------------------------------------
@@ -559,9 +551,7 @@ class NicoMobileChat:
 
         gateway = self._resolve_gateway()
         if gateway is not None:
-            ceiling = getattr(
-                gateway, "auto_approve_max_risk", RiskLevel.LOW
-            )
+            ceiling = getattr(gateway, "auto_approve_max_risk", RiskLevel.LOW)
         else:
             nico = getattr(self._config, "nico", None)
             ceiling = RiskLevel.parse(
@@ -591,8 +581,7 @@ class NicoMobileChat:
                     self._system = SystemBuilder(self._config).build()
                 except Exception as exc:  # noqa: BLE001 - surfaced to the caller
                     raise NicoMobileError(
-                        "NICO could not start its local inference engine: "
-                        f"{exc}"
+                        f"NICO could not start its local inference engine: {exc}"
                     ) from exc
         return self._system
 
@@ -646,9 +635,7 @@ class NicoMobileChat:
         prompt = _clean_chat_text(text)
         prior = self._prior_messages(conversation)
         stamp = self._clock()
-        self._store.append(
-            conversation, "user", prompt, source=source, now=stamp
-        )
+        self._store.append(conversation, "user", prompt, source=source, now=stamp)
         reply = self._run_ask(prompt, prior)
         self._store.append(
             conversation, "assistant", reply, source=source, now=self._clock()
@@ -722,8 +709,7 @@ class NicoMobileChat:
         gateway = self._resolve_gateway()
         if gateway is None:
             raise NicoMobileError(
-                "No permission gateway is installed, so there is nothing to "
-                "approve."
+                "No permission gateway is installed, so there is nothing to approve."
             )
         try:
             if approve:
@@ -806,6 +792,7 @@ class WhatsAppChatBridge:
         *,
         account: str = "default",
         clock: Callable[[], float] = time.time,
+        dedupe_path: Optional[str] = None,
     ) -> None:
         self._chat = chat
         self._whatsapp = whatsapp
@@ -813,6 +800,53 @@ class WhatsAppChatBridge:
         self._clock = clock
         self._seen: Deque[str] = deque(maxlen=_SEEN_MESSAGE_LIMIT)
         self._seen_lock = threading.Lock()
+        self._dedupe_path = self._resolve_dedupe_path(dedupe_path)
+        self._load_seen()
+
+    def _resolve_dedupe_path(self, explicit: Optional[str]) -> Optional[Path]:
+        if explicit:
+            return Path(explicit).expanduser()
+        try:
+            from openjarvis.core.config import load_config
+            from openjarvis.core.paths import get_config_dir
+
+            config = getattr(self._chat, "config", None) or load_config()
+            configured = str(getattr(config.nico, "whatsapp_seen_file", "") or "")
+            return (
+                Path(configured).expanduser()
+                if configured
+                else (get_config_dir() / "nico_whatsapp_seen.json")
+            )
+        except Exception:  # pragma: no cover - config is optional for the bridge
+            return None
+
+    def _load_seen(self) -> None:
+        if self._dedupe_path is None or not self._dedupe_path.exists():
+            return
+        try:
+            import json as _json
+
+            values = _json.loads(self._dedupe_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if isinstance(values, list):
+            with self._seen_lock:
+                self._seen.extend(str(item) for item in values[-_SEEN_MESSAGE_LIMIT:])
+
+    def _save_seen(self) -> None:
+        if self._dedupe_path is None:
+            return
+        import json as _json
+
+        try:
+            self._dedupe_path.parent.mkdir(parents=True, exist_ok=True)
+            with self._seen_lock:
+                values = list(self._seen)
+            self._dedupe_path.write_text(
+                _json.dumps(values[-_SEEN_MESSAGE_LIMIT:]), encoding="utf-8"
+            )
+        except OSError:  # pragma: no cover - disk failure must not break chat
+            logger.debug("Could not persist WhatsApp message ids", exc_info=True)
 
     @property
     def chat(self) -> NicoMobileChat:
@@ -833,6 +867,7 @@ class WhatsAppChatBridge:
             if message_id in self._seen:
                 return True
             self._seen.append(message_id)
+        self._save_seen()
         return False
 
     def handle_inbound(
@@ -845,6 +880,8 @@ class WhatsAppChatBridge:
         message_id: str = "",
         is_group: bool = False,
         from_me: bool = False,
+        media_path: str = "",
+        media_kind: str = "",
     ) -> Optional[str]:
         """Return the reply for one inbound message, or ``None`` to stay silent."""
         from openjarvis.nico.whatsapp import NicoWhatsAppError
@@ -858,6 +895,8 @@ class WhatsAppChatBridge:
                 message_id=message_id,
                 is_group=is_group,
                 from_me=from_me,
+                media_path=media_path,
+                media_kind=media_kind,
             )
         except NicoWhatsAppError:
             logger.info("Ignoring WhatsApp message that failed the allow-list")
@@ -868,9 +907,26 @@ class WhatsAppChatBridge:
             logger.info("Ignoring duplicate WhatsApp message %s", message.message_id)
             return None
 
+        text = message.text
+        if message.media_kind in {"audio", "voice"} and message.media_path:
+            from openjarvis.nico.whatsapp import transcribe_voice_note
+
+            try:
+                transcript = transcribe_voice_note(message.media_path)
+            except Exception as exc:  # noqa: BLE001 - report, never crash
+                logger.warning("Voice-note transcription failed: %s", exc)
+                return (
+                    "NICO could not transcribe that voice note. Check that a "
+                    "local speech backend is installed."
+                )
+            heard = str(transcript.get("text", "") or "").strip()
+            if not heard:
+                return "NICO did not hear any speech in that voice note."
+            text = heard
+
         conversation = f"wa:{message.account_id}:{message.sender}"
         try:
-            return self._dispatch(conversation, message.text)
+            return self._dispatch(conversation, text)
         except NicoMobileError as exc:
             text = str(exc)
             # ``NicoMobileChat`` already prefixes its own failures.
@@ -922,9 +978,11 @@ class WhatsAppChatBridge:
             return "No actions are waiting for approval."
         lines = ["Actions waiting for approval:"]
         for item in pending:
-            flag = " (critical: confirmation code required)" if item.get(
-                "confirmation_required"
-            ) else ""
+            flag = (
+                " (critical: confirmation code required)"
+                if item.get("confirmation_required")
+                else ""
+            )
             lines.append(
                 f"- {item['id']} {item['tool']} [{item['risk']}]{flag}\n"
                 f"  {item.get('preview') or '{}'}"

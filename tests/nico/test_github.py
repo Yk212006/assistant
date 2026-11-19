@@ -40,6 +40,21 @@ _WRITES = {
     "github_add_labels",
     "github_close_pull_request",
     "github_merge_pull_request",
+    "github_create_branch",
+    "github_review_pull_request",
+    "github_create_repository",
+    "github_put_file",
+    "github_commit_files",
+    "github_create_pull_request",
+    "github_delete_branch",
+}
+
+_HIGH_WRITES = {
+    "github_merge_pull_request",
+    "github_create_repository",
+    "github_put_file",
+    "github_commit_files",
+    "github_create_pull_request",
 }
 
 
@@ -132,9 +147,7 @@ class FakeGitHub:
         self.calls.append(("close_pull_request", repo, number))
         return self.documents[0]
 
-    def merge_pull_request(
-        self, repo: str, number: int, *, method: str
-    ) -> Document:
+    def merge_pull_request(self, repo: str, number: int, *, method: str) -> Document:
         self.calls.append(("merge_pull_request", repo, number, method))
         self.merges.append((repo, number, method))
         return self.documents[0]
@@ -280,9 +293,7 @@ def test_medium_comment_is_denied_before_the_body_runs(tmp_path) -> None:
         auto_approve_max_risk=RiskLevel.LOW,
     )
     result = _call(
-        _executor(
-            GitHubCommentTool(service=NicoGitHub({"github": fake})), gateway
-        ),
+        _executor(GitHubCommentTool(service=NicoGitHub({"github": fake})), gateway),
         "github_comment",
         {"repo": "org/repo", "number": 7, "body": "Thanks"},
     )
@@ -323,11 +334,16 @@ def test_write_risk_tiers_and_confirmation_flags() -> None:
         classify_risk(ActionRequest("github_merge_pull_request", {}, capabilities=()))
         is RiskLevel.HIGH
     )
-    for name in _WRITES - {"github_merge_pull_request"}:
+    for name in _WRITES - _HIGH_WRITES - {"github_delete_branch"}:
         assert (
-            classify_risk(ActionRequest(name, {}, capabilities=()))
-            is RiskLevel.MEDIUM
+            classify_risk(ActionRequest(name, {}, capabilities=())) is RiskLevel.MEDIUM
         )
+    for name in _HIGH_WRITES:
+        assert classify_risk(ActionRequest(name, {}, capabilities=())) is RiskLevel.HIGH
+    assert (
+        classify_risk(ActionRequest("github_delete_branch", {}, capabilities=()))
+        is RiskLevel.CRITICAL
+    )
     assert (
         classify_risk(ActionRequest("github_list_issues", {}, capabilities=()))
         is RiskLevel.READ_ONLY

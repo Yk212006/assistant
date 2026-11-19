@@ -83,9 +83,7 @@ class VoiceLoop:
 
         if self.push_to_talk:
             try:
-                self._listener = PushToTalkListener(
-                    self._profile.push_to_talk_hotkey
-                )
+                self._listener = PushToTalkListener(self._profile.push_to_talk_hotkey)
             except NicoVoiceError as exc:
                 self.console.print(f"[red]{escape(str(exc))}[/red]")
                 return EXIT_CONFIG
@@ -145,8 +143,7 @@ class VoiceLoop:
 
         assert self._profile is not None
         activation = (
-            f"press [magenta]{escape(self._listener.hotkey.label())}[/magenta] "
-            "to talk"
+            f"press [magenta]{escape(self._listener.hotkey.label())}[/magenta] to talk"
             if self.push_to_talk
             else f'say "[magenta]{escape(self._profile.wake_word)}[/magenta]" '
             "then your request"
@@ -215,9 +212,7 @@ class VoiceLoop:
         try:
             result = self._engine.generate(self._history, **kwargs)
             content = (
-                result.get("content", "")
-                if isinstance(result, dict)
-                else str(result)
+                result.get("content", "") if isinstance(result, dict) else str(result)
             )
         except Exception as exc:
             self.console.print(f"[red]Generation failed: {escape(str(exc))}[/red]")

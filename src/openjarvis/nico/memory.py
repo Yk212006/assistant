@@ -55,9 +55,36 @@ KIND_BOOST = {KIND_PREFERENCE: 0.15, KIND_PROJECT: 0.10, KIND_SUMMARY: 0.05}
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _STOPWORDS = frozenset(
     {
-        "the", "a", "an", "and", "or", "but", "is", "are", "was", "were",
-        "to", "of", "in", "on", "for", "with", "at", "by", "from", "as",
-        "it", "that", "this", "i", "you", "my", "me", "we", "our", "be",
+        "the",
+        "a",
+        "an",
+        "and",
+        "or",
+        "but",
+        "is",
+        "are",
+        "was",
+        "were",
+        "to",
+        "of",
+        "in",
+        "on",
+        "for",
+        "with",
+        "at",
+        "by",
+        "from",
+        "as",
+        "it",
+        "that",
+        "this",
+        "i",
+        "you",
+        "my",
+        "me",
+        "we",
+        "our",
+        "be",
     }
 )
 
@@ -441,9 +468,7 @@ class NicoMemory:
                 kind = KIND_FACT
             scope = str(raw.get("scope", "") or "").strip() or None
             if scope and not (
-                scope == self.user_scope
-                or scope.startswith("project:")
-                or scope == ""
+                scope == self.user_scope or scope.startswith("project:") or scope == ""
             ):
                 # Importing another user's memories into this store would
                 # break isolation; keep the entry but attach it to this user.

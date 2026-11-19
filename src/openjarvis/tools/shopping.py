@@ -1,8 +1,8 @@
-"""Gateway-ready shopping tools — read-only catalogue search.
+"""Gateway-ready shopping tools — catalogue search, price watch, cart plan.
 
-Both tools are read-only. No cart, checkout or purchase tool exists: Amazon
-and Flipkart do not expose public purchase APIs, so buying stays a manual
-action in the user's browser.
+Amazon and Flipkart do not expose public purchase APIs, so no tool places an
+order. ``shopping_cart_plan`` prepares a reviewed cart with exact product URLs
+and totals and always stops before checkout.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from openjarvis.connectors._stubs import Document
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
 from openjarvis.nico.google import document_to_dict
+from openjarvis.nico.price_watch import PriceWatch, PriceWatchError
 from openjarvis.nico.shopping import NicoShopping, NicoShoppingError
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
@@ -28,8 +29,7 @@ def _documents_payload(operation: str, documents: List[Document]) -> str:
             "operation": operation,
             "count": len(documents),
             "items": [
-                document_to_dict(document, content_limit=1200)
-                for document in documents
+                document_to_dict(document, content_limit=1200) for document in documents
             ],
         },
         ensure_ascii=False,
@@ -162,7 +162,202 @@ class ShoppingProductTool(_ShoppingTool):
         )
 
 
-SHOPPING_TOOL_CLASSES = (ShoppingSearchTool, ShoppingProductTool)
+class _PriceWatchTool(_ShoppingTool):
+    def __init__(self, service=None, watch=None) -> None:
+        super().__init__(service=service)
+        self._watch = watch
+
+    def _watcher(self) -> PriceWatch:
+        return (
+            self._watch
+            if self._watch is not None
+            else PriceWatch(shopping=self._shopping())
+        )
+
+    def _json(self, call: Any, *, operation: str) -> ToolResult:
+        try:
+            result = call()
+        except (PriceWatchError, NicoShoppingError, RuntimeError, ValueError) as exc:
+            return _error(self.tool_id, exc)
+        return ToolResult(
+            tool_name=self.tool_id,
+            content=json.dumps(
+                {"operation": operation, "result": result}, ensure_ascii=False
+            ),
+            success=True,
+            metadata={"operation": operation},
+        )
+
+
+@ToolRegistry.register("shopping_watch_add")
+class ShoppingWatchAddTool(_PriceWatchTool):
+    """Track one product's price."""
+
+    tool_id = "shopping_watch_add"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "Add a product to the local wishlist and record its current "
+                "catalogue price, optionally with a target price."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "item_id": {"type": "string"},
+                    "provider": {"type": "string"},
+                    "target_price": {"type": "number"},
+                },
+                "required": ["item_id"],
+            },
+            category="integration",
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        target = params.get("target_price")
+        return self._json(
+            lambda: self._watcher().add(
+                str(params.get("item_id", "")),
+                provider=str(params.get("provider", "") or ""),
+                target_price=float(target) if target is not None else None,
+            ),
+            operation="shopping.watch.add",
+        )
+
+
+@ToolRegistry.register("shopping_watches")
+class ShoppingWatchesTool(_PriceWatchTool):
+    """List watched products."""
+
+    tool_id = "shopping_watches"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "List wishlist products with last price, lowest price and "
+                "target status."
+            ),
+            parameters={"type": "object", "properties": {}},
+            category="integration",
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._json(
+            lambda: self._watcher().list(), operation="shopping.watch.list"
+        )
+
+
+@ToolRegistry.register("shopping_watch_remove")
+class ShoppingWatchRemoveTool(_PriceWatchTool):
+    """Remove a watched product."""
+
+    tool_id = "shopping_watch_remove"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="Remove one product from the wishlist by item id.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "item_id": {"type": "string"},
+                    "provider": {"type": "string"},
+                },
+                "required": ["item_id"],
+            },
+            category="integration",
+            requires_confirmation=True,
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._json(
+            lambda: self._watcher().remove(
+                str(params.get("item_id", "")),
+                provider=str(params.get("provider", "") or ""),
+            ),
+            operation="shopping.watch.remove",
+        )
+
+
+@ToolRegistry.register("shopping_watch_check")
+class ShoppingWatchCheckTool(_PriceWatchTool):
+    """Refresh watched prices."""
+
+    tool_id = "shopping_watch_check"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "Re-read catalogue prices for watched products and report price "
+                "drops and products that met their target price."
+            ),
+            parameters={"type": "object", "properties": {}},
+            category="integration",
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._json(
+            lambda: self._watcher().check(), operation="shopping.watch.check"
+        )
+
+
+@ToolRegistry.register("shopping_cart_plan")
+class ShoppingCartPlanTool(_PriceWatchTool):
+    """Prepare a reviewed cart; never orders."""
+
+    tool_id = "shopping_cart_plan"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "Prepare a cart plan from wished items or explicit item ids with "
+                "product URLs, quantities and totals. Stops before checkout and "
+                "never places an order."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "item_ids": {"type": "array", "items": {"type": "string"}},
+                    "provider": {"type": "string"},
+                    "quantity": {"type": "integer", "default": 1},
+                },
+            },
+            category="integration",
+            requires_confirmation=True,
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        items = params.get("item_ids") or None
+        return self._json(
+            lambda: self._watcher().plan_cart(
+                list(items) if items else None,
+                provider=str(params.get("provider", "") or ""),
+                quantity=int(params.get("quantity", 1) or 1),
+            ),
+            operation="shopping.cart.plan",
+        )
+
+
+SHOPPING_TOOL_CLASSES = (
+    ShoppingSearchTool,
+    ShoppingProductTool,
+    ShoppingWatchAddTool,
+    ShoppingWatchesTool,
+    ShoppingWatchRemoveTool,
+    ShoppingWatchCheckTool,
+    ShoppingCartPlanTool,
+)
 
 
 def shopping_tools(service: Optional[NicoShopping] = None) -> List[BaseTool]:
@@ -172,7 +367,12 @@ def shopping_tools(service: Optional[NicoShopping] = None) -> List[BaseTool]:
 
 __all__ = [
     "SHOPPING_TOOL_CLASSES",
+    "ShoppingCartPlanTool",
     "ShoppingProductTool",
     "ShoppingSearchTool",
+    "ShoppingWatchAddTool",
+    "ShoppingWatchCheckTool",
+    "ShoppingWatchRemoveTool",
+    "ShoppingWatchesTool",
     "shopping_tools",
 ]

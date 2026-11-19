@@ -40,9 +40,7 @@ def test_screen_capture_is_refused_when_awareness_is_off(monkeypatch):
         called = True
         return "capture.png"
 
-    monkeypatch.setattr(
-        "openjarvis.cli._screen.capture_screen_to_temp", fail_if_called
-    )
+    monkeypatch.setattr("openjarvis.cli._screen.capture_screen_to_temp", fail_if_called)
     with pytest.raises(NicoDesktopError, match="Screen awareness is off"):
         NicoDesktop(config).capture_screen()
     assert called is False

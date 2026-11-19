@@ -288,9 +288,7 @@ class NicoModelManager:
             return self._engine_name
         configured = getattr(getattr(self.config, "engine", None), "default", "") or ""
         if self._engine is not None and not configured:
-            configured = (
-                getattr(_raw_engine(self._engine), "engine_id", "") or ""
-            )
+            configured = getattr(_raw_engine(self._engine), "engine_id", "") or ""
         return configured
 
     @property
@@ -317,9 +315,7 @@ class NicoModelManager:
         from openjarvis.nico.profile import nico_active
 
         nico = getattr(self.config, "nico", None)
-        if not nico_active(self.config) or not bool(
-            getattr(nico, "local_only", True)
-        ):
+        if not nico_active(self.config) or not bool(getattr(nico, "local_only", True)):
             return
         name = self.engine_name.lower()
         engine = _raw_engine(self._engine)
@@ -354,9 +350,7 @@ class NicoModelManager:
             name: {"size_bytes": 0, "parameter_size": "", "quantization": ""}
             for name in names
         }
-        if getattr(engine, "engine_id", "") != "ollama" or not hasattr(
-            engine, "_host"
-        ):
+        if getattr(engine, "engine_id", "") != "ollama" or not hasattr(engine, "_host"):
             return inventory
         try:
             import httpx
@@ -371,9 +365,7 @@ class NicoModelManager:
                 inventory[name] = {
                     "size_bytes": int(item.get("size", 0) or 0),
                     "parameter_size": str(details.get("parameter_size", "") or ""),
-                    "quantization": str(
-                        details.get("quantization_level", "") or ""
-                    ),
+                    "quantization": str(details.get("quantization_level", "") or ""),
                 }
         except Exception as exc:  # pragma: no cover - live engine metadata
             logger.debug("Could not read Ollama model details: %s", exc)
@@ -381,9 +373,7 @@ class NicoModelManager:
 
     def _loaded(self) -> Dict[str, Dict[str, Any]]:
         engine = _raw_engine(self.engine)
-        if getattr(engine, "engine_id", "") != "ollama" or not hasattr(
-            engine, "_host"
-        ):
+        if getattr(engine, "engine_id", "") != "ollama" or not hasattr(engine, "_host"):
             return {}
         try:
             import httpx
@@ -445,9 +435,7 @@ class NicoModelManager:
             None,
         )
         is_loaded = loaded_entry is not None
-        loaded_vram = float(
-            (loaded_entry or {}).get("size_vram", 0) or 0
-        ) / _GB
+        loaded_vram = float((loaded_entry or {}).get("size_vram", 0) or 0) / _GB
 
         fits = True
         reason = ""
@@ -460,10 +448,7 @@ class NicoModelManager:
             reason = "model size is unknown; the RAM/VRAM guard could not verify it"
         elif is_loaded and loaded_vram > 0:
             fits = True
-            reason = (
-                f"already loaded with {loaded_vram:.1f} GB on the "
-                f"{device} device"
-            )
+            reason = f"already loaded with {loaded_vram:.1f} GB on the {device} device"
         elif required > available:
             fits = False
             reason = (
@@ -476,8 +461,8 @@ class NicoModelManager:
                 f"on the {device} device"
             )
 
-        source = "installed" if match else (
-            "catalog" if spec is not None else "estimate"
+        source = (
+            "installed" if match else ("catalog" if spec is not None else "estimate")
         )
         return ModelStatus(
             model_id=model_id,
@@ -499,9 +484,11 @@ class NicoModelManager:
     def active_model(self) -> str:
         nico = getattr(self.config, "nico", None)
         intelligence = getattr(self.config, "intelligence", None)
-        return getattr(nico, "default_model", "") or getattr(
-            intelligence, "default_model", ""
-        ) or ""
+        return (
+            getattr(nico, "default_model", "")
+            or getattr(intelligence, "default_model", "")
+            or ""
+        )
 
     def statuses(self) -> List[ModelStatus]:
         """Return every installed model plus the active model, with fit data."""
@@ -512,9 +499,7 @@ class NicoModelManager:
         if active and not any(_same_model(name, active) for name in names):
             names.append(active)
         return [
-            self._status_from(
-                name, inventory=inventory, loaded=loaded, active=active
-            )
+            self._status_from(name, inventory=inventory, loaded=loaded, active=active)
             for name in names
         ]
 
@@ -533,9 +518,9 @@ class NicoModelManager:
         """Verify that *model_id* is installed and fits in local memory."""
         status = self.status(model_id)
         if not status.installed:
-            installed = ", ".join(
-                sorted({name for name in self._inventory()})
-            ) or "none"
+            installed = (
+                ", ".join(sorted({name for name in self._inventory()})) or "none"
+            )
             raise NicoModelNotInstalled(
                 f"Model {model_id!r} is not installed on the "
                 f"{self.engine_name or 'configured'} engine "
@@ -557,9 +542,7 @@ class NicoModelManager:
         if not nico_active(self.config):
             return
         reserve = float(
-            getattr(
-                getattr(self.config, "nico", None), "model_disk_reserve_gb", 2.0
-            )
+            getattr(getattr(self.config, "nico", None), "model_disk_reserve_gb", 2.0)
             or 0.0
         )
         try:
@@ -585,9 +568,7 @@ class NicoModelManager:
             from openjarvis.nico.profile import nico_active
 
             if nico_active(self.config) and bool(
-                getattr(
-                    getattr(self.config, "nico", None), "gateway_enabled", True
-                )
+                getattr(getattr(self.config, "nico", None), "gateway_enabled", True)
             ):
                 raise NicoModelError(
                     "The permission gateway is not installed, so NICO cannot "
@@ -595,9 +576,7 @@ class NicoModelManager:
                     "nico.gateway_enabled."
                 )
             return None
-        decision = gateway.authorize_tool_call(
-            action, params, agent_id="nico.model"
-        )
+        decision = gateway.authorize_tool_call(action, params, agent_id="nico.model")
         if not decision.allowed:
             raise NicoModelPermissionError(decision.describe(), decision)
         return decision

@@ -1829,6 +1829,45 @@ class NicoConfig:
     push_to_talk_hotkey: str = "ctrl+alt+n"
     # Screen awareness is opt-in and off by default.
     screen_awareness: bool = False
+    # Keyboard/mouse/clipboard automation. The permission gateway still
+    # decides whether each action may run; this switch is a hard user-side
+    # veto so input injection can be disabled entirely.
+    desktop_input_enabled: bool = True
+    # File deletion is disabled even when the gateway approves unless this is
+    # explicitly turned on. Other file operations just need allowed_dirs.
+    desktop_file_delete_enabled: bool = False
+    # Browser transfers. Downloads land in browser_download_dir (or the first
+    # security.allowed_dirs entry); uploads are denied unless the page host is
+    # listed in browser_upload_domains (comma separated, *.example.com allowed).
+    browser_download_dir: str = ""
+    browser_upload_domains: str = ""
+    # Role-based access control. Empty uses the default policy path. Roles are
+    # enforced only when rbac_enforce is on; assign roles first.
+    rbac_file: str = ""
+    rbac_enforce: bool = False
+    # UPS / power monitoring. A shutdown command is required before NICO will
+    # ever act on a low battery, and dry_run defaults to on.
+    ups_enabled: bool = False
+    ups_poll_seconds: int = 30
+    ups_low_battery_percent: int = 15
+    ups_critical_battery_percent: int = 8
+    ups_shutdown_command: str = ""
+    ups_dry_run: bool = True
+    # TLS for the mobile/remote HTTP surface. Empty means plain HTTP (loopback
+    # only unless remote access is explicitly configured).
+    tls_cert_file: str = ""
+    tls_key_file: str = ""
+    # Scheduled backups. Zero disables the background schedule.
+    backup_interval_hours: float = 0.0
+    backup_keep: int = 7
+    # Hourly briefings inside an operating window. ``00:00`` as the end means
+    # midnight. Sources are connector ids; empty uses the NICO defaults.
+    briefing_enabled: bool = False
+    briefing_start: str = "08:00"
+    briefing_end: str = "00:00"
+    briefing_sources: str = ""
+    # Local wishlist/price-history store. Empty uses ~/.openjarvis.
+    price_watch_path: str = ""
     # Memory owner identity. Scopes personal memories as ``user:<id>`` so the
     # CLI, server and agents all read the same memories.
     user_id: str = "local-user"
@@ -1850,6 +1889,9 @@ class NicoConfig:
     whatsapp_enabled: bool = False
     whatsapp_allowlist: str = ""
     whatsapp_allow_groups: bool = False
+    # Ids of handled WhatsApp messages, persisted so a bridge restart cannot
+    # act on the same message twice.
+    whatsapp_seen_file: str = ""
     whatsapp_accounts: List[NicoWhatsAppAccountConfig] = field(
         default_factory=list
     )

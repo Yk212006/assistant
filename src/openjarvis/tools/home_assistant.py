@@ -32,8 +32,7 @@ def _documents_payload(operation: str, documents: List[Document]) -> str:
             "operation": operation,
             "count": len(documents),
             "items": [
-                document_to_dict(document, content_limit=1200)
-                for document in documents
+                document_to_dict(document, content_limit=1200) for document in documents
             ],
         },
         ensure_ascii=False,
@@ -50,11 +49,7 @@ class _HomeAssistantTool(BaseTool):
         self._service = service
 
     def _home(self) -> NicoHomeAssistant:
-        return (
-            self._service
-            if self._service is not None
-            else NicoHomeAssistant()
-        )
+        return self._service if self._service is not None else NicoHomeAssistant()
 
     def _documents(self, call: Any, *, operation: str) -> ToolResult:
         try:
@@ -151,7 +146,7 @@ class HomeAssistantControlTool(_HomeAssistantTool):
                         "type": "object",
                         "description": (
                             "Optional bounded service data, for example "
-                            "{\"brightness\": 120} or {\"temperature\": 21}."
+                            '{"brightness": 120} or {"temperature": 21}.'
                         ),
                         "additionalProperties": True,
                         "default": {},
@@ -224,10 +219,137 @@ class HomeAssistantLockTool(_HomeAssistantTool):
         )
 
 
+@ToolRegistry.register("home_assistant_automations")
+class HomeAssistantAutomationsTool(_HomeAssistantTool):
+    """List configured automations."""
+
+    tool_id = "home_assistant_automations"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "List Home Assistant automations with their id, entity, alias, "
+                "state and last-triggered time. Never changes anything."
+            ),
+            parameters={"type": "object", "properties": {}},
+            category="integration",
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        try:
+            automations = self._home().automations()
+        except (NicoHomeAssistantError, RuntimeError, ValueError) as exc:
+            return _error(self.tool_id, exc)
+        return ToolResult(
+            tool_name=self.tool_id,
+            content=json.dumps(
+                {
+                    "operation": "automation.list",
+                    "count": len(automations),
+                    "items": automations,
+                },
+                ensure_ascii=False,
+            ),
+            success=True,
+            metadata={"operation": "automation.list"},
+        )
+
+
+@ToolRegistry.register("home_assistant_save_automation")
+class HomeAssistantSaveAutomationTool(_HomeAssistantTool):
+    """Create or replace one automation."""
+
+    tool_id = "home_assistant_save_automation"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "Create or replace a Home Assistant automation. `config` needs "
+                "an alias, at least one trigger and at least one action; shell "
+                "and restart services are refused."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "automation_id": {"type": "string"},
+                    "config": {"type": "object"},
+                },
+                "required": ["automation_id", "config"],
+            },
+            category="integration",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        try:
+            result = self._home().save_automation(
+                str(params.get("automation_id", "")), params.get("config") or {}
+            )
+        except (NicoHomeAssistantError, RuntimeError, ValueError) as exc:
+            return _error(self.tool_id, exc)
+        return ToolResult(
+            tool_name=self.tool_id,
+            content=json.dumps(
+                {"operation": "automation.save", "result": result},
+                ensure_ascii=False,
+            ),
+            success=True,
+            metadata={"operation": "automation.save"},
+        )
+
+
+@ToolRegistry.register("home_assistant_delete_automation")
+class HomeAssistantDeleteAutomationTool(_HomeAssistantTool):
+    """Delete one automation (destructive)."""
+
+    tool_id = "home_assistant_delete_automation"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="Delete one Home Assistant automation by id.",
+            parameters={
+                "type": "object",
+                "properties": {"automation_id": {"type": "string"}},
+                "required": ["automation_id"],
+            },
+            category="integration",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        try:
+            result = self._home().delete_automation(
+                str(params.get("automation_id", ""))
+            )
+        except (NicoHomeAssistantError, RuntimeError, ValueError) as exc:
+            return _error(self.tool_id, exc)
+        return ToolResult(
+            tool_name=self.tool_id,
+            content=json.dumps(
+                {"operation": "automation.delete", "result": result},
+                ensure_ascii=False,
+            ),
+            success=True,
+            metadata={"operation": "automation.delete"},
+        )
+
+
 HOME_ASSISTANT_TOOL_CLASSES = (
     HomeAssistantStatusTool,
     HomeAssistantControlTool,
     HomeAssistantLockTool,
+    HomeAssistantAutomationsTool,
+    HomeAssistantSaveAutomationTool,
+    HomeAssistantDeleteAutomationTool,
 )
 
 
@@ -240,8 +362,11 @@ def home_assistant_tools(
 
 __all__ = [
     "HOME_ASSISTANT_TOOL_CLASSES",
+    "HomeAssistantAutomationsTool",
     "HomeAssistantControlTool",
+    "HomeAssistantDeleteAutomationTool",
     "HomeAssistantLockTool",
+    "HomeAssistantSaveAutomationTool",
     "HomeAssistantStatusTool",
     "home_assistant_tools",
 ]

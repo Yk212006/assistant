@@ -591,9 +591,7 @@ class Installer:
                 f"add {self._paths.bin_dir} to PATH in your shell profile",
             )
         current = _read_user_path()
-        entries = [
-            _expand(entry) for entry in current.split(";") if entry.strip()
-        ]
+        entries = [_expand(entry) for entry in current.split(";") if entry.strip()]
         wanted = str(self._paths.bin_dir)
         normalised = wanted.rstrip("\\/").lower()
         if any(entry.rstrip("\\/").lower() == normalised for entry in entries):
@@ -619,11 +617,8 @@ class Installer:
         self._paths.log_path.parent.mkdir(parents=True, exist_ok=True)
         command = " ".join(f'"{part}"' for part in self.service_command())
         if self._platform == "nt":
-            return f"@echo off\r\n{command} >> \"{self._paths.log_path}\" 2>&1\r\n"
-        return (
-            "#!/bin/sh\n"
-            f"{command} >> \"{self._paths.log_path}\" 2>&1\n"
-        )
+            return f'@echo off\r\n{command} >> "{self._paths.log_path}" 2>&1\r\n'
+        return f'#!/bin/sh\n{command} >> "{self._paths.log_path}" 2>&1\n'
 
     def install_service(self, *, dry_run: bool = False) -> ActionResult:
         if self._platform != "nt":
@@ -732,9 +727,7 @@ class Installer:
             results.append(
                 ActionResult("config", "planned", f"write {self._paths.config_path}")
             )
-            results.append(
-                ActionResult("shim", "planned", f"write {self._paths.shim}")
-            )
+            results.append(ActionResult("shim", "planned", f"write {self._paths.shim}"))
             if pull:
                 results.append(self.pull_model(model, dry_run=True))
             if startup:
@@ -808,9 +801,7 @@ class Installer:
                 )
                 data_detail = f"refusing: {reason}"
             elif dry_run:
-                actions.append(
-                    ActionResult("data", "planned", f"delete {target}")
-                )
+                actions.append(ActionResult("data", "planned", f"delete {target}"))
                 data_detail = f"would delete {target}"
             else:
                 release_state_handles()

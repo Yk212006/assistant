@@ -157,8 +157,7 @@ def _validate_mobile(config: Any) -> None:
         ) from exc
     if not 0 <= limit <= 200:
         raise NicoConfigurationError(
-            "nico.mobile_max_history must be between 0 and 200; "
-            f"got {limit}."
+            f"nico.mobile_max_history must be between 0 and 200; got {limit}."
         )
 
 

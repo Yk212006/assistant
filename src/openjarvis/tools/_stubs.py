@@ -400,8 +400,7 @@ class ToolExecutor:
                 return ToolResult(
                     tool_name=tool_call.name,
                     content=(
-                        "Permission gateway error; action denied (fail closed): "
-                        f"{exc}"
+                        f"Permission gateway error; action denied (fail closed): {exc}"
                     ),
                     success=False,
                 )

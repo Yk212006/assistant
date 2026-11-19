@@ -1,9 +1,11 @@
 """Gateway-ready Google Workspace tools.
 
-These tools are intentionally small: each one maps to a single validated
-operation in :mod:`openjarvis.nico.google`. Reads return bounded JSON documents;
-the only writes are archiving/trashing one Gmail message and accepting or
-declining one Calendar invitation. No tool sends email or edits Drive files.
+Each tool maps to one validated operation in :mod:`openjarvis.nico.google`.
+Reads return bounded JSON documents. Writes (send, draft, reply, forward,
+labels, Calendar create/update/delete, Drive upload/folder/rename/move/trash
+and Tasks create/update/delete) are separate tools with their own risk tier and
+confirmation requirement, so the permission gateway can approve or refuse each
+one individually.
 """
 
 from __future__ import annotations
@@ -32,8 +34,7 @@ def _documents_payload(operation: str, documents: List[Document]) -> str:
             "operation": operation,
             "count": len(documents),
             "items": [
-                document_to_dict(document, content_limit=1500)
-                for document in documents
+                document_to_dict(document, content_limit=1500) for document in documents
             ],
         },
         ensure_ascii=False,
@@ -370,11 +371,7 @@ class GoogleCalendarRespondTool(_GoogleTool):
             )
         except (NicoGoogleError, RuntimeError, ValueError) as exc:
             return _error(self.tool_id, exc)
-        detail = (
-            "accepted"
-            if response.strip().lower() == "accept"
-            else "declined"
-        )
+        detail = "accepted" if response.strip().lower() == "accept" else "declined"
         return ToolResult(
             tool_name=self.tool_id,
             content=_action_payload("calendar.respond", cleaned, detail),
@@ -521,17 +518,792 @@ class GoogleTasksListTool(_GoogleTool):
         )
 
 
+class _GoogleActionTool(_GoogleTool):
+    """Shared single-action execution and JSON result."""
+
+    operation = ""
+
+    def _run(self, call: Any) -> ToolResult:
+        try:
+            result = call()
+        except (NicoGoogleError, RuntimeError, ValueError) as exc:
+            return _error(self.tool_id, exc)
+        return ToolResult(
+            tool_name=self.tool_id,
+            content=json.dumps(
+                {"operation": self.operation, "status": "ok", "result": result},
+                ensure_ascii=False,
+            ),
+            success=True,
+            metadata={"operation": self.operation, **(result or {})},
+        )
+
+
+@ToolRegistry.register("google_gmail_send")
+class GoogleGmailSendTool(_GoogleActionTool):
+    """Send one email. Requires explicit approval."""
+
+    tool_id = "google_gmail_send"
+    operation = "gmail.send"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "Send an email from the signed-in Gmail account. This delivers "
+                "the message immediately and cannot be undone."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "to": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Recipient addresses.",
+                    },
+                    "subject": {"type": "string"},
+                    "body": {"type": "string"},
+                    "cc": {"type": "array", "items": {"type": "string"}},
+                    "bcc": {"type": "array", "items": {"type": "string"}},
+                    "html": {"type": "boolean", "default": False},
+                },
+                "required": ["to", "subject", "body"],
+            },
+            category="productivity",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._google().gmail_send(
+                params.get("to"),
+                params.get("subject", ""),
+                params.get("body", ""),
+                cc=params.get("cc"),
+                bcc=params.get("bcc"),
+                html=bool(params.get("html", False)),
+            )
+        )
+
+
+@ToolRegistry.register("google_gmail_draft")
+class GoogleGmailDraftTool(_GoogleActionTool):
+    """Create a Gmail draft without sending it."""
+
+    tool_id = "google_gmail_draft"
+    operation = "gmail.draft"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="Create a Gmail draft. Nothing is sent.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "to": {"type": "array", "items": {"type": "string"}},
+                    "subject": {"type": "string"},
+                    "body": {"type": "string"},
+                    "cc": {"type": "array", "items": {"type": "string"}},
+                    "bcc": {"type": "array", "items": {"type": "string"}},
+                    "html": {"type": "boolean", "default": False},
+                },
+                "required": ["to", "subject", "body"],
+            },
+            category="productivity",
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._google().gmail_draft(
+                params.get("to"),
+                params.get("subject", ""),
+                params.get("body", ""),
+                cc=params.get("cc"),
+                bcc=params.get("bcc"),
+                html=bool(params.get("html", False)),
+            )
+        )
+
+
+@ToolRegistry.register("google_gmail_reply")
+class GoogleGmailReplyTool(_GoogleActionTool):
+    """Reply to one message in its thread."""
+
+    tool_id = "google_gmail_reply"
+    operation = "gmail.reply"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="Reply to the sender of one Gmail message, keeping the thread.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "message_id": {"type": "string"},
+                    "body": {"type": "string"},
+                    "html": {"type": "boolean", "default": False},
+                },
+                "required": ["message_id", "body"],
+            },
+            category="productivity",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._google().gmail_reply(
+                str(params.get("message_id", "")),
+                params.get("body", ""),
+                html=bool(params.get("html", False)),
+            )
+        )
+
+
+@ToolRegistry.register("google_gmail_forward")
+class GoogleGmailForwardTool(_GoogleActionTool):
+    """Forward one message."""
+
+    tool_id = "google_gmail_forward"
+    operation = "gmail.forward"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="Forward one Gmail message's text to new recipients.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "message_id": {"type": "string"},
+                    "to": {"type": "array", "items": {"type": "string"}},
+                    "body": {"type": "string"},
+                },
+                "required": ["message_id", "to"],
+            },
+            category="productivity",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._google().gmail_forward(
+                str(params.get("message_id", "")),
+                params.get("to"),
+                body=str(params.get("body", "")),
+            )
+        )
+
+
+@ToolRegistry.register("google_gmail_labels")
+class GoogleGmailLabelsTool(_GoogleTool):
+    """List Gmail labels."""
+
+    tool_id = "google_gmail_labels"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="List Gmail labels with their ids and types.",
+            parameters={"type": "object", "properties": {}},
+            category="productivity",
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        try:
+            labels = self._google().gmail_labels()
+        except (NicoGoogleError, RuntimeError, ValueError) as exc:
+            return _error(self.tool_id, exc)
+        return ToolResult(
+            tool_name=self.tool_id,
+            content="\n".join(f"{item['id']}\t{item['name']}" for item in labels),
+            success=True,
+            metadata={"count": len(labels), "labels": labels},
+        )
+
+
+@ToolRegistry.register("google_gmail_label")
+class GoogleGmailLabelTool(_GoogleActionTool):
+    """Add or remove one label on one message."""
+
+    tool_id = "google_gmail_label"
+    operation = "gmail.label"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="Add or remove one Gmail label on one message.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "message_id": {"type": "string"},
+                    "label_id": {"type": "string"},
+                    "add": {"type": "boolean", "default": True},
+                },
+                "required": ["message_id", "label_id"],
+            },
+            category="productivity",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._google().gmail_label(
+                str(params.get("message_id", "")),
+                str(params.get("label_id", "")),
+                add=bool(params.get("add", True)),
+            )
+        )
+
+
+@ToolRegistry.register("google_calendar_create")
+class GoogleCalendarCreateTool(_GoogleActionTool):
+    """Create one Calendar event."""
+
+    tool_id = "google_calendar_create"
+    operation = "calendar.create"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "Create a Google Calendar event from ISO 8601 start and end "
+                "times, optionally inviting attendees."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "summary": {"type": "string"},
+                    "start": {"type": "string", "description": "ISO 8601 start."},
+                    "end": {"type": "string", "description": "ISO 8601 end."},
+                    "description": {"type": "string"},
+                    "location": {"type": "string"},
+                    "attendees": {"type": "array", "items": {"type": "string"}},
+                    "calendar_id": {"type": "string", "default": "primary"},
+                    "timezone": {"type": "string", "default": "UTC"},
+                },
+                "required": ["summary", "start", "end"],
+            },
+            category="productivity",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._google().calendar_create(
+                str(params.get("summary", "")),
+                params.get("start"),
+                params.get("end"),
+                calendar_id=str(params.get("calendar_id", "primary") or "primary"),
+                description=str(params.get("description", "")),
+                location=str(params.get("location", "")),
+                attendees=params.get("attendees"),
+                timezone_name=str(params.get("timezone", "UTC") or "UTC"),
+            )
+        )
+
+
+@ToolRegistry.register("google_calendar_update")
+class GoogleCalendarUpdateTool(_GoogleActionTool):
+    """Edit one Calendar event."""
+
+    tool_id = "google_calendar_update"
+    operation = "calendar.update"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "Edit one Google Calendar event's title, time, description or location."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "event_id": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "start": {"type": "string"},
+                    "end": {"type": "string"},
+                    "description": {"type": "string"},
+                    "location": {"type": "string"},
+                    "calendar_id": {"type": "string", "default": "primary"},
+                    "timezone": {"type": "string", "default": "UTC"},
+                },
+                "required": ["event_id"],
+            },
+            category="productivity",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._google().calendar_update(
+                str(params.get("event_id", "")),
+                calendar_id=str(params.get("calendar_id", "primary") or "primary"),
+                summary=params.get("summary"),
+                start=params.get("start"),
+                end=params.get("end"),
+                description=params.get("description"),
+                location=params.get("location"),
+                timezone_name=str(params.get("timezone", "UTC") or "UTC"),
+            )
+        )
+
+
+@ToolRegistry.register("google_calendar_delete")
+class GoogleCalendarDeleteTool(_GoogleActionTool):
+    """Cancel one Calendar event."""
+
+    tool_id = "google_calendar_delete"
+    operation = "calendar.delete"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="Delete (cancel) one Google Calendar event.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "event_id": {"type": "string"},
+                    "calendar_id": {"type": "string", "default": "primary"},
+                },
+                "required": ["event_id"],
+            },
+            category="productivity",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._google().calendar_delete(
+                str(params.get("event_id", "")),
+                calendar_id=str(params.get("calendar_id", "primary") or "primary"),
+            )
+        )
+
+
+@ToolRegistry.register("google_calendar_availability")
+class GoogleCalendarAvailabilityTool(_GoogleActionTool):
+    """Check Calendar availability for a window."""
+
+    tool_id = "google_calendar_availability"
+    operation = "calendar.availability"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "Check whether a time window is free across one or more calendars."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "start": {"type": "string"},
+                    "end": {"type": "string"},
+                    "calendar_ids": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["start", "end"],
+            },
+            category="productivity",
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._google().calendar_availability(
+                params.get("start"),
+                params.get("end"),
+                calendar_ids=params.get("calendar_ids"),
+            )
+        )
+
+
+@ToolRegistry.register("google_drive_upload")
+class GoogleDriveUploadTool(_GoogleActionTool):
+    """Upload one text or file to Drive."""
+
+    tool_id = "google_drive_upload"
+    operation = "drive.upload"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "Upload a new Drive file from text (content) or from a local "
+                "file (path inside security.allowed_dirs). Max 25 MB."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Drive file name."},
+                    "content": {"type": "string", "description": "Text content."},
+                    "path": {"type": "string", "description": "Local file to upload."},
+                    "mime_type": {"type": "string", "default": "text/plain"},
+                    "parent_id": {"type": "string"},
+                },
+                "required": ["name"],
+            },
+            category="productivity",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        def call() -> Any:
+            path = str(params.get("path", "") or "")
+            if path:
+                from pathlib import Path
+
+                from openjarvis.security.file_policy import is_sensitive_file
+
+                target = Path(path).expanduser().resolve()
+                if is_sensitive_file(target):
+                    raise NicoGoogleError("Refusing to upload a sensitive file.")
+                if not target.is_file():
+                    raise NicoGoogleError(f"Upload path is not a file: {target}")
+                if target.stat().st_size > 25 * 1024 * 1024:
+                    raise NicoGoogleError("Uploads are limited to 25 MB.")
+                return self._google().drive_upload(
+                    str(params.get("name", target.name)),
+                    target.read_bytes(),
+                    mime_type=str(params.get("mime_type", "application/octet-stream")),
+                    parent_id=str(params.get("parent_id", "") or ""),
+                    as_bytes=True,
+                )
+            return self._google().drive_upload(
+                str(params.get("name", "")),
+                params.get("content", ""),
+                mime_type=str(params.get("mime_type", "text/plain")),
+                parent_id=str(params.get("parent_id", "") or ""),
+            )
+
+        return self._run(call)
+
+
+@ToolRegistry.register("google_drive_folder")
+class GoogleDriveFolderTool(_GoogleActionTool):
+    """Create a Drive folder."""
+
+    tool_id = "google_drive_folder"
+    operation = "drive.folder"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="Create a folder in Google Drive.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "parent_id": {"type": "string"},
+                },
+                "required": ["name"],
+            },
+            category="productivity",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._google().drive_create_folder(
+                str(params.get("name", "")),
+                parent_id=str(params.get("parent_id", "") or ""),
+            )
+        )
+
+
+@ToolRegistry.register("google_drive_rename")
+class GoogleDriveRenameTool(_GoogleActionTool):
+    """Rename a Drive file."""
+
+    tool_id = "google_drive_rename"
+    operation = "drive.rename"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="Rename one Google Drive file or folder.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "file_id": {"type": "string"},
+                    "new_name": {"type": "string"},
+                },
+                "required": ["file_id", "new_name"],
+            },
+            category="productivity",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._google().drive_rename(
+                str(params.get("file_id", "")), str(params.get("new_name", ""))
+            )
+        )
+
+
+@ToolRegistry.register("google_drive_move")
+class GoogleDriveMoveTool(_GoogleActionTool):
+    """Move a Drive file."""
+
+    tool_id = "google_drive_move"
+    operation = "drive.move"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="Move one Google Drive file into another folder.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "file_id": {"type": "string"},
+                    "new_parent_id": {"type": "string"},
+                    "old_parent_id": {"type": "string"},
+                },
+                "required": ["file_id", "new_parent_id"],
+            },
+            category="productivity",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._google().drive_move(
+                str(params.get("file_id", "")),
+                str(params.get("new_parent_id", "")),
+                old_parent_id=str(params.get("old_parent_id", "") or ""),
+            )
+        )
+
+
+@ToolRegistry.register("google_drive_trash")
+class GoogleDriveTrashTool(_GoogleActionTool):
+    """Move a Drive file to the trash."""
+
+    tool_id = "google_drive_trash"
+    operation = "drive.trash"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="Move one Google Drive file to the trash (recoverable).",
+            parameters={
+                "type": "object",
+                "properties": {"file_id": {"type": "string"}},
+                "required": ["file_id"],
+            },
+            category="productivity",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._google().drive_trash(str(params.get("file_id", "")))
+        )
+
+
+@ToolRegistry.register("google_tasks_lists")
+class GoogleTasksListsTool(_GoogleTool):
+    """List Google Tasks lists."""
+
+    tool_id = "google_tasks_lists"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="List Google Tasks lists with their ids.",
+            parameters={"type": "object", "properties": {}},
+            category="productivity",
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        try:
+            lists = self._google().tasks_lists()
+        except (NicoGoogleError, RuntimeError, ValueError) as exc:
+            return _error(self.tool_id, exc)
+        return ToolResult(
+            tool_name=self.tool_id,
+            content="\n".join(f"{item['id']}\t{item['title']}" for item in lists),
+            success=True,
+            metadata={"count": len(lists), "lists": lists},
+        )
+
+
+@ToolRegistry.register("google_tasks_create")
+class GoogleTasksCreateTool(_GoogleActionTool):
+    """Create a Google Task."""
+
+    tool_id = "google_tasks_create"
+    operation = "tasks.create"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "Create one Google Task with optional notes, a due date and a list."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "notes": {"type": "string"},
+                    "due": {"type": "string", "description": "RFC 3339 date."},
+                    "task_list": {"type": "string", "default": "@default"},
+                },
+                "required": ["title"],
+            },
+            category="productivity",
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._google().tasks_create(
+                str(params.get("title", "")),
+                notes=str(params.get("notes", "")),
+                due=str(params.get("due", "")),
+                task_list=str(params.get("task_list", "@default") or "@default"),
+            )
+        )
+
+
+@ToolRegistry.register("google_tasks_update")
+class GoogleTasksUpdateTool(_GoogleActionTool):
+    """Edit or complete a Google Task."""
+
+    tool_id = "google_tasks_update"
+    operation = "tasks.update"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "Edit a Google Task's title, notes, due date or completion state."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string"},
+                    "task_list": {"type": "string", "default": "@default"},
+                    "title": {"type": "string"},
+                    "notes": {"type": "string"},
+                    "due": {"type": "string"},
+                    "completed": {"type": "boolean"},
+                },
+                "required": ["task_id"],
+            },
+            category="productivity",
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        completed = params.get("completed")
+        return self._run(
+            lambda: self._google().tasks_update(
+                str(params.get("task_id", "")),
+                task_list=str(params.get("task_list", "@default") or "@default"),
+                title=params.get("title"),
+                notes=params.get("notes"),
+                due=params.get("due"),
+                completed=bool(completed) if completed is not None else None,
+            )
+        )
+
+
+@ToolRegistry.register("google_tasks_delete")
+class GoogleTasksDeleteTool(_GoogleActionTool):
+    """Delete a Google Task."""
+
+    tool_id = "google_tasks_delete"
+    operation = "tasks.delete"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="Delete one Google Task permanently.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string"},
+                    "task_list": {"type": "string", "default": "@default"},
+                },
+                "required": ["task_id"],
+            },
+            category="productivity",
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return self._run(
+            lambda: self._google().tasks_delete(
+                str(params.get("task_id", "")),
+                task_list=str(params.get("task_list", "@default") or "@default"),
+            )
+        )
+
+
 # Explicit list makes import-time registration obvious to tests and reviewers.
 GOOGLE_TOOL_CLASSES = (
     GoogleGmailSearchTool,
     GoogleGmailArchiveTool,
     GoogleGmailTrashTool,
+    GoogleGmailSendTool,
+    GoogleGmailDraftTool,
+    GoogleGmailReplyTool,
+    GoogleGmailForwardTool,
+    GoogleGmailLabelsTool,
+    GoogleGmailLabelTool,
     GoogleCalendarUpcomingTool,
     GoogleCalendarSearchTool,
     GoogleCalendarRespondTool,
+    GoogleCalendarCreateTool,
+    GoogleCalendarUpdateTool,
+    GoogleCalendarDeleteTool,
+    GoogleCalendarAvailabilityTool,
     GoogleDriveSearchTool,
     GoogleDriveReadTool,
+    GoogleDriveUploadTool,
+    GoogleDriveFolderTool,
+    GoogleDriveRenameTool,
+    GoogleDriveMoveTool,
+    GoogleDriveTrashTool,
     GoogleTasksListTool,
+    GoogleTasksListsTool,
+    GoogleTasksCreateTool,
+    GoogleTasksUpdateTool,
+    GoogleTasksDeleteTool,
 )
 
 
@@ -542,14 +1314,33 @@ def google_tools(service: Optional[NicoGoogle] = None) -> List[BaseTool]:
 
 __all__ = [
     "GOOGLE_TOOL_CLASSES",
+    "GoogleCalendarAvailabilityTool",
+    "GoogleCalendarCreateTool",
+    "GoogleCalendarDeleteTool",
     "GoogleCalendarRespondTool",
     "GoogleCalendarSearchTool",
+    "GoogleCalendarUpdateTool",
     "GoogleCalendarUpcomingTool",
+    "GoogleDriveFolderTool",
+    "GoogleDriveMoveTool",
     "GoogleDriveReadTool",
+    "GoogleDriveRenameTool",
     "GoogleDriveSearchTool",
+    "GoogleDriveTrashTool",
+    "GoogleDriveUploadTool",
     "GoogleGmailArchiveTool",
+    "GoogleGmailDraftTool",
+    "GoogleGmailForwardTool",
+    "GoogleGmailLabelTool",
+    "GoogleGmailLabelsTool",
+    "GoogleGmailReplyTool",
     "GoogleGmailSearchTool",
+    "GoogleGmailSendTool",
     "GoogleGmailTrashTool",
+    "GoogleTasksCreateTool",
+    "GoogleTasksDeleteTool",
     "GoogleTasksListTool",
+    "GoogleTasksListsTool",
+    "GoogleTasksUpdateTool",
     "google_tools",
 ]

@@ -207,7 +207,11 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
 
     # NICO identity commands. Registered on the shared group so both the
     # `nico` and `jarvis` entry points expose them.
+    from openjarvis.cli.briefing_cmd import briefing as nico_briefing
     from openjarvis.cli.desktop_cmd import desktop as nico_desktop
+    from openjarvis.cli.power_cmd import power as nico_power
+    from openjarvis.cli.provider_cmd import provider as nico_provider
+    from openjarvis.cli.roles_cmd import roles as nico_roles
     from openjarvis.nico.cli import about as nico_about
     from openjarvis.nico.cli import health as nico_health
     from openjarvis.nico.cli import permissions as nico_permissions
@@ -218,6 +222,10 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(nico_about, "about")
     cli.add_command(nico_voice, "voice")
     cli.add_command(nico_desktop, "desktop")
+    cli.add_command(nico_briefing, "briefing")
+    cli.add_command(nico_roles, "roles")
+    cli.add_command(nico_power, "power")
+    cli.add_command(nico_provider, "provider")
 
     # Deep Research setup pulls the ingestion pipeline (embeddings/numpy). Guard
     # it so an import-time dependency failure cannot take down the whole CLI.

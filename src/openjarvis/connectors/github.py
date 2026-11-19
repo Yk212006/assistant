@@ -589,6 +589,181 @@ class GitHubConnector(GitHubNotificationsConnector):
         """GitHub operations are exposed as gateway tools, not MCP specs."""
         return []
 
+    # -- repository and code changes --------------------------------------
+
+    def create_repository(
+        self,
+        name: str,
+        *,
+        private: bool = True,
+        description: str = "",
+        auto_init: bool = True,
+    ) -> Document:
+        """Create one repository for the authenticated user."""
+        token = self._load_token()
+        payload = _github_api_send(
+            token,
+            "POST",
+            "/user/repos",
+            {
+                "name": name,
+                "private": bool(private),
+                "description": description,
+                "auto_init": bool(auto_init),
+            },
+        )
+        return _repo_document(payload or {})
+
+    def list_branches(self, repo: str, *, max_results: int = 50) -> List[Dict[str, Any]]:
+        """List branch names in one repository."""
+        repo = _validated_repo(repo)
+        token = self._load_token()
+        payload = _github_api_get(
+            token,
+            f"/repos/{repo}/branches",
+            {"per_page": max(1, min(int(max_results), 100))},
+        )
+        return [
+            {"name": str(item.get("name", "")), "sha": str((item.get("commit") or {}).get("sha", ""))}
+            for item in _payload_list(payload)
+            if item.get("name")
+        ]
+
+    def create_branch(
+        self, repo: str, branch: str, *, from_branch: str = "main"
+    ) -> Dict[str, Any]:
+        """Create a branch pointing at *from_branch*'s head commit."""
+        repo = _validated_repo(repo)
+        token = self._load_token()
+        reference = _github_api_get(
+            token, f"/repos/{repo}/git/ref/heads/{from_branch}"
+        )
+        sha = str(((reference or {}).get("object") or {}).get("sha", ""))
+        if not sha:
+            raise ValueError(f"Branch {from_branch!r} has no head commit")
+        created = _github_api_send(
+            token,
+            "POST",
+            f"/repos/{repo}/git/refs",
+            {"ref": f"refs/heads/{branch}", "sha": sha},
+        )
+        return {
+            "branch": branch,
+            "from_branch": from_branch,
+            "sha": str(((created or {}).get("object") or {}).get("sha", sha)),
+        }
+
+    def put_file(
+        self,
+        repo: str,
+        path: str,
+        content: str | bytes,
+        *,
+        message: str,
+        branch: str = "main",
+        sha: str = "",
+    ) -> Dict[str, Any]:
+        """Create or update one file on a branch via the Contents API."""
+        import base64
+        from urllib.parse import quote
+
+        repo = _validated_repo(repo)
+        cleaned_path = str(path or "").strip().lstrip("/")
+        segments = cleaned_path.split("/")
+        if not cleaned_path or any(
+            segment in {"", ".", ".."} for segment in segments
+        ):
+            raise ValueError("A safe repository file path is required")
+        data = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+        token = self._load_token()
+        if not sha:
+            try:
+                existing = _github_api_get(
+                    token,
+                    f"/repos/{repo}/contents/{quote(cleaned_path)}",
+                    {"ref": branch},
+                )
+                if isinstance(existing, dict):
+                    sha = str(existing.get("sha", ""))
+            except Exception:
+                sha = ""
+        body: Dict[str, Any] = {
+            "message": message,
+            "content": base64.b64encode(data).decode("ascii"),
+            "branch": branch,
+        }
+        if sha:
+            body["sha"] = sha
+        payload = _github_api_send(
+            token, "PUT", f"/repos/{repo}/contents/{quote(cleaned_path)}", body
+        ) or {}
+        commit = (payload.get("commit") or {})
+        return {
+            "path": cleaned_path,
+            "branch": branch,
+            "sha": str(commit.get("sha", "")),
+            "html_url": str(commit.get("html_url", "")),
+        }
+
+    def create_pull_request(
+        self,
+        repo: str,
+        title: str,
+        head: str,
+        *,
+        base: str = "main",
+        body: str = "",
+        draft: bool = False,
+    ) -> Document:
+        """Open a pull request from *head* into *base*."""
+        repo = _validated_repo(repo)
+        token = self._load_token()
+        payload = _github_api_send(
+            token,
+            "POST",
+            f"/repos/{repo}/pulls",
+            {
+                "title": title,
+                "head": head,
+                "base": base,
+                "body": body,
+                "draft": bool(draft),
+            },
+        )
+        number = int((payload or {}).get("number", 0) or 0)
+        return _pull_request_document(repo, number, payload or {})
+
+    def review_pull_request(
+        self,
+        repo: str,
+        number: int,
+        *,
+        event: str,
+        body: str = "",
+    ) -> Dict[str, Any]:
+        """Submit an approving, change-requesting or comment review."""
+        repo = _validated_repo(repo)
+        token = self._load_token()
+        payload = _github_api_send(
+            token,
+            "POST",
+            f"/repos/{repo}/pulls/{int(number)}/reviews",
+            {"event": event, "body": body},
+        ) or {}
+        return {
+            "review_id": payload.get("id"),
+            "state": str(payload.get("state", event)),
+            "repo": repo,
+            "number": int(number),
+        }
+
+    def delete_branch(self, repo: str, branch: str) -> str:
+        """Delete one branch (the default branch is refused by GitHub)."""
+        repo = _validated_repo(repo)
+        token = self._load_token()
+        _github_api_send(token, "DELETE", f"/repos/{repo}/git/refs/heads/{branch}")
+        return branch
+
 
 __all__ = [
     "GitHubConnector",

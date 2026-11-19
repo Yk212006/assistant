@@ -442,9 +442,7 @@ def test_release_state_handles_closes_the_gateway(monkeypatch) -> None:
         gateway_module.install_default_gateway(None)
 
 
-def test_installer_defaults_do_not_open_a_gateway(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_installer_defaults_do_not_open_a_gateway(tmp_path: Path, monkeypatch) -> None:
     from openjarvis.cli.install_cmd import _safe_config
     from openjarvis.security import permission_gateway as gateway_module
 

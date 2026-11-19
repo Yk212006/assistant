@@ -58,9 +58,7 @@ class NicoVoiceError(RuntimeError):
 def normalize_phrase(text: str) -> str:
     """Lowercase, strip accents and collapse punctuation into single spaces."""
     decomposed = unicodedata.normalize("NFKD", text or "")
-    unaccented = "".join(
-        char for char in decomposed if not unicodedata.combining(char)
-    )
+    unaccented = "".join(char for char in decomposed if not unicodedata.combining(char))
     return re.sub(r"[^a-z0-9]+", " ", unaccented.lower()).strip()
 
 
@@ -68,7 +66,7 @@ def _spellings(wake_word: str, variants: Iterable[str] = ()) -> tuple[str, ...]:
     """Return the normalized spellings accepted for *wake_word*."""
     base = normalize_phrase(wake_word)
     found = [base]
-    for variant in (_MISHEARINGS.get(base, ()) if not variants else ()):
+    for variant in _MISHEARINGS.get(base, ()) if not variants else ():
         found.append(variant)
     for variant in variants:
         found.append(normalize_phrase(variant))
@@ -98,7 +96,7 @@ class WakeWordMatcher:
         if not self._wake_word:
             raise NicoVoiceError(
                 "nico.wake_word is empty, so NICO could never be addressed by "
-                "voice. Set a wake word, e.g. wake_word = \"nico\"."
+                'voice. Set a wake word, e.g. wake_word = "nico".'
             )
         spellings = _spellings(self._wake_word, variants)
         # Allow the separator inside a multi-word wake word to be a space,
@@ -106,9 +104,7 @@ class WakeWordMatcher:
         phrases = [
             re.escape(spelling).replace(r"\ ", r"[\s,_-]*") for spelling in spellings
         ]
-        greeting = (
-            r"(?:(?:" + "|".join(_GREETINGS) + r")\b[\s,]*)?"
-        )
+        greeting = r"(?:(?:" + "|".join(_GREETINGS) + r")\b[\s,]*)?"
         self._pattern = re.compile(
             rf"(?<![a-z0-9]){greeting}(?:{'|'.join(phrases)})(?![a-z0-9])",
             re.IGNORECASE,
@@ -128,7 +124,7 @@ class WakeWordMatcher:
         found = self._pattern.search(text)
         if found is None:
             return WakeWordMatch(False, text.strip(), "")
-        remainder = f"{text[: found.start()]} {text[found.end():]}"
+        remainder = f"{text[: found.start()]} {text[found.end() :]}"
         command = re.sub(r"\s+", " ", remainder)
         # Drop the punctuation left where the wake phrase was, but keep any
         # punctuation that belongs to the request itself ("...is it?" stays).
@@ -192,8 +188,7 @@ def parse_hotkey(spec: str) -> Hotkey:
     raw = (spec or "").strip()
     if not raw:
         raise NicoVoiceError(
-            "nico.push_to_talk_hotkey is empty. Set a chord such as "
-            '"ctrl+alt+n".'
+            'nico.push_to_talk_hotkey is empty. Set a chord such as "ctrl+alt+n".'
         )
     parts = [part for part in re.split(r"\s*\+\s*", raw) if part]
     if len(parts) < 2 or len(parts) > 4:
@@ -570,9 +565,7 @@ def resolve_voice_profile(config: Any) -> VoiceProfile:
         backend=backend,
         voice_id=voice_id,
         speed=float(speed),
-        wake_word=normalize_phrase(
-            getattr(nico, "wake_word", "") or DEFAULT_WAKE_WORD
-        )
+        wake_word=normalize_phrase(getattr(nico, "wake_word", "") or DEFAULT_WAKE_WORD)
         or DEFAULT_WAKE_WORD,
         push_to_talk_hotkey=getattr(nico, "push_to_talk_hotkey", "")
         or DEFAULT_PUSH_TO_TALK_HOTKEY,
@@ -621,9 +614,7 @@ def voice_activation(
         return None, None
 
     matcher = WakeWordMatcher(profile.wake_word)
-    notice = (
-        f'Wake word active: start a spoken request with "{matcher.wake_word}".'
-    )
+    notice = f'Wake word active: start a spoken request with "{matcher.wake_word}".'
     return matcher, notice
 
 

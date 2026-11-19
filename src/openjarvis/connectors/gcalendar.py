@@ -81,6 +81,51 @@ def _gcal_api_event_patch(
     return resp.json()
 
 
+def _gcal_api_event_insert(
+    token: str, calendar_id: str, body: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Create one calendar event."""
+    resp = httpx.post(
+        f"{_GCAL_API_BASE}/calendars/{calendar_id}/events",
+        headers={"Authorization": f"Bearer {token}"},
+        json=body,
+        timeout=30.0,
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _gcal_api_event_delete(token: str, calendar_id: str, event_id: str) -> None:
+    """Delete one calendar event."""
+    resp = httpx.delete(
+        f"{_GCAL_API_BASE}/calendars/{calendar_id}/events/{event_id}",
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=30.0,
+    )
+    resp.raise_for_status()
+
+
+def _gcal_api_freebusy(
+    token: str,
+    time_min: str,
+    time_max: str,
+    calendar_ids: List[str],
+) -> Dict[str, Any]:
+    """Ask Calendar for busy blocks in a window."""
+    resp = httpx.post(
+        f"{_GCAL_API_BASE}/freeBusy",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "timeMin": time_min,
+            "timeMax": time_max,
+            "items": [{"id": item} for item in calendar_ids],
+        },
+        timeout=30.0,
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+
 def _gcal_api_calendars_list(token: str) -> Dict[str, Any]:
     """Call the Calendar ``calendarList.list`` endpoint.
 
@@ -519,6 +564,125 @@ class GCalendarConnector(BaseConnector):
             query=cleaned,
             max_results=max_results,
         )
+
+    def create_event(
+        self,
+        summary: str,
+        start: datetime,
+        end: datetime,
+        *,
+        calendar_id: str = "primary",
+        description: str = "",
+        location: str = "",
+        attendees: Optional[List[str]] = None,
+        timezone_name: str = "UTC",
+    ) -> Dict[str, Any]:
+        """Create one timed event and return the API resource.
+
+        The NICO layer validates the summary, times and attendee addresses
+        before this method is reached.
+        """
+        if end <= start:
+            raise ValueError("An event must end after it starts")
+        if not str(summary or "").strip():
+            raise ValueError("An event summary is required")
+        body: Dict[str, Any] = {
+            "summary": str(summary).strip(),
+            "start": {"dateTime": _rfc3339(start), "timeZone": timezone_name},
+            "end": {"dateTime": _rfc3339(end), "timeZone": timezone_name},
+        }
+        if description:
+            body["description"] = str(description)
+        if location:
+            body["location"] = str(location)
+        if attendees:
+            body["attendees"] = [{"email": email} for email in attendees]
+        return call_with_refresh(
+            _gcal_api_event_insert,
+            self._credentials_path,
+            calendar_id,
+            body,
+        )
+
+    def update_event(
+        self,
+        event_id: str,
+        *,
+        calendar_id: str = "primary",
+        summary: Optional[str] = None,
+        start: Optional[datetime] = None,
+        end: Optional[datetime] = None,
+        description: Optional[str] = None,
+        location: Optional[str] = None,
+        timezone_name: str = "UTC",
+    ) -> Dict[str, Any]:
+        """Patch the fields that were supplied on one event."""
+        body: Dict[str, Any] = {}
+        if summary is not None:
+            body["summary"] = str(summary).strip()
+        if description is not None:
+            body["description"] = str(description)
+        if location is not None:
+            body["location"] = str(location)
+        if start is not None:
+            body["start"] = {"dateTime": _rfc3339(start), "timeZone": timezone_name}
+        if end is not None:
+            body["end"] = {"dateTime": _rfc3339(end), "timeZone": timezone_name}
+        if not body:
+            raise ValueError("No event fields to update")
+        if ("start" in body) != ("end" in body):
+            raise ValueError("Changing an event's time needs both start and end")
+        return call_with_refresh(
+            _gcal_api_event_patch,
+            self._credentials_path,
+            calendar_id,
+            event_id,
+            body,
+        )
+
+    def delete_event(
+        self, event_id: str, *, calendar_id: str = "primary"
+    ) -> str:
+        """Delete one event and return its id."""
+        call_with_refresh(
+            _gcal_api_event_delete, self._credentials_path, calendar_id, event_id
+        )
+        return event_id
+
+    def check_availability(
+        self,
+        start: datetime,
+        end: datetime,
+        *,
+        calendar_ids: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Return busy blocks for the supplied window."""
+        if end <= start:
+            raise ValueError("The availability window must end after it starts")
+        ids = list(calendar_ids or ["primary"])
+        response = call_with_refresh(
+            _gcal_api_freebusy,
+            self._credentials_path,
+            _rfc3339(start),
+            _rfc3339(end),
+            ids,
+        )
+        calendars = response.get("calendars", {}) or {}
+        busy: List[Dict[str, str]] = []
+        for key, value in calendars.items():
+            for block in (value or {}).get("busy", []) or []:
+                busy.append(
+                    {
+                        "calendar": key,
+                        "start": str(block.get("start", "")),
+                        "end": str(block.get("end", "")),
+                    }
+                )
+        return {
+            "window": {"start": _rfc3339(start), "end": _rfc3339(end)},
+            "busy": busy,
+            "free": not busy,
+        }
 
     def accept_event(self, event_id: str, calendar_id: str = "primary") -> None:
         """Accept a calendar invite by setting responseStatus to 'accepted'."""

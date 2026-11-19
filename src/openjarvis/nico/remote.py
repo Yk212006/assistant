@@ -270,14 +270,10 @@ def evaluate_bind(
                 "Tailscale-only mode requires a 100.64.0.0/10 address; "
                 f"{address} is not one.",
             )
-        return BindDecision(
-            True, str(address), "tailscale", "tailnet-only bind"
-        )
+        return BindDecision(True, str(address), "tailscale", "tailnet-only bind")
 
     if is_tailscale:
-        return BindDecision(
-            True, str(address), "tailscale", "tailnet address"
-        )
+        return BindDecision(True, str(address), "tailscale", "tailnet address")
 
     if not allow_network:
         return BindDecision(
@@ -444,8 +440,7 @@ class DeviceRegistry:
             raise NicoRemoteError("A device id is required.")
         with self._lock:
             cursor = self._conn.execute(
-                "UPDATE devices SET revoked_at = ?"
-                " WHERE id = ? AND revoked_at = ''",
+                "UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at = ''",
                 (_now_iso(self._clock()), ident),
             )
             self._conn.commit()
@@ -487,9 +482,7 @@ def remote_status(
             "tailscale": tailscale,
             "tailscale_bind": find_tailscale_ipv4(tailscale),
             "local_addresses": local_addresses(),
-            "tailscale_only": bool(
-                getattr(nico, "remote_tailscale_only", False)
-            ),
+            "tailscale_only": bool(getattr(nico, "remote_tailscale_only", False)),
             "pairing": pairing.status(),
             "devices": devices.list(),
             "active_devices": devices.count(),

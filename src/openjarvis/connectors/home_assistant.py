@@ -274,6 +274,55 @@ class HomeAssistantConnector(BaseConnector):
 
     # -- connector protocol ------------------------------------------------
 
+    # -- automations -------------------------------------------------------
+
+    def automations(self) -> List[Dict[str, Any]]:
+        """Return every configured automation (id plus configuration)."""
+        url, token = self.credentials()
+        states = _ha_request(url, token, "GET", "/api/states") or []
+        result: List[Dict[str, Any]] = []
+        for item in states:
+            if not isinstance(item, dict):
+                continue
+            entity_id = str(item.get("entity_id") or "")
+            if not entity_id.startswith("automation."):
+                continue
+            attributes = item.get("attributes") or {}
+            automation_id = str(attributes.get("id") or "")
+            if not automation_id:
+                continue
+            result.append(
+                {
+                    "id": automation_id,
+                    "entity_id": entity_id,
+                    "alias": str(attributes.get("friendly_name") or automation_id),
+                    "state": str(item.get("state") or ""),
+                    "last_triggered": attributes.get("last_triggered"),
+                }
+            )
+        return result
+
+    def save_automation(self, automation_id: str, config: Dict[str, Any]) -> Any:
+        """Create or replace one automation configuration."""
+        url, token = self.credentials()
+        return _ha_request(
+            url,
+            token,
+            "POST",
+            f"/api/config/automation/config/{automation_id}",
+            body=dict(config),
+        )
+
+    def delete_automation(self, automation_id: str) -> Any:
+        """Delete one automation configuration."""
+        url, token = self.credentials()
+        return _ha_request(
+            url,
+            token,
+            "DELETE",
+            f"/api/config/automation/config/{automation_id}",
+        )
+
     def sync(
         self, *, since: Optional[datetime] = None, cursor: Optional[str] = None
     ) -> Iterator[Document]:

@@ -37,9 +37,10 @@ class _BrowserSession:
             )
         self._playwright = sync_playwright().start()
         self._browser = self._playwright.chromium.launch(headless=True)
-        # Downloads are cancelled by the browser and independently recorded by
-        # BrowserGuard. A page cannot silently save a file to disk.
-        self._page = self._browser.new_page(accept_downloads=False)
+        # The browser accepts download events so an approved tool can save one,
+        # but BrowserGuard cancels every download unless a tool explicitly
+        # opens the gate. A page cannot silently save a file to disk.
+        self._page = self._browser.new_page(accept_downloads=True)
         self._guard = BrowserGuard().install(self._page)
 
     @property
@@ -51,6 +52,12 @@ class _BrowserSession:
     def guard(self) -> BrowserGuard | None:
         self._ensure_browser()
         return self._guard
+
+    def set_downloads_allowed(self, allowed: bool) -> None:
+        """Open or close the one-download gate on the active guard."""
+        self._ensure_browser()
+        if self._guard is not None:
+            self._guard.allow_downloads = bool(allowed)
 
     def close(self) -> None:
         if self._browser:
@@ -89,8 +96,7 @@ def _validate_output_path(raw: str) -> tuple[Path | None, str]:
     path = Path(raw).expanduser()
     try:
         allowed = [
-            Path(item).expanduser().resolve()
-            for item in resolve_allowed_dirs(None)
+            Path(item).expanduser().resolve() for item in resolve_allowed_dirs(None)
         ]
     except ValueError as exc:
         return None, f"invalid allowed_dirs policy: {exc}"
@@ -595,17 +601,14 @@ class BrowserTypeTool(BaseTool):
                     return ToolResult(
                         tool_name="browser_type",
                         content=(
-                            "Blocked: typing into a file-upload field is not "
-                            "allowed."
+                            "Blocked: typing into a file-upload field is not allowed."
                         ),
                         success=False,
                     )
                 if field_type == "password" and not allow_secret:
                     return ToolResult(
                         tool_name="browser_type",
-                        content=(
-                            "Blocked: password fields require allow_secret=true."
-                        ),
+                        content=("Blocked: password fields require allow_secret=true."),
                         success=False,
                     )
 
@@ -866,10 +869,353 @@ class BrowserExtractTool(BaseTool):
             )
 
 
+_UPLOAD_EXTENSIONS = frozenset(
+    {
+        ".csv",
+        ".docx",
+        ".gif",
+        ".jpeg",
+        ".jpg",
+        ".json",
+        ".md",
+        ".pdf",
+        ".png",
+        ".pptx",
+        ".txt",
+        ".webp",
+        ".xlsx",
+    }
+)
+_DOWNLOAD_EXTENSIONS = frozenset(
+    {
+        ".csv",
+        ".docx",
+        ".gif",
+        ".htm",
+        ".html",
+        ".jpeg",
+        ".jpg",
+        ".json",
+        ".md",
+        ".pdf",
+        ".png",
+        ".pptx",
+        ".txt",
+        ".webp",
+        ".xlsx",
+        ".xml",
+        ".zip",
+    }
+)
+_MAX_TRANSFER_BYTES = 25 * 1024 * 1024
+
+
+def _nico(config: Any = None) -> Any:
+    if config is None:
+        from openjarvis.core.config import load_config
+
+        config = load_config()
+    return getattr(config, "nico", None)
+
+
+def upload_domains(config: Any = None) -> list[str]:
+    """Return the configured upload allow-list (empty denies every upload)."""
+    raw = str(getattr(_nico(config), "browser_upload_domains", "") or "")
+    return [item.strip().lower() for item in raw.split(",") if item.strip()]
+
+
+def host_allowed_for_upload(url: str, config: Any = None) -> bool:
+    """Return whether *url*'s host is explicitly allowed for uploads."""
+    from urllib.parse import urlparse
+
+    host = (urlparse(str(url or "")).hostname or "").lower()
+    if not host:
+        return False
+    for pattern in upload_domains(config):
+        if pattern.startswith("*."):
+            if host.endswith(pattern[1:]) or host == pattern[2:]:
+                return True
+        elif host == pattern or host.endswith("." + pattern):
+            return True
+    return False
+
+
+def validate_upload_path(raw: str) -> tuple[Path | None, str]:
+    """Validate a local file before it is handed to a file input."""
+    from openjarvis.security.file_policy import is_sensitive_file
+    from openjarvis.tools._paths import resolve_allowed_dirs
+
+    path = Path(str(raw or "")).expanduser()
+    if not path.is_absolute():
+        try:
+            roots = [
+                Path(item).expanduser().resolve() for item in resolve_allowed_dirs(None)
+            ]
+        except ValueError as exc:
+            return None, f"invalid allowed_dirs policy: {exc}"
+        if not roots:
+            return None, "an upload needs an absolute path or security.allowed_dirs."
+        path = roots[0] / path
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError) as exc:
+        return None, f"cannot resolve path: {exc}"
+    if not resolved.is_file():
+        return None, f"{raw} is not a file."
+    try:
+        roots = [
+            Path(item).expanduser().resolve() for item in resolve_allowed_dirs(None)
+        ]
+    except ValueError as exc:
+        return None, f"invalid allowed_dirs policy: {exc}"
+    if roots and not any(
+        resolved == root or resolved.is_relative_to(root) for root in roots
+    ):
+        return None, f"{raw} is outside security.allowed_dirs."
+    if is_sensitive_file(resolved):
+        return None, f"{raw} is a sensitive file."
+    if resolved.suffix.lower() not in _UPLOAD_EXTENSIONS:
+        return None, (
+            f"{resolved.suffix or '(no extension)'} files may not be uploaded; "
+            "only documents, images and plain data are allowed."
+        )
+    if resolved.stat().st_size > _MAX_TRANSFER_BYTES:
+        return None, "Uploads are limited to 25 MB."
+    return resolved, ""
+
+
+def validate_download_destination(
+    suggested_name: str,
+    destination: str = "",
+    config: Any = None,
+) -> tuple[Path | None, str]:
+    """Resolve and constrain where an approved download may be saved."""
+    name = Path(str(suggested_name or "")).name
+    if not name:
+        return None, "the download did not report a file name."
+    if Path(name).suffix.lower() not in _DOWNLOAD_EXTENSIONS:
+        return None, (
+            f"{Path(name).suffix or '(no extension)'} downloads are refused; "
+            "executables, scripts and installers are never saved."
+        )
+    raw = str(destination or "").strip()
+    configured = str(getattr(_nico(config), "browser_download_dir", "") or "").strip()
+    if raw:
+        resolved, reason = _validate_output_path(raw)
+        if resolved is None:
+            return None, reason
+    elif configured:
+        resolved, reason = _validate_output_path(str(Path(configured) / name))
+        if resolved is None:
+            return None, reason
+    else:
+        resolved, reason = _validate_output_path(name)
+        if resolved is None:
+            return None, (
+                "no download directory is configured; set nico.browser_download_dir "
+                f"or security.allowed_dirs ({reason})"
+            )
+    if resolved.exists():
+        return None, f"{resolved} already exists; choose a new destination."
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    return resolved, ""
+
+
+@ToolRegistry.register("browser_download")
+class BrowserDownloadTool(BaseTool):
+    """Download one file to an approved directory."""
+
+    tool_id = "browser_download"
+    is_local = False
+
+    def __init__(self, config: Any = None) -> None:
+        self._config = config
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "Download one file by clicking a link (selector) or navigating "
+                "to a URL. Saves into nico.browser_download_dir or "
+                "security.allowed_dirs; refuses executables and scripts."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "Direct download URL."},
+                    "selector": {"type": "string", "description": "Link to click."},
+                    "destination": {"type": "string", "description": "Save path."},
+                },
+                "required": [],
+            },
+            category="browser",
+            timeout_seconds=120.0,
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        url = str(params.get("url", "") or "").strip()
+        selector = str(params.get("selector", "") or "").strip()
+        if not url and not selector:
+            return ToolResult(
+                tool_name=self.tool_id,
+                content="Give a download URL or a link selector.",
+                success=False,
+            )
+        try:
+            page = _session.page
+            _session.set_downloads_allowed(True)
+            try:
+                with page.expect_download(timeout=60_000) as info:
+                    if url:
+                        page.goto(url)
+                    else:
+                        page.click(selector)
+                download = info.value
+                name = str(getattr(download, "suggested_filename", "") or "")
+                target, reason = validate_download_destination(
+                    name,
+                    str(params.get("destination", "") or ""),
+                    self._config,
+                )
+                if target is None:
+                    download.cancel()
+                    return ToolResult(
+                        tool_name=self.tool_id, content=reason, success=False
+                    )
+                download.save_as(str(target))
+            finally:
+                _session.set_downloads_allowed(False)
+        except ImportError:
+            return ToolResult(
+                tool_name=self.tool_id,
+                content=(
+                    "playwright not installed. Install with: uv sync --extra browser"
+                ),
+                success=False,
+            )
+        except Exception as exc:
+            return ToolResult(
+                tool_name=self.tool_id, content=f"Download error: {exc}", success=False
+            )
+        size = target.stat().st_size
+        if size > _MAX_TRANSFER_BYTES:
+            target.unlink(missing_ok=True)
+            return ToolResult(
+                tool_name=self.tool_id,
+                content="The download exceeded the 25 MB limit and was removed.",
+                success=False,
+            )
+        return ToolResult(
+            tool_name=self.tool_id,
+            content=str(target),
+            success=True,
+            metadata={"path": str(target), "bytes": size, "guard": _guard_report()},
+        )
+
+
+@ToolRegistry.register("browser_upload")
+class BrowserUploadTool(BaseTool):
+    """Upload one approved local file to an allow-listed site."""
+
+    tool_id = "browser_upload"
+    is_local = False
+
+    def __init__(self, config: Any = None) -> None:
+        self._config = config
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "Attach one local file to a file input. The page host must be "
+                "listed in nico.browser_upload_domains and the file must be a "
+                "document or image inside security.allowed_dirs."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "selector": {
+                        "type": "string",
+                        "description": "File input selector.",
+                    },
+                    "path": {"type": "string", "description": "Local file path."},
+                },
+                "required": ["selector", "path"],
+            },
+            category="browser",
+            timeout_seconds=120.0,
+            requires_confirmation=True,
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        selector = str(params.get("selector", "") or "").strip()
+        if not selector:
+            return ToolResult(
+                tool_name=self.tool_id,
+                content="A file input selector is required.",
+                success=False,
+            )
+        path, reason = validate_upload_path(str(params.get("path", "") or ""))
+        if path is None:
+            return ToolResult(tool_name=self.tool_id, content=reason, success=False)
+        try:
+            page = _session.page
+            if not host_allowed_for_upload(page.url, self._config):
+                return ToolResult(
+                    tool_name=self.tool_id,
+                    content=(
+                        f"Uploads to {page.url} are not allowed. Add the host to "
+                        "nico.browser_upload_domains first."
+                    ),
+                    success=False,
+                )
+            page.set_input_files(selector, str(path))
+            attached = page.evaluate(
+                "(sel) => { const el = document.querySelector(sel); "
+                "return !!(el && el.files && el.files.length); }",
+                selector,
+            )
+        except ImportError:
+            return ToolResult(
+                tool_name=self.tool_id,
+                content=(
+                    "playwright not installed. Install with: uv sync --extra browser"
+                ),
+                success=False,
+            )
+        except Exception as exc:
+            return ToolResult(
+                tool_name=self.tool_id, content=f"Upload error: {exc}", success=False
+            )
+        if not attached:
+            return ToolResult(
+                tool_name=self.tool_id,
+                content="The file input did not accept the file.",
+                success=False,
+            )
+        return ToolResult(
+            tool_name=self.tool_id,
+            content=f"Attached {path.name} ({path.stat().st_size} bytes)",
+            success=True,
+            metadata={"path": str(path), "selector": selector},
+        )
+
+
 __all__ = [
-    "BrowserNavigateTool",
     "BrowserClickTool",
-    "BrowserTypeTool",
-    "BrowserScreenshotTool",
+    "BrowserDownloadTool",
     "BrowserExtractTool",
+    "BrowserNavigateTool",
+    "BrowserScreenshotTool",
+    "BrowserTypeTool",
+    "BrowserUploadTool",
+    "host_allowed_for_upload",
+    "upload_domains",
+    "validate_download_destination",
+    "validate_upload_path",
 ]

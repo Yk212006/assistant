@@ -161,6 +161,8 @@ class InboundWhatsAppMessage:
     conversation_id: str = ""
     message_id: str = ""
     is_group: bool = False
+    media_kind: str = ""
+    media_path: str = ""
 
 
 class NicoWhatsApp:
@@ -183,9 +185,7 @@ class NicoWhatsApp:
                 baileys = getattr(config.channel, "whatsapp_baileys", None)
         self._enabled = bool(getattr(nico, "whatsapp_enabled", False))
         self._allow_groups = bool(getattr(nico, "whatsapp_allow_groups", False))
-        self._allowlist = parse_allowlist(
-            getattr(nico, "whatsapp_allowlist", "")
-        )
+        self._allowlist = parse_allowlist(getattr(nico, "whatsapp_allowlist", ""))
         self._accounts = self._build_accounts(
             getattr(nico, "whatsapp_accounts", None),
             baileys,
@@ -201,13 +201,9 @@ class NicoWhatsApp:
         if not raw:
             auth_dir = str(getattr(baileys, "auth_dir", "") or "").strip()
             if not auth_dir:
-                auth_dir = str(
-                    get_config_dir() / "whatsapp_baileys_bridge" / "auth"
-                )
+                auth_dir = str(get_config_dir() / "whatsapp_baileys_bridge" / "auth")
             name = str(getattr(baileys, "assistant_name", "") or "NICO").strip()
-            own_number = bool(
-                getattr(baileys, "assistant_has_own_number", False)
-            )
+            own_number = bool(getattr(baileys, "assistant_has_own_number", False))
             raw = [
                 {
                     "id": "default",
@@ -223,9 +219,7 @@ class NicoWhatsApp:
         for item in raw:
             account_id = str(_field(item, "id", "") or "").strip().lower()
             auth_dir = str(_field(item, "auth_dir", "") or "").strip()
-            display_name = str(
-                _field(item, "display_name", "") or account_id
-            ).strip()
+            display_name = str(_field(item, "display_name", "") or account_id).strip()
             role = str(_field(item, "role", "user") or "user").strip().lower()
             enabled = bool(_field(item, "enabled", True))
 
@@ -235,9 +229,7 @@ class NicoWhatsApp:
                     "letters, digits, '-' or '_'."
                 )
             if account_id in seen:
-                raise NicoWhatsAppError(
-                    f"Duplicate WhatsApp account id: {account_id}"
-                )
+                raise NicoWhatsAppError(f"Duplicate WhatsApp account id: {account_id}")
             if not auth_dir:
                 raise NicoWhatsAppError(
                     f"WhatsApp account {account_id!r} needs its own auth_dir "
@@ -399,9 +391,7 @@ class NicoWhatsApp:
             raise WhatsAppUnavailableError(
                 f"WhatsApp account {account.id!r} refused the message."
             )
-        logger.info(
-            "WhatsApp message sent from %s to %s", account.id, digits
-        )
+        logger.info("WhatsApp message sent from %s to %s", account.id, digits)
         return {
             "account": account.id,
             "contact": digits,
@@ -421,6 +411,8 @@ class NicoWhatsApp:
         message_id: str = "",
         is_group: bool = False,
         from_me: bool = False,
+        media_path: str = "",
+        media_kind: str = "",
     ) -> Optional[InboundWhatsAppMessage]:
         """Return an inbound message only when it passes every gate.
 
@@ -438,9 +430,7 @@ class NicoWhatsApp:
 
         group = bool(is_group) or is_group_jid(conversation_id)
         if group and not self._allow_groups:
-            logger.info(
-                "Ignoring WhatsApp group message for account %s", account.id
-            )
+            logger.info("Ignoring WhatsApp group message for account %s", account.id)
             return None
         try:
             digits = normalize_contact(sender)
@@ -458,7 +448,12 @@ class NicoWhatsApp:
             )
             return None
         body = _bounded_inbound(text)
-        if not body:
+        kind = str(media_kind or "").strip().lower()
+        media = str(media_path or "").strip()
+        if kind not in {"", "audio", "voice", "image", "document"}:
+            logger.info("Ignoring WhatsApp message with unsupported media %s", kind)
+            return None
+        if not body and not (kind in {"audio", "voice"} and media):
             return None
         return InboundWhatsAppMessage(
             account_id=account.id,
@@ -468,7 +463,74 @@ class NicoWhatsApp:
             conversation_id=str(conversation_id or ""),
             message_id=str(message_id or ""),
             is_group=group,
+            media_kind=kind,
+            media_path=media,
         )
+
+
+MAX_VOICE_BYTES = 25 * 1024 * 1024
+
+
+def transcribe_voice_note(
+    source: Any,
+    *,
+    config: Any = None,
+    language: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Transcribe a WhatsApp voice note with the configured local STT backend.
+
+    The file is read as bytes (never executed), bounded to 25 MB, and handed
+    to the same speech backend the voice CLI uses. No cloud backend is used
+    while NICO is local-only.
+    """
+    from pathlib import Path
+
+    if isinstance(source, (bytes, bytearray)):
+        data = bytes(source)
+        suffix = "ogg"
+    else:
+        path = Path(str(source or ""))
+        if not path.is_file():
+            raise NicoWhatsAppError(f"Voice note not found: {path}")
+        if path.stat().st_size > MAX_VOICE_BYTES:
+            raise NicoWhatsAppError("Voice notes are limited to 25 MB.")
+        data = path.read_bytes()
+        suffix = path.suffix.lstrip(".") or "ogg"
+    if not data:
+        raise NicoWhatsAppError("The voice note is empty.")
+    if len(data) > MAX_VOICE_BYTES:
+        raise NicoWhatsAppError("Voice notes are limited to 25 MB.")
+
+    if config is None:
+        from openjarvis.core.config import load_config
+
+        config = load_config()
+    nico = getattr(config, "nico", None)
+    speech = getattr(config, "speech", None)
+    backend_name = str(getattr(speech, "backend", "auto") or "auto").lower()
+    if bool(getattr(nico, "local_only", True)) and backend_name in {
+        "openai",
+        "openai_whisper",
+        "deepgram",
+    }:
+        raise NicoWhatsAppError(
+            "NICO is local-only but speech.backend is a cloud recognizer; "
+            "voice notes need a local backend such as faster-whisper."
+        )
+    from openjarvis.speech._discovery import get_speech_backend
+
+    backend = get_speech_backend(config)
+    if backend is None:
+        raise WhatsAppUnavailableError(
+            "No speech-to-text backend is available. Install the speech extra "
+            "(faster-whisper) so NICO can hear voice notes."
+        )
+    result = backend.transcribe(data, format=suffix, language=language or None)
+    return {
+        "text": str(getattr(result, "text", "") or "").strip(),
+        "language": getattr(result, "language", None),
+        "duration_seconds": float(getattr(result, "duration_seconds", 0) or 0),
+    }
 
 
 __all__ = [
@@ -484,4 +546,5 @@ __all__ = [
     "is_group_jid",
     "normalize_contact",
     "parse_allowlist",
+    "transcribe_voice_note",
 ]

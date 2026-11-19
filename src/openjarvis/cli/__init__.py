@@ -125,6 +125,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.eval_cmd import eval_group
     from openjarvis.cli.feedback_cmd import feedback_group
     from openjarvis.cli.gateway_cmd import gateway
+    from openjarvis.cli.github_cmd import github as nico_github
     from openjarvis.cli.google_cmd import google
     from openjarvis.cli.gui_cmd import gui
     from openjarvis.cli.host_cmd import host
@@ -182,6 +183,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(tool, "tool")
     cli.add_command(web, "web")
     cli.add_command(google, "google")
+    cli.add_command(nico_github, "github")
     cli.add_command(registry, "registry")
     cli.add_command(config, "config")
     cli.add_command(connect, "connect")

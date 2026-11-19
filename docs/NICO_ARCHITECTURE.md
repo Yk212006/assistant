@@ -301,7 +301,38 @@ the real prompt-injection scanner and fences HIGH/CRITICAL findings. `nico
 google gmail|calendar|drive|tasks …` dispatches through `ToolExecutor`, so the
 CLI cannot skip the gateway. No email-send or Drive-write operation exists.
 
-## 11. Health layer (`openjarvis/nico/health.py`)
+## 11. GitHub layer (`openjarvis/nico/github.py`, `openjarvis/tools/github.py`)
+
+GitHub reuses the token file the notifications connector already stores. The
+new `github` connector adds bounded REST operations without a second
+credential store or a second client.
+
+| Operation | Tool | Risk | Limits |
+|---|---|---|---|
+| List repositories | `github_list_repositories` | **read-only** | 1–100 repositories |
+| Read one repository | `github_repository` | **read-only** | One owner/name |
+| List issues | `github_list_issues` | **read-only** | Pull requests excluded; 1–100 issues; optional state/labels |
+| Read one issue | `github_get_issue` | **read-only** | One number, 4,000-char body |
+| Search issues/PRs | `github_search_issues` | **read-only** | 500-char query, 1–100 results |
+| List pull requests | `github_list_pull_requests` | **read-only** | 1–100 pull requests |
+| Read one pull request | `github_get_pull_request` | **read-only** | One number |
+| List pull-request files | `github_pull_request_files` | **read-only** | 1–100 files, 4,000-char patches |
+| List commits | `github_list_commits` | **read-only** | 1–100 commits |
+| Comment on an issue/PR | `github_comment` | **medium** | One comment, explicit confirmation |
+| Create an issue | `github_create_issue` | **medium** | One issue, 256-char title, explicit confirmation |
+| Close/reopen an issue | `github_set_issue_state` | **medium** | One issue, explicit confirmation |
+| Add labels | `github_add_labels` | **medium** | 1–20 labels, explicit confirmation |
+| Close a pull request | `github_close_pull_request` | **medium** | No branch deletion, explicit confirmation |
+| Merge a pull request | `github_merge_pull_request` | **high** | `merge`/`squash`/`rebase`, explicit confirmation |
+
+Repository names and issue/PR numbers are validated before they become REST
+path segments; invalid values never reach the connector. All fifteen tools are
+`is_local = False`, so `ToolExecutor` scans their output with the real
+prompt-injection scanner and fences HIGH/CRITICAL findings. `nico github
+repo|issue|pr|commit …` dispatches through `ToolExecutor`, so the CLI cannot
+skip the gateway. No repository, branch, issue or pull-request delete exists.
+
+## 12. Health layer (`openjarvis/nico/health.py`)
 
 `run_health_checks(config)` returns typed checks (`ok` / `warn` / `fail` /
 `skipped`) for identity, engine locality, model, live Ollama reachability and
@@ -312,7 +343,7 @@ opt-in, and hardware/disk. Missing optional dependencies are reported as
 `skipped`, never as `ok`; the desktop check warns when PowerShell is
 unavailable. `nico health` exits non-zero when a required check fails.
 
-## 12. CLI surface
+## 13. CLI surface
 
 `nico` is a second console script over the same Click group:
 `nico ask`, `nico chat`, `nico model`, `nico memory`, `nico serve`, `nico
@@ -325,9 +356,10 @@ alias). NICO adds `nico about`, `nico health`, `nico permissions
 wordmark when the identity is active. `nico desktop {info,windows,screen,open}`
 is the Windows surface described in §8, and `nico web {search,fetch,research}`
 is the gated browser/research surface described in §9. `nico google
-gmail|calendar|drive|tasks …` is the Google surface described in §10.
+gmail|calendar|drive|tasks …` is the Google surface described in §10, and
+`nico github repo|issue|pr|commit …` is the GitHub surface described in §11.
 
-## 13. Deliberate non-decisions
+## 14. Deliberate non-decisions
 
 - No second agent runtime, tool registry, memory system or config file.
 - No silent cloud fallback; no weakening of existing guardrails to make an

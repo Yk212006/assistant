@@ -17,7 +17,7 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | 6 | Windows automation | **Done** (Windows local surface) | `nico/desktop.py` + `tools/desktop.py` + `nico desktop {info,windows,screen,open}`; read-only inspection, gateway-gated screen/open actions, opt-in screen awareness, executable/sensitive-path refusals; 192 NICO tests and live capture/approval runs |
 | 7 | Browser automation & research | **Done** (local surface) | Playwright/Chromium installed; `security/browser_guard.py` URL/request/download/form guards; `nico/research.py` + `nico web {search,fetch,research}` citation reports; 218 NICO tests, live Chromium navigation/DOM/download/SSRF/screenshot and live 3-source research run |
 | 8 | Google productivity | **Partial** | `nico/google.py`, nine gateway tools and `nico google …` commands over the existing OAuth connectors; 30 Google tests pass; live OAuth/API run blocked by no Google consent on this host |
-| 9 | GitHub integration | Foundation only | `tools/git_tool.py`, GitHub-facing skills/CLI exist; no dedicated-repository test run |
+| 9 | GitHub integration | **Partial** | `nico/github.py`, fifteen gateway tools and `nico github …` over the existing token connector; 50 GitHub tests pass; live API run blocked by no GitHub token/test repository on this host |
 | 10 | WhatsApp | Foundation only | `channels/whatsapp_baileys_bridge` exists; dual-account architecture not built or tested |
 | 11 | Shopping & Home Assistant | Not started | No Amazon/Flipkart or Home Assistant integration in the foundation |
 | 12 | Scheduler & autonomy | Foundation only | `scheduler/`, `daemon/`, `proactive` + `ApprovalStore` exist; NICO autonomy tiers not wired to the new gateway |
@@ -106,10 +106,18 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | Drive binary files are refused; Google Docs export as text | `test_drive_read_exports_a_google_document`, `test_drive_read_refuses_binary_types` |
 | Completed Tasks are excluded by default | `test_tasks_list_excludes_completed_by_default` |
 | `nico google …` is registered on the shared CLI | live `nico google --help` (gmail/calendar/drive/tasks groups) |
+| GitHub reads are read-only and repository/number inputs are validated | `test_reads_are_bounded_and_states_are_validated`, `test_repository_names_are_validated`, `test_issue_numbers_are_bounded`; connector tests refuse bad paths |
+| GitHub comments, labels and issue state changes are medium and denied before the tool body | `test_medium_comment_is_denied_before_the_body_runs`, `test_write_risk_tiers_and_confirmation_flags` |
+| An approved merge runs once and a replay is denied | `test_approved_merge_executes_once` |
+| GitHub writes cannot run without explicit confirmation outside NICO | `requires_confirmation=True` on all six writes; `test_write_risk_tiers_and_confirmation_flags` |
+| GitHub output is treated as untrusted and injection-fenced | `test_github_output_is_external_and_injection_fenced` |
+| Missing GitHub credentials fail with the exact connect command | `test_missing_github_connection_is_explicit`; live `nico github repo list` refusal |
+| Every GitHub tool is a connector-network surface with a canonical capability floor | `test_tools_are_classified_as_connector_network_surfaces`, `test_tools_have_canonical_capabilities` |
+| `nico github …` is registered on the shared CLI | `test_github_cli_group_is_registered`; live `nico github --help` |
 
 ## Not claimed
 
-No phase beyond 8 is NICO-complete. Nothing in the matrix above is marked
+No phase beyond 9 is NICO-complete. Nothing in the matrix above is marked
 "Done" on the strength of a file existing: every Done row has an executed test
 or an executed command behind it. External-account and mobile rows remain
 external acceptance dependencies. Voice is marked Done for the local surface
@@ -126,4 +134,7 @@ exercised navigation, DOM guards, subresource blocking, downloads and research
 but not a GUI screenshot. Google is marked Partial: policy, CLI, connector
 operations, gateway denials/approvals and injection fencing are tested offline,
 but no live OAuth consent or Google API request was possible without a user
-account and client credentials.
+account and client credentials. GitHub is marked Partial for the same reason:
+validation, bounded reads, gateway denials/approvals, risk tiers and injection
+fencing are tested offline, but no GitHub token or test repository was
+available, so no live repository, issue or pull-request request was executed.

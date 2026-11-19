@@ -242,10 +242,27 @@ GOOGLE_WORKSPACE_TOOLS = {
     "google_gmail_trash",
     "google_tasks_list",
 }
+GITHUB_TOOLS = {
+    "github_add_labels",
+    "github_close_pull_request",
+    "github_comment",
+    "github_create_issue",
+    "github_get_issue",
+    "github_get_pull_request",
+    "github_list_commits",
+    "github_list_issues",
+    "github_list_pull_requests",
+    "github_list_repositories",
+    "github_merge_pull_request",
+    "github_pull_request_files",
+    "github_repository",
+    "github_search_issues",
+    "github_set_issue_state",
+}
 CONNECTOR_NETWORK_TOOLS = {
     "digest_collect",
     "execute_pending_actions",
-} | GOOGLE_WORKSPACE_TOOLS
+} | GOOGLE_WORKSPACE_TOOLS | GITHUB_TOOLS
 CLOUD_MEDIA_TOOLS = {"audio_transcribe", "image_generate", "text_to_speech"}
 CLOUD_TTS_BACKENDS = {"cartesia", "elevenlabs", "openai", "openai_tts"}
 # Local knowledge chunks scanned by an inference engine (Deep Research path).

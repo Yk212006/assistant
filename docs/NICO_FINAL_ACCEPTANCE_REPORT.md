@@ -1,9 +1,10 @@
 # NICO Final Acceptance Report
 
-**Verdict: NOT RELEASE-READY.** Phases 0–8 are implemented and tested
-(voice, model orchestration, the Windows desktop surface, browser/research and
-Google Workspace on their local/offline surfaces). Phases 9–15 are not
-implemented, and live Google OAuth/API acceptance remains blocked.
+**Verdict: NOT RELEASE-READY.** Phases 0–9 are implemented and tested
+(voice, model orchestration, the Windows desktop surface, browser/research,
+Google Workspace and GitHub on their local/offline surfaces). Phases 10–15 are
+not implemented, and live Google OAuth/API and GitHub API acceptance remain
+blocked.
 The launch checklist in the assignment therefore cannot be satisfied yet, and
 this report does not claim otherwise.
 
@@ -26,9 +27,10 @@ this report does not claim otherwise.
 | 6 | Windows desktop automation | **Complete (Windows local surface)** | desktop policy tests + live info/windows/screen/approval/refusal runs | 0 | 0 | mouse/keyboard injection, multi-monitor, UAC |
 | 7 | Browser automation & research | **Complete (local surface)** | 26 browser/research tests + live Chromium/DOM/download/SSRF/screenshot and 3-source research runs | 0 | 0 | uploads, CAPTCHA/login, persistent profiles, GUI screenshot, model-synthesized prose |
 | 8 | Google productivity | **Partial (offline)** | 23 NICO Google tests + 7 connector-operation tests + live CLI help/not-connected refusal | 0 | 0 | live OAuth/API account, email send (deliberately absent) |
-| 9–15 | **Not implemented** | — | — | — | listed in §6 |
+| 9 | GitHub integration | **Partial (offline)** | 34 NICO GitHub tests + 16 connector tests + live CLI help/not-connected refusal | 0 | 0 | live GitHub token/test repository |
+| 10–15 | **Not implemented** | — | — | — | listed in §6 |
 
-NICO suite: **241 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
+NICO suite: **275 passed, 0 failed, 0 skipped** (`uv run pytest tests/nico -q`).
 
 Regression parity (same suites, same machine):
 
@@ -41,6 +43,7 @@ Regression parity (same suites, same machine):
 | With NICO changes, same suites (Phase 6) | 61 | 2,799 | 188 |
 | With NICO changes, same suites (Phase 7) | 61 | 2,799 | 188 |
 | With NICO changes, same suites (Phase 8) | 61 | 2,808 | 188 |
+| With NICO changes, same suites (Phase 9) | 61 | 2,823 | 188 |
 | Unmodified `6cb61b9` (`memory tools`) | 41 | 1,208 | 59 |
 | With NICO memory changes, same suites | 41 | 1,208 | 59 |
 
@@ -104,6 +107,11 @@ this host, exactly as it did in the baseline.
 | Google gateway denial (offline) | `tests/nico/test_google.py::test_medium_archive_is_denied_before_the_tool_body_runs` | pending medium approval, connector archive list remains empty |
 | Google approval + replay (offline) | `test_approved_archive_executes_once` | one archive after approval, replay denied |
 | Google output fencing (offline) | `test_google_tool_output_is_external_and_injection_fenced` | `[UNTRUSTED EXTERNAL CONTENT]`, `injection_flagged=high` |
+| GitHub CLI surface (live) | `nico github --help` | repo/issue/pr/commit groups registered |
+| GitHub not-connected path (live) | `nico github repo list` | exit 1, "github is not connected. Run `nico connect github` first." |
+| GitHub comment denial (offline) | `tests/nico/test_github.py::test_medium_comment_is_denied_before_the_body_runs` | pending medium approval, connector comment list remains empty |
+| GitHub approval + replay (offline) | `test_approved_merge_executes_once` | one merge after approval, replay denied |
+| GitHub output fencing (offline) | `test_github_output_is_external_and_injection_fenced` | `[UNTRUSTED EXTERNAL CONTENT]`, `injection_flagged=high` |
 
 ## 3. Files created / modified
 
@@ -115,6 +123,8 @@ Created:
 - `src/openjarvis/tools/desktop.py`, `src/openjarvis/cli/desktop_cmd.py`
 - `src/openjarvis/nico/google.py`, `src/openjarvis/tools/google.py`,
   `src/openjarvis/cli/google_cmd.py`
+- `src/openjarvis/connectors/github.py`, `src/openjarvis/nico/github.py`,
+  `src/openjarvis/tools/github.py`, `src/openjarvis/cli/github_cmd.py`
 - `src/openjarvis/security/permission_gateway.py`, `security/memory_privacy.py`,
   `security/browser_guard.py`
 - `src/openjarvis/cli/web_cmd.py`
@@ -123,6 +133,7 @@ Created:
   `test_voice.py`, `test_models.py`, `test_desktop.py`, `test_browser_guard.py`,
   `test_research.py`
 - `tests/nico/test_google.py`, `tests/connectors/test_google_operations.py`
+- `tests/nico/test_github.py`, `tests/connectors/test_github.py`
 - `docs/NICO_BASELINE_AUDIT.md`, `NICO_ARCHITECTURE.md`, `NICO_FEATURE_MATRIX.md`,
   `NICO_IMPLEMENTATION_ROADMAP.md`, `NICO_TEST_STRATEGY.md`, this report
 
@@ -165,6 +176,11 @@ Modified (additive, no behaviour change unless `[nico]` is enabled):
 - `src/openjarvis/security/capabilities.py` — canonical `network:fetch` floor for Google tools
 - `src/openjarvis/security/data_boundary_audit.py` — all nine Google tools are connector-network surfaces
 - `src/openjarvis/cli/__init__.py`, `src/openjarvis/tools/__init__.py` — Google CLI/tool registration
+- `src/openjarvis/connectors/__init__.py` — GitHub connector registration
+- `src/openjarvis/server/connectors_router.py` — GitHub token validation route
+- `src/openjarvis/security/permission_gateway.py` — GitHub read/write risk tiers
+- `src/openjarvis/security/capabilities.py` — canonical `network:fetch` floor for GitHub tools
+- `src/openjarvis/security/data_boundary_audit.py` — all fifteen GitHub tools are connector-network surfaces
 
 ## 4. Defects found and fixed during implementation
 

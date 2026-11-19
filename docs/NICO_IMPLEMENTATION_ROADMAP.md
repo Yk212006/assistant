@@ -335,10 +335,55 @@ Google account/client credentials were provided on this host. Consequently no
 real mailbox read, archive, trash, Calendar RSVP, Drive read or Tasks list was
 verified. Gmail send is deliberately absent rather than approximated.
 
-## Phase 9 — GitHub integration
+## Phase 9 — GitHub integration  ✅ complete (local surface)
 
-Plan: repository inspection/PR/issue tools through the gateway; destructive
-operations require approval. Blocked: needs a dedicated test repository.
+Implemented:
+
+- `openjarvis/connectors/github.py` — `GitHubConnector` (registered as
+  `github`) reuses the notifications connector's token file and adds bounded
+  reads for repositories, issues, pull-request files and commits, plus six
+  scoped writes. No delete operation exists.
+- `openjarvis/nico/github.py` — owner/name and numeric-path validation, bounded
+  queries/labels/bodies, a merge-method allow-list and bounded API errors.
+- `openjarvis/tools/github.py` — fifteen registered tools
+  (`github_list_repositories`, `github_repository`, `github_list_issues`,
+  `github_get_issue`, `github_search_issues`, `github_list_pull_requests`,
+  `github_get_pull_request`, `github_pull_request_files`,
+  `github_list_commits`, `github_comment`, `github_create_issue`,
+  `github_set_issue_state`, `github_add_labels`,
+  `github_close_pull_request`, `github_merge_pull_request`) with
+  external-output injection fencing.
+- Gateway tiers: all nine reads are **read-only**; comment, issue creation,
+  issue state change, labels and closing a pull request are **medium**;
+  merging a pull request is **high**. Every write also sets
+  `requires_confirmation`, so no write path runs without an explicit approval
+  even outside the NICO profile.
+- `nico github repo {list,show}`, `issue
+  {list,show,search,create,comment,close,reopen,label}`, `pr
+  {list,show,files,comment,close,merge}` and `commit list`. Every command
+  dispatches through `ToolExecutor`, so the same gateway and capability checks
+  apply as an agent call.
+- The Web UI token route validates GitHub tokens through the same `set_token`
+  path as the notifications connector.
+- Data-boundary audit classifies all fifteen tools as connector-network
+  surfaces.
+
+Acceptance evidence: 34 NICO GitHub tests plus 16 connector tests
+(`tests/nico/test_github.py`, `tests/connectors/test_github.py`) pass. They
+cover repository/number/query/label validation, bounded reads, connection
+refusal, gateway denial before the tool body, single-use approval then
+execution, write risk tiers, confirmation flags, canonical capabilities,
+injection fencing and the CLI group. The combined NICO + connector +
+data-boundary + connect-CLI run is **502 passed, 4 skipped**; NICO alone is
+**275 passed**. Regression is the same **61 failed / 2,823 passed / 188
+skipped** (the fifteen extra passes are the new tools' audit checks). Live CLI
+runs showed `nico github --help` (repo/issue/pr/commit groups) and a clean
+`github is not connected. Run `nico connect github` first.` refusal.
+
+Not done: no live GitHub token or test repository was available, so no real
+repository, issue or pull-request request was executed. Merging was not
+performed against GitHub; approval and replay behaviour is verified against
+mocked connector calls.
 
 ## Phase 10 — WhatsApp
 

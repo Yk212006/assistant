@@ -36,6 +36,7 @@ _BUILTIN_TOOL_MODULES = (
     "file_write",
     "desktop",
     "google",
+    "github",
     "apply_patch",
     "git_tool",
     "db_query",

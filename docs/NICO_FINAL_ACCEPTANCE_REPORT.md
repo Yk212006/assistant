@@ -17,7 +17,7 @@ Measured proof:
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-782 passed, 3 skipped in 43.92s
+783 passed, 3 skipped in 38.12s
 ```
 
 `ruff check` and `ruff format --check` are clean across
@@ -31,7 +31,7 @@ deleted, weakened or skipped.
 | Capability | Status | Proof |
 |---|---|---|
 | Desktop clipboard, process list, window list, installed-app index | **LIVE VERIFIED** | Real Win32 run: clipboard round-trip, 276 processes, 4 windows, 142 apps |
-| Desktop keyboard/mouse/clipboard tooling with risk tiers | **PASS** | 17 unit tests + explicit permission tiers; interactive injection not aimed at your session |
+| Desktop keyboard, mouse and window control | **LIVE VERIFIED** | Real Notepad round-trip: focus verified, 22 characters typed, `Ctrl+A/C/S`, saved file matched exactly, cursor move/scroll, window closed; 18 tests |
 | Desktop file search/read/write/copy/move/rename/guarded delete | **PASS** | Containment tests; delete default-off and CRITICAL |
 | Provider repair, model selection and resource monitoring | **LIVE VERIFIED** | Repaired `llamacpp` → Ollama with a timestamped backup; status healthy; real `qwen2.5:3b` reply through `nico ask`; selection refused the 12B model on measured memory without switching |
 | RBAC roles, inheritance, revocation, lockdown, audit | **LIVE VERIFIED** (policy) / **PASS** (enforcement) | Real policy file read; 14 tests; gateway enforcement before approval |
@@ -60,22 +60,21 @@ deleted, weakened or skipped.
 | 7 | External SSD backup rotation | Mounted SSD and `nico.backup_dir` |
 | 8 | Tailscale remote path | Tailscale client joined to a tailnet |
 | 9 | PWA install on iPhone/Android, cold boot, power-loss recovery, 24 h soak | Physical devices and a reboot/soak window |
-| 10 | Interactive keyboard/mouse proof | Requires taking over the user's desktop; not done |
-| 11 | Telephony/SMS fallback | A compliant provider and explicit authorization; not implemented |
-| 12 | Cloud model providers | Deliberately off (`local_only=true`), untested here |
-| 13 | Marketplace order placement | No provider exposes a checkout API; cart plan stops at review |
-| 14 | Native iOS/Android apps | Out of scope by requirement (PWA + WhatsApp only) |
+| 10 | Telephony/SMS fallback | A compliant provider and explicit authorization; not implemented |
+| 11 | Cloud model providers | Deliberately off (`local_only=true`), untested here |
+| 12 | Marketplace order placement | No provider exposes a checkout API; cart plan stops at review |
+| 13 | Native iOS/Android apps | Out of scope by requirement (PWA + WhatsApp only) |
 
 ## Acceptance criteria review
 
 - Original working functionality intact: **yes** — baseline 651 tests still pass
-  inside the 782.
+  inside the 783.
 - Partial features completed or given a real dependency: **yes** — Google,
   GitHub, WhatsApp, HA, shopping, desktop, browser, backups, TLS, RBAC.
 - Missing features implemented or bounded with a verified limitation: **yes** —
   briefings, dashboard, price watch, automation CRUD, dashboard PWA surface.
-- Desktop keyboard/mouse/clipboard: clipboard **live verified**; keyboard/mouse
-  implemented and unit-tested, **not** live-injected.
+- Desktop keyboard/mouse/clipboard: **all live verified** (clipboard round-trip;
+  Notepad typing, shortcuts, save, cursor move, scroll and window close).
 - App/process control: implemented and live read; launch/close tested offline.
 - Browser uploads/downloads secure: **yes**, tests pass.
 - Gmail/Calendar/Tasks live: **not verified** (account).

@@ -17,7 +17,7 @@ Status vocabulary is the one required by the assignment: **PASS**,
 | 2 | Task planning / agents | **PASS** (existing engine preserved) | Existing orchestrator, native_react and autonomy engine untouched; new scheduler/briefing task path uses the same planner and gateway |
 | 3 | Memory & semantic search | **PASS** (existing) | Unchanged `nico/memory.py`; 48 existing tests still pass |
 | 4 | Voice experience | **PASS** (existing) | Unchanged faster-whisper/Kokoro stack; 42 existing tests still pass; live device verification already recorded in the prior audit |
-| 5 | Windows desktop control | **PASS** / keyboard & mouse **HARDWARE REQUIRED** for interactive proof | New `nico/desktop_control.py`, 12 new tools, CLI, 17 tests; live clipboard round-trip, 276 processes, 4 windows, 142 apps on this machine |
+| 5 | Windows desktop control | **LIVE VERIFIED** (input) / **PASS** (files) | New `nico/desktop_control.py`, 12 new tools, CLI, 18 tests; live Notepad typing, `Ctrl+A/C/S`, saved-file match, cursor move/scroll, clipboard, 276 processes, 4 windows, 142 apps |
 | 6 | Browser automation & transfers | **PASS** | Download gate + `browser_download`/`browser_upload`, 9 new tests, 27 with the guard suite |
 | 7 | Google writes | **ACCOUNT REQUIRED** | Gmail send/draft/reply/forward/labels, Calendar create/update/delete/availability, Drive upload/move/trash/folder/rename, Tasks CRUD; 36 Google tests pass offline |
 | 8 | WhatsApp | **PASS** (voice notes) / **ACCOUNT REQUIRED** (live link) | Voice-note download/transcription, 25 MB cap, durable dedupe file, 7 new tests |

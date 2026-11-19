@@ -717,7 +717,10 @@ class DesktopController:
         window = self._find_window(title=title, handle=handle)
         user32 = _user32()
         if name == "focus":
-            user32.SetForegroundWindow(window.handle)
+            if not self._focus(window.handle):
+                raise NicoDesktopControlError(
+                    "Windows refused to bring that window to the foreground."
+                )
         elif name == "close":
             # WM_CLOSE asks the application to close; it can prompt to save.
             user32.PostMessageW(window.handle, 0x0010, 0, 0)
@@ -731,6 +734,47 @@ class DesktopController:
             if name != "minimize":
                 user32.SetForegroundWindow(window.handle)
         return {"action": name, "window": window.to_dict()}
+
+    def _focus(self, handle: int) -> bool:
+        """Focus a window, attaching to its input queue when Windows refuses."""
+        user32 = _user32()
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        user32.GetWindowThreadProcessId.restype = ctypes.c_ulong
+        user32.GetWindowThreadProcessId.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_ulong),
+        ]
+        kernel32.GetCurrentThreadId.restype = ctypes.c_ulong
+        if int(user32.GetForegroundWindow() or 0) == int(handle):
+            return True
+        process_id = ctypes.c_ulong()
+        target_thread = int(
+            user32.GetWindowThreadProcessId(
+                ctypes.c_void_p(handle), ctypes.byref(process_id)
+            )
+        )
+        this_thread = int(kernel32.GetCurrentThreadId())
+        attached = False
+        if target_thread and target_thread != this_thread:
+            attached = bool(user32.AttachThreadInput(this_thread, target_thread, True))
+        try:
+            user32.BringWindowToTop(handle)
+            user32.SetForegroundWindow(handle)
+            user32.ShowWindow(handle, _SW_RESTORE)
+        finally:
+            if attached:
+                user32.AttachThreadInput(this_thread, target_thread, False)
+        return int(user32.GetForegroundWindow() or 0) == int(handle)
+
+    def foreground_window(self) -> Optional["WindowInfo"]:
+        """Return the window that currently has keyboard focus."""
+        handle = int(_user32().GetForegroundWindow() or 0)
+        if not handle:
+            return None
+        for window in self.windows():
+            if window.handle == handle:
+                return window
+        return None
 
     # -- keyboard and mouse ------------------------------------------------
 

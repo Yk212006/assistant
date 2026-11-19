@@ -179,6 +179,21 @@ def test_window_action_requires_a_real_target():
         DesktopController(config).window_action("focus")
 
 
+def test_focus_refuses_when_windows_will_not_raise_the_window(monkeypatch):
+    from openjarvis.nico.desktop import WindowInfo
+
+    control = DesktopController(_config(Path.cwd()))
+    window = WindowInfo(process="notepad.exe", pid=1, title="scratch.txt", handle=7)
+    monkeypatch.setattr(control, "_find_window", lambda **_kwargs: window)
+    monkeypatch.setattr(control, "_focus", lambda handle: False)
+    with pytest.raises(NicoDesktopControlError, match="refused"):
+        control.window_action("focus", handle=7)
+
+    monkeypatch.setattr(control, "_focus", lambda handle: True)
+    result = control.window_action("focus", handle=7)
+    assert result["window"]["handle"] == 7
+
+
 def test_protected_processes_are_refused(monkeypatch):
     from openjarvis.nico.desktop_control import ProcessInfo
 

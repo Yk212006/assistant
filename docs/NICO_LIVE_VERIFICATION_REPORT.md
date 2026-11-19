@@ -20,8 +20,29 @@ and the real Start Menu index. The first live attempt failed with
 `Could not lock clipboard memory`; the cause was a 64-bit handle truncation in
 ctypes and it was fixed before the successful run above.
 
-Not live: synthetic keystrokes/clicks into a user window (deliberately not
-injected into your desktop), application launch/close beyond the index read.
+Keyboard, mouse and window control were then exercised on a real application:
+
+```
+launched: notepad.exe with a scratch file
+window:   .tmp_input_proof.txt - Notepad
+focus:    foreground handle matched the target window
+typed:    {'chars': 22}
+clipboard after ctrl+a/ctrl+c: 'nico-keyboard-ok 12345'
+cursor after move: (320, 320)
+file after ctrl+s: 'nico-keyboard-ok 12345'
+KEYBOARD_PROOF: True
+```
+
+The first attempt failed because Windows refused to raise Notepad, so the
+keystrokes did not land. That exposed a real gap: `focus` called
+`SetForegroundWindow` and ignored failure. It now attaches to the target input
+queue, verifies the foreground handle and raises when Windows refuses, and
+`foreground_window()` lets a caller confirm the target before typing. After
+that fix the round-trip above passed, including `Ctrl+A`, `Ctrl+C`, `Ctrl+S`,
+scroll, close and cursor restoration.
+
+Not live: clicking a specific UI control by screenshot coordinates (mouse move,
+scroll and the input path are proven; no coordinate-based click was aimed).
 
 ## 2. Provider diagnostics — LIVE VERIFIED against the real broken config
 

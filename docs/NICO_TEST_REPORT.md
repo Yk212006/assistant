@@ -8,7 +8,7 @@ Host: Windows 11, `.venv` Python 3.11.9
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-782 passed, 3 skipped in 43.92s
+783 passed, 3 skipped in 38.12s
 ```
 
 ```
@@ -22,7 +22,7 @@ All checks passed!
 
 | Metric | Baseline (pre-work) | Final |
 |---|---|---|
-| Passed | 651 | **782** |
+| Passed | 651 | **783** |
 | Failed | 0 | **0** |
 | Skipped | 3 | 3 |
 | Ruff errors in touched packages | clean | clean |
@@ -35,7 +35,7 @@ was deleted, weakened, skipped or xfailed in this session.
 
 | File | Tests | Covers |
 |---|---|---|
-| `tests/nico/test_desktop_control.py` | 17 | SendInput key codes, clipboard, apps/processes/windows, file guards, delete confirmation |
+| `tests/nico/test_desktop_control.py` | 18 | SendInput key codes, clipboard, focus refusal, apps/processes/windows, file guards, delete confirmation |
 | `tests/nico/test_google_writes.py` | 13 | Gmail send/draft/reply/forward/labels, Calendar CRUD/availability, Drive upload/move/trash, Tasks CRUD |
 | `tests/nico/test_rbac.py` | 14 | Roles, inheritance, globs, integration grants, revoke/restore, lockdown, audit, gateway enforcement |
 | `tests/nico/test_power_backup_schedule.py` | 11 | Battery/UPS evaluation, dry-run shutdown, journal, due/interval schedule, verify/rotate |
@@ -49,7 +49,7 @@ was deleted, weakened, skipped or xfailed in this session.
 | `tests/nico/test_home_assistant_automations.py` | 7 | Automation list/save/delete, shape validation, shell/restart refusal, risk tiers |
 | `tests/nico/test_price_watch.py` | 9 | Price capture, history, drops, target met, pause, cart plan totals, missing URLs, no-order guarantee |
 | `tests/nico/test_model_select.py` | 12 | Complexity/size/context/fit scoring, preference and loaded-model bias, concurrency, critical-resource refusal, monitor thresholds/thread |
-| **Total new** | **131** | 651 + 131 = 782 |
+| **Total new** | **132** | 651 + 132 = 783 |
 
 Existing suites that were extended rather than replaced:
 `test_github.py`, `test_home_assistant.py`, `test_shopping.py` — expectations
@@ -83,6 +83,12 @@ were widened to include the new tools and their true risk tiers.
     `"health": {}` while the mocked tests passed. Fixed to `report.to_dict()`
     and guarded by a real-check regression test; the live dashboard then
     reported 11 checks with `ok: true`.
+8. **Window focus ignored failure, so typing could miss its target.** The
+    first live Notepad run typed 22 characters but saved an empty file because
+    `SetForegroundWindow` was called and its result discarded. `focus` now
+    attaches to the target input queue, verifies the foreground handle and
+    raises when Windows refuses; `foreground_window()` lets callers confirm the
+    target. The repeat run saved the exact typed text.
 
 ## What was not run
 

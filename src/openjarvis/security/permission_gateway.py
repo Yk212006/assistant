@@ -112,6 +112,8 @@ TOOL_RISK: Dict[str, RiskLevel] = {
     "agent_send": RiskLevel.HIGH,
     "agent_spawn": RiskLevel.HIGH,
     "audio_transcribe": RiskLevel.LOW,
+    # Reading a page's accessibility tree is a read of untrusted content.
+    "browser_axtree": RiskLevel.READ_ONLY,
     "browser_click": RiskLevel.MEDIUM,
     # A download writes a file into an approved directory.
     "browser_download": RiskLevel.MEDIUM,
@@ -127,7 +129,12 @@ TOOL_RISK: Dict[str, RiskLevel] = {
     "calendar_search": RiskLevel.READ_ONLY,
     "calendar_upcoming": RiskLevel.READ_ONLY,
     "cancel_scheduled_task": RiskLevel.MEDIUM,
+    # Listing channels and reading a bridge's state only report configuration.
+    "channel_list": RiskLevel.READ_ONLY,
     "channel_send": RiskLevel.HIGH,
+    "channel_status": RiskLevel.READ_ONLY,
+    # Reads the remembered permission decision for a pattern.
+    "check_permission": RiskLevel.READ_ONLY,
     "code_interpreter": RiskLevel.HIGH,
     "code_interpreter_docker": RiskLevel.CRITICAL,
     "db_query": RiskLevel.MEDIUM,
@@ -152,6 +159,9 @@ TOOL_RISK: Dict[str, RiskLevel] = {
     "execute_pending_actions": RiskLevel.HIGH,
     "file_read": RiskLevel.READ_ONLY,
     "file_write": RiskLevel.MEDIUM,
+    # Public FX/macro series; no account and no writes.
+    "fx_macro_data": RiskLevel.LOW,
+    "get_pending_actions": RiskLevel.LOW,
     "get_weather": RiskLevel.LOW,
     "git_commit": RiskLevel.MEDIUM,
     "git_diff": RiskLevel.READ_ONLY,
@@ -220,9 +230,15 @@ TOOL_RISK: Dict[str, RiskLevel] = {
     "home_assistant_status": RiskLevel.READ_ONLY,
     "http_request": RiskLevel.LOW,
     "image_generate": RiskLevel.MEDIUM,
+    "kg_add_entity": RiskLevel.LOW,
+    "kg_add_relation": RiskLevel.LOW,
+    "kg_neighbors": RiskLevel.READ_ONLY,
+    "kg_query": RiskLevel.READ_ONLY,
     "knowledge_search": RiskLevel.READ_ONLY,
     "knowledge_sql": RiskLevel.READ_ONLY,
     "llm": RiskLevel.LOW,
+    # Reads local files and writes their chunks into the memory store.
+    "memory_index": RiskLevel.MEDIUM,
     "memory_manage": RiskLevel.LOW,
     "memory_retrieve": RiskLevel.READ_ONLY,
     "memory_search": RiskLevel.READ_ONLY,
@@ -232,6 +248,8 @@ TOOL_RISK: Dict[str, RiskLevel] = {
     "model_unload": RiskLevel.LOW,
     "pdf_extract": RiskLevel.READ_ONLY,
     "queue_action": RiskLevel.LOW,
+    # Records an approval/denial and may persist a standing permission rule.
+    "record_decision": RiskLevel.MEDIUM,
     "repl": RiskLevel.HIGH,
     "retrieval": RiskLevel.READ_ONLY,
     "scan_chunks": RiskLevel.READ_ONLY,
@@ -291,6 +309,27 @@ _DESTRUCTIVE_COMMAND_PATTERNS: Tuple[re.Pattern[str], ...] = tuple(
     )
 )
 
+#: Argument names whose values must never reach an approval preview, an
+#: audit row or a persisted request. Matched case-insensitively.
+_SENSITIVE_PARAM_KEYS = frozenset(
+    {
+        "password",
+        "passwd",
+        "secret",
+        "client_secret",
+        "token",
+        "access_token",
+        "refresh_token",
+        "api_key",
+        "apikey",
+        "authorization",
+        "credential",
+        "credentials",
+        "private_key",
+    }
+)
+
+
 _EXEC_PARAM_KEYS = (
     "command",
     "cmd",
@@ -343,6 +382,24 @@ def _iter_strings(value: Any, depth: int = 0) -> Iterable[str]:
     elif isinstance(value, (list, tuple, set)):
         for item in value:
             yield from _iter_strings(item, depth + 1)
+
+
+def _redact_params(value: Any, depth: int = 0) -> Any:
+    """Return *value* with credential-bearing fields replaced."""
+    if depth > 6:
+        return value
+    if isinstance(value, dict):
+        return {
+            key: (
+                "[REDACTED]"
+                if str(key).strip().lower() in _SENSITIVE_PARAM_KEYS
+                else _redact_params(item, depth + 1)
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redact_params(item, depth + 1) for item in value]
+    return value
 
 
 def _canonical_params(params: Dict[str, Any]) -> str:
@@ -848,11 +905,17 @@ class PermissionGateway:
         store: Optional[GatewayStore] = None,
         clock: Callable[[], float] = time.time,
         rbac: Any = None,
+        local_subject: str = "",
     ) -> None:
         self._store = store or GatewayStore(db_path)
         # Role policy is enforced before approval when it is configured. A
         # permitted role still needs approval for a high-risk action.
         self._rbac = rbac
+        # The principal a local call runs as when no caller supplies one.
+        # Remote surfaces set ``current_subject`` explicitly, so they are
+        # still checked against their own role; a bare CLI invocation is the
+        # owner's own process and must not be locked out by RBAC.
+        self._local_subject = str(local_subject or "")
         self._auto_approve_max = RiskLevel.parse(
             auto_approve_max_risk, default=RiskLevel.LOW
         )
@@ -931,7 +994,15 @@ class PermissionGateway:
         if self._rbac is not None:
             from openjarvis.nico.rbac import current_subject
 
-            who = str(subject or request.agent_id or current_subject() or "")
+            # `current_subject` is a ContextVar; calling it raised TypeError and
+            # the fail-closed handler denied every RBAC-governed action.
+            who = str(
+                subject
+                or request.agent_id
+                or current_subject.get()
+                or self._local_subject
+                or ""
+            )
             role_decision = self._rbac.authorize(who, request.tool_name, risk)
             if not role_decision.allowed:
                 return self._deny(
@@ -1094,6 +1165,37 @@ class PermissionGateway:
     def pending(self) -> List[ApprovalRecord]:
         return self._store.list_pending()
 
+    def record_outcome(
+        self,
+        tool_name: str,
+        params: Optional[Dict[str, Any]] = None,
+        *,
+        agent_id: str = "",
+        success: bool,
+        detail: str = "",
+    ) -> None:
+        """Audit what an authorized tool call actually did.
+
+        Approval decisions are audited when they are made; without this the
+        log cannot answer whether the approved action succeeded, and a failed
+        consequential action would leave no trace beyond the request.
+        """
+        outcome = "tool-result-success" if success else "tool-result-failure"
+        request = ActionRequest(
+            tool_name=str(tool_name),
+            params=dict(params or {}),
+            agent_id=str(agent_id or ""),
+        )
+        preview = (
+            f"gateway tool={request.tool_name} agent={request.agent_id or '-'}"
+            f" result={'success' if success else 'failure'}"
+        )
+        if detail:
+            preview = f"{preview} {detail}"
+        self._audit_decision(
+            request, classify_risk(request), outcome, detail or outcome
+        )
+
     def revoke(self, scope: str, reason: str = "") -> None:
         """Revoke a ``tool:<name>`` or ``agent:<id>`` scope."""
         self._store.revoke(scope, reason)
@@ -1110,9 +1212,17 @@ class PermissionGateway:
 
     @staticmethod
     def _preview(request: ActionRequest) -> str:
-        text = _canonical_params(request.params)
+        text = _canonical_params(_redact_params(request.params))
         if len(text) > 400:
             text = text[:397] + "..."
+        # Approval previews are persisted and audited. A password or token in
+        # an argument must not become part of either record.
+        try:
+            from openjarvis.security.credential_stripper import CredentialStripper
+
+            text = CredentialStripper().strip(text)
+        except Exception:  # pragma: no cover - stripper always ships
+            logger.debug("Could not redact the approval preview", exc_info=True)
         return text or "{}"
 
     def _audit_decision(
@@ -1224,6 +1334,7 @@ def gateway_from_config(
         audit_logger=audit_logger,
         bus=bus,
         rbac=rbac,
+        local_subject=str(getattr(nico, "user_id", "") or ""),
     )
 
 

@@ -60,7 +60,10 @@ def test_health_json_is_stable(tmp_path):
     payload = json.loads(run_health_checks(config, probe_network=False).to_json())
     assert payload["ok"] is False
     assert isinstance(payload["checks"], list)
-    assert {"ok", "summary", "checks"} == set(payload)
+    # Configuration facts are shared with `nico install status` (D1).
+    assert {"ok", "state", "config", "summary", "checks"} == set(payload)
+    # `_local_config` never applied the profile, so the object says disabled.
+    assert payload["config"]["profile_enabled"] is False
 
 
 def test_cli_about_reports_identity():

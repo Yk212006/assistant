@@ -29,10 +29,24 @@ class DaemonServer(uvicorn.Server):
             raise
 
 
-def run_server(app: Any, *, host: str, port: int, log_level: str = "info") -> None:
-    server = DaemonServer(
-        uvicorn.Config(app, host=host, port=port, log_level=log_level)
-    )
+def run_server(
+    app: Any,
+    *,
+    host: str,
+    port: int,
+    log_level: str = "info",
+    disable_default_logging: bool = False,
+) -> None:
+    """Serve *app*, optionally leaving logging to the caller's handlers.
+
+    ``disable_default_logging`` passes ``log_config=None`` so Uvicorn does not
+    install its own stderr handlers; ``serve --log-file`` has already attached
+    a rotating handler to the ``uvicorn`` loggers.
+    """
+    options: dict[str, Any] = {"log_level": log_level}
+    if disable_default_logging:
+        options["log_config"] = None
+    server = DaemonServer(uvicorn.Config(app, host=host, port=port, **options))
     try:
         server.run()
     finally:

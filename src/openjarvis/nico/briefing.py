@@ -116,14 +116,20 @@ def collect(
     critical: bool = False,
 ) -> Dict[str, Any]:
     """Collect briefing material from the connected sources only."""
+    from openjarvis.security.internal_dispatch import execute_tool
     from openjarvis.tools.digest_collect import DigestCollectTool
 
     sources = _sources(config)
     tool = DigestCollectTool()
-    result = tool.execute(
-        sources=sources,
-        hours_back=max(0.5, float(hours_back if not critical else 12.0)),
-        unacted_only=True,
+    # Through the executor so capability checks and audit still apply.
+    result = execute_tool(
+        tool,
+        {
+            "sources": sources,
+            "hours_back": max(0.5, float(hours_back if not critical else 12.0)),
+            "unacted_only": True,
+        },
+        agent_id="nico-briefing",
     )
     metadata = dict(getattr(result, "metadata", {}) or {})
     text = str(getattr(result, "content", "") or "").strip()

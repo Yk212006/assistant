@@ -1451,6 +1451,13 @@ class SecurityConfig:
     local_engine_bypass: bool = False
     local_tool_bypass: bool = False
     profile: str = ""
+    # Refuse to operate when a mandatory security component cannot be
+    # initialised. The permission gateway already fails closed per call; this
+    # makes an unusable security profile a startup error instead.
+    fail_closed: bool = True
+    # Delete audit rows older than this many days after archiving them.
+    # Zero (the default) keeps every record: retention is opt-in.
+    audit_retention_days: int = 0
     # Directories file_read/file_write may touch; empty means unrestricted.
     allowed_dirs: List[str] = field(default_factory=list)
     vault_key_path: str = field(
@@ -1464,6 +1471,61 @@ class SecurityConfig:
 # ---------------------------------------------------------------------------
 
 _SECURITY_PROFILES: Dict[str, Dict[str, Dict[str, Any]]] = {
+    # NICO operating profiles. ``development`` keeps the permission gateway
+    # and capability checks but does not enforce RBAC role ceilings, so a
+    # developer is not locked out before roles are assigned. ``supervised`` is
+    # the recommended profile: RBAC and capabilities are both enforced, and a
+    # HIGH or CRITICAL action still needs an explicit approval. ``restricted``
+    # additionally blocks instead of redacting, denies capabilities by
+    # default, disables desktop input and file deletion, and never
+    # auto-approves anything above read-only.
+    "development": {
+        "security": {
+            "mode": "redact",
+            "fail_closed": True,
+            "rate_limit_enabled": True,
+            "local_engine_bypass": False,
+            "local_tool_bypass": False,
+        },
+        "server": {
+            "host": "127.0.0.1",
+        },
+    },
+    "supervised": {
+        "security": {
+            "mode": "redact",
+            "fail_closed": True,
+            "rate_limit_enabled": True,
+            "local_engine_bypass": False,
+            "local_tool_bypass": False,
+            "capabilities": {"enabled": True, "default_deny": True},
+        },
+        "server": {
+            "host": "127.0.0.1",
+        },
+    },
+    "restricted": {
+        "security": {
+            "mode": "block",
+            "fail_closed": True,
+            "rate_limit_enabled": True,
+            "rate_limit_rpm": 30,
+            "rate_limit_burst": 5,
+            "local_engine_bypass": False,
+            "local_tool_bypass": False,
+            "capabilities": {"enabled": True, "default_deny": True},
+            "audit_retention_days": 180,
+        },
+        "nico": {
+            "auto_approve_max_risk": "read-only",
+            "desktop_input_enabled": False,
+            "desktop_file_delete_enabled": False,
+            "mobile_enabled": False,
+        },
+        "server": {
+            "host": "127.0.0.1",
+        },
+    },
     "personal": {
         "security": {
             "mode": "redact",
@@ -1504,16 +1566,34 @@ _SECURITY_PROFILES: Dict[str, Dict[str, Dict[str, Any]]] = {
 }
 
 
+#: Profiles that enforce role ceilings. RBAC is enabled by either one of
+#: these profiles or an explicit ``nico.rbac_enforce = true``.
+RBAC_PROFILES = frozenset({"supervised", "restricted"})
+
+#: Profiles for which a missing permission gateway is a configuration error
+#: rather than a warning: without it, consequential actions would run with no
+#: approval boundary at all.
+GATEWAY_REQUIRED_PROFILES = frozenset({"supervised", "restricted"})
+
+
+def known_security_profiles() -> tuple[str, ...]:
+    """Return every accepted ``security.profile`` value, sorted."""
+    return tuple(sorted(_SECURITY_PROFILES))
+
+
 def apply_security_profile(
     security_cfg: "SecurityConfig",
     server_cfg: "ServerConfig | None",
     *,
+    nico_cfg: "NicoConfig | None" = None,
     overrides: "set[str] | None" = None,
 ) -> None:
     """Expand a named security profile into config fields.
 
     Fields in *overrides* (explicitly set by the user in TOML) are
-    not overwritten by the profile.
+    not overwritten by the profile. ``nico`` settings are matched with a
+    ``nico.`` prefix so a profile cannot override an explicit user choice by
+    sharing a plain key name.
     """
     profile = security_cfg.profile
     if not profile:
@@ -1543,6 +1623,11 @@ def apply_security_profile(
             continue
         if key not in _overrides and hasattr(security_cfg, key):
             setattr(security_cfg, key, value)
+
+    if nico_cfg is not None:
+        for key, value in pdef.get("nico", {}).items():
+            if f"nico.{key}" not in _overrides and hasattr(nico_cfg, key):
+                setattr(nico_cfg, key, value)
 
     if server_cfg is not None:
         for key, value in pdef.get("server", {}).items():
@@ -2314,14 +2399,22 @@ def load_config(path: Optional[Path] = None) -> JarvisConfig:
             _user_security_keys.update(
                 f"capabilities.{key}" for key in _security_data["capabilities"]
             )
-        apply_security_profile(cfg.security, cfg.server, overrides=_user_security_keys)
+        _user_nico_data = data.get("nico")
+        if isinstance(_user_nico_data, dict):
+            _user_security_keys.update(f"nico.{key}" for key in _user_nico_data)
+        apply_security_profile(
+            cfg.security,
+            cfg.server,
+            nico_cfg=cfg.nico,
+            overrides=_user_security_keys,
+        )
 
         # Mining: dedicated parser for tagged-union submit_target
         cfg.mining = _parse_mining_section(data)
 
     # Apply profile even without a config file (in case defaults set one)
     if not config_path.exists() and cfg.security.profile:
-        apply_security_profile(cfg.security, cfg.server)
+        apply_security_profile(cfg.security, cfg.server, nico_cfg=cfg.nico)
 
     # NICO profile — opt-in through [nico] enabled or the `nico` entry point.
     # Applying it here (rather than in each caller) means the server, agents,

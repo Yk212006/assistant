@@ -91,6 +91,7 @@ def apply_nico_profile(
     _enforce_local_only(config)
     _validate_autonomy(config)
     _validate_mobile(config)
+    _validate_security(config, installing_gateway=install_gateway)
 
     # Credential material must never become an ordinary memory, on every
     # write path (agent tool, automatic extraction, NICO memory service).
@@ -141,6 +142,45 @@ def _validate_autonomy(config: Any) -> None:
         quiet_hours(config)
     except NicoAutonomyError as exc:
         raise NicoConfigurationError(str(exc)) from exc
+
+
+def _validate_security(config: Any, *, installing_gateway: bool) -> None:
+    """Refuse a security profile that would run without its enforcement.
+
+    ``supervised`` and ``restricted`` promise role ceilings and an approval
+    boundary. Silently continuing with the gateway disabled (or with no audit
+    log to record approvals) would break that promise, so it is a
+    configuration error rather than a warning.
+    """
+    security = getattr(config, "security", None)
+    nico = getattr(config, "nico", None)
+    profile = str(getattr(security, "profile", "") or "").strip().lower()
+    if not profile:
+        return
+
+    from openjarvis.core.config import (
+        GATEWAY_REQUIRED_PROFILES,
+        known_security_profiles,
+    )
+
+    if profile not in known_security_profiles():
+        raise NicoConfigurationError(
+            f"security.profile={profile!r} is not a known profile; choose one of"
+            f" {', '.join(known_security_profiles())}."
+        )
+    if profile not in GATEWAY_REQUIRED_PROFILES:
+        return
+    if not installing_gateway or not bool(getattr(nico, "gateway_enabled", True)):
+        raise NicoConfigurationError(
+            f"security.profile={profile!r} requires the permission gateway, but"
+            " nico.gateway_enabled is false. Re-enable the gateway or choose the"
+            " development profile explicitly."
+        )
+    if not str(getattr(security, "audit_log_path", "") or ""):
+        raise NicoConfigurationError(
+            f"security.profile={profile!r} requires security.audit_log_path so"
+            " every approval decision is recorded."
+        )
 
 
 def _validate_mobile(config: Any) -> None:

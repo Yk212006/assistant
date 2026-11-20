@@ -39,6 +39,10 @@ class HealthCheck:
 @dataclass(slots=True)
 class HealthReport:
     checks: List[HealthCheck] = field(default_factory=list)
+    #: NICO configuration facts, shared with ``nico install status``.
+    config: Dict[str, Any] = field(default_factory=dict)
+    #: The configuration-derived state (not-configured/disabled/failed/ready).
+    state: str = ""
 
     @property
     def failed(self) -> List[HealthCheck]:
@@ -57,6 +61,8 @@ class HealthReport:
     def to_dict(self) -> Dict[str, Any]:
         return {
             "ok": self.ok,
+            "state": self.state,
+            "config": dict(self.config),
             "summary": self.summary(),
             "checks": [check.to_dict() for check in self.checks],
         }
@@ -112,23 +118,52 @@ def run_health_checks(
 ) -> HealthReport:
     """Run NICO's startup health checks against *config*."""
     from openjarvis.nico.profile import LOCAL_ENGINES, describe_identity
+    from openjarvis.nico.status import evaluate_status, facts_for_config
 
     report = HealthReport()
     identity = describe_identity(config)
-    nico = getattr(config, "nico", None)
+    facts = facts_for_config(config)
+    report.config = facts.to_dict()
+    report.state = evaluate_status(facts).state
 
-    report.checks.append(
-        HealthCheck(
-            "identity",
-            OK if getattr(nico, "enabled", False) else WARN,
-            (
-                f"{identity['assistant']} profile enabled on {identity['foundation']}"
-                if getattr(nico, "enabled", False)
-                else "NICO profile not enabled; OpenJarvis defaults are active"
-            ),
-            required=False,
+    report.checks.append(_config_status(facts))
+
+    if facts.profile_enabled:
+        if facts.path is None or not facts.exists:
+            where = " in the loaded configuration"
+        else:
+            where = f" in {facts.path}"
+        report.checks.append(
+            HealthCheck(
+                "identity",
+                OK,
+                f"{identity['assistant']} profile enabled{where}"
+                f" on {identity['foundation']}",
+                required=False,
+            )
         )
-    )
+    elif facts.identity_active:
+        # Honest distinction: this process is NICO, the installation is not.
+        where = f"{facts.path}" if facts.path is not None else "config.toml"
+        report.checks.append(
+            HealthCheck(
+                "identity",
+                WARN,
+                "This process runs under the `nico` command identity, but"
+                f" [nico] enabled is not set in {where}; servers, scheduled"
+                " tasks and the watchdog will not load NICO.",
+                required=False,
+            )
+        )
+    else:
+        report.checks.append(
+            HealthCheck(
+                "identity",
+                WARN,
+                "NICO profile not enabled; OpenJarvis defaults are active",
+                required=False,
+            )
+        )
 
     engine = identity["engine"]
     if not engine:
@@ -207,6 +242,51 @@ def run_health_checks(
     report.checks.append(_check_speech(config))
     report.checks.append(_check_hardware(config))
     return report
+
+
+def _config_status(facts: Any) -> HealthCheck:
+    """Report the configuration file itself, from shared facts."""
+    if facts.path is None:
+        return HealthCheck(
+            "config",
+            SKIPPED,
+            "No configuration file is in use (in-memory config)",
+            required=False,
+        )
+    path = str(facts.path)
+    if not facts.exists:
+        return HealthCheck(
+            "config",
+            WARN,
+            f"No NICO configuration at {path}; only this process is affected",
+            required=False,
+        )
+    if not facts.parses or facts.error:
+        return HealthCheck(
+            "config",
+            FAIL,
+            f"{path} cannot be read as TOML: {facts.error or 'parse error'}",
+            required=True,
+        )
+    if not facts.section_present:
+        return HealthCheck(
+            "config",
+            WARN,
+            f"{path} has no [nico] section; NICO is not configured persistently",
+            required=False,
+        )
+    if facts.problems:
+        return HealthCheck(
+            "config",
+            FAIL,
+            f"{path} has invalid NICO settings: " + "; ".join(facts.problems),
+            required=True,
+        )
+    detail = f"{path} ([nico] {facts.profile_state}"
+    if facts.security_profile:
+        detail += f", security.profile={facts.security_profile}"
+    detail += ")"
+    return HealthCheck("config", OK, detail)
 
 
 def _config_dir(config: Any) -> Path:

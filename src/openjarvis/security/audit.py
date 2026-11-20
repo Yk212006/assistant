@@ -73,6 +73,7 @@ class AuditLogger:
         )
         self._conn.commit()
         self._migrate_schema()
+        self._create_retention_schema()
 
         if bus is not None:
             bus.subscribe(EventType.SECURITY_SCAN, self._on_event)
@@ -99,6 +100,29 @@ class AuditLogger:
             self._conn.execute(
                 "ALTER TABLE security_events ADD COLUMN prev_hash TEXT DEFAULT ''"
             )
+        self._conn.commit()
+
+    @_db_locked
+    def _create_retention_schema(self) -> None:
+        """Record where each archived prefix of the chain ended.
+
+        Retention deletes a *prefix* of the log, which would otherwise look
+        like tampering to :meth:`verify_chain`. The anchor row keeps the hash
+        the surviving chain continues from, so integrity stays verifiable
+        across a prune.
+        """
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS audit_retention (
+                id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+                archived_through_id INTEGER NOT NULL,
+                archived_through_hash TEXT NOT NULL,
+                archived_at         REAL NOT NULL,
+                rows_archived       INTEGER NOT NULL,
+                archive_path        TEXT NOT NULL
+            )
+            """
+        )
         self._conn.commit()
 
     # -- public API ----------------------------------------------------------
@@ -231,8 +255,11 @@ class AuditLogger:
             " FROM security_events ORDER BY id"
         ).fetchall()
 
-        expected_prev = ""
+        anchor_id, anchor_hash = self._retention_anchor_locked()
+        expected_prev = anchor_hash
         for row in rows:
+            if anchor_id is not None and row[0] <= anchor_id:
+                continue
             rid, ts, etype, fj, preview, action, stored_hash, stored_prev = row
             # Skip rows that predate the Merkle upgrade
             if not stored_hash:
@@ -248,6 +275,149 @@ class AuditLogger:
             expected_prev = stored_hash
 
         return True, None
+
+    @_db_locked
+    def _retention_anchor_locked(self) -> Tuple[Optional[int], str]:
+        row = self._conn.execute(
+            "SELECT archived_through_id, archived_through_hash"
+            " FROM audit_retention ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if not row:
+            return None, ""
+        return int(row[0]), str(row[1] or "")
+
+    def retention_anchor(self) -> Tuple[Optional[int], str]:
+        """Return ``(archived_through_id, archived_through_hash)``."""
+        with self._db_lock:
+            return self._retention_anchor_locked()
+
+    def retention_history(self) -> List[dict]:
+        """Return every recorded prune, newest first."""
+        with self._db_lock:
+            rows = self._conn.execute(
+                "SELECT archived_through_id, archived_through_hash, archived_at,"
+                " rows_archived, archive_path FROM audit_retention"
+                " ORDER BY id DESC"
+            ).fetchall()
+        return [
+            {
+                "archived_through_id": int(row[0]),
+                "archived_through_hash": str(row[1] or ""),
+                "archived_at": float(row[2]),
+                "rows_archived": int(row[3]),
+                "archive_path": str(row[4] or ""),
+            }
+            for row in rows
+        ]
+
+    def prune(
+        self,
+        retention_days: int,
+        *,
+        now: Optional[float] = None,
+        dry_run: bool = False,
+        archive_path: Optional[Union[str, Path]] = None,
+    ) -> dict:
+        """Archive and then delete audit rows older than *retention_days*.
+
+        Retention is never implicit: a non-positive window does nothing, the
+        chain is verified first, and rows are copied to an archive database
+        before any delete. The recorded anchor keeps :meth:`verify_chain`
+        meaningful for the surviving rows.
+        """
+        import time as _time
+
+        days = int(retention_days)
+        if days <= 0:
+            return {"deleted": 0, "dry_run": dry_run, "reason": "retention disabled"}
+        cutoff = (now if now is not None else _time.time()) - days * 86400.0
+        with self._db_lock:
+            valid, broken_at = self.verify_chain()
+            if not valid:
+                raise ValueError(
+                    "Refusing to prune: the audit chain is broken at row"
+                    f" {broken_at}. Investigate before deleting anything."
+                )
+            rows = self._conn.execute(
+                "SELECT id, timestamp, event_type, findings_json, content_preview,"
+                " action_taken, row_hash, prev_hash"
+                " FROM security_events WHERE timestamp < ? ORDER BY id",
+                (cutoff,),
+            ).fetchall()
+            if not rows:
+                return {
+                    "deleted": 0,
+                    "dry_run": dry_run,
+                    "cutoff": cutoff,
+                    "reason": "nothing older than the retention window",
+                }
+            through_id = int(rows[-1][0])
+            through_hash = str(rows[-1][6] or "")
+            plan = {
+                "deleted": len(rows),
+                "through_id": through_id,
+                "through_hash": through_hash,
+                "cutoff": cutoff,
+                "dry_run": dry_run,
+            }
+            if dry_run:
+                return plan
+
+            target = (
+                Path(archive_path)
+                if archive_path
+                else self._default_archive_path(through_id)
+            )
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                raise ValueError(f"Refusing to overwrite an existing archive: {target}")
+            archive = sqlite3.connect(str(target))
+            try:
+                archive.execute(
+                    """
+                    CREATE TABLE security_events (
+                        id INTEGER PRIMARY KEY,
+                        timestamp REAL,
+                        event_type TEXT,
+                        findings_json TEXT,
+                        content_preview TEXT,
+                        action_taken TEXT,
+                        row_hash TEXT DEFAULT '',
+                        prev_hash TEXT DEFAULT ''
+                    )
+                    """
+                )
+                archive.executemany(
+                    "INSERT INTO security_events (id, timestamp, event_type,"
+                    " findings_json, content_preview, action_taken, row_hash,"
+                    " prev_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    rows,
+                )
+                archive.commit()
+            finally:
+                archive.close()
+
+            self._conn.execute(
+                "INSERT INTO audit_retention (archived_through_id,"
+                " archived_through_hash, archived_at, rows_archived, archive_path)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (through_id, through_hash, _time.time(), len(rows), str(target)),
+            )
+            self._conn.execute(
+                "DELETE FROM security_events WHERE id <= ?", (through_id,)
+            )
+            self._conn.commit()
+            plan["archive_path"] = str(target)
+            return plan
+
+    def _default_archive_path(self, through_id: int = 0) -> Path:
+        import time as _time
+
+        stamp = _time.strftime("%Y%m%dT%H%M%S", _time.localtime())
+        # Two prunes within the same second must not target the same file.
+        return self._db_path.with_name(
+            f"{self._db_path.stem}.archive-{stamp}-{int(through_id)}.db"
+        )
 
     @_db_locked
     def count(self) -> int:

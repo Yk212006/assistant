@@ -359,22 +359,45 @@ def _check_speech_backend() -> CheckResult:
 
 
 def _check_security_profile() -> CheckResult:
-    """Check if a security profile is configured."""
+    """Report the security profile and whether its RBAC actually applies."""
     try:
-        from openjarvis.core.config import load_config
+        from openjarvis.core.config import known_security_profiles, load_config
+        from openjarvis.nico.rbac import rbac_enforced
 
         config = load_config()
-        if config.security.profile:
+        profile = str(config.security.profile or "").strip().lower()
+        if not profile:
             return CheckResult(
                 name="Security profile",
-                status="ok",
-                message=f"Profile '{config.security.profile}' active",
+                status="warn",
+                message="No security profile set",
+                details=(
+                    "Recommended: security.profile = 'supervised' in config.toml"
+                    f" (one of {', '.join(known_security_profiles())})."
+                ),
             )
+        if profile not in known_security_profiles():
+            return CheckResult(
+                name="Security profile",
+                status="fail",
+                message=f"Unknown profile '{profile}'",
+                details=(
+                    "Valid profiles: "
+                    + ", ".join(known_security_profiles())
+                    + ". NICO refuses to start with an unknown profile."
+                ),
+            )
+        rbac = rbac_enforced(config)
         return CheckResult(
             name="Security profile",
-            status="warn",
-            message="No security profile set",
-            details="Recommended: add security.profile = 'personal' to config.toml",
+            status="ok",
+            message=(
+                f"Profile '{profile}' active; RBAC "
+                + ("enforced" if rbac else "off (no role ceilings)")
+            ),
+            details=None
+            if rbac
+            else "Assign roles and use 'supervised' if role ceilings are wanted.",
         )
     except Exception as exc:
         return CheckResult(
@@ -382,6 +405,315 @@ def _check_security_profile() -> CheckResult:
             status="fail",
             message=f"Could not check: {exc}",
         )
+
+
+def _check_nico_configuration() -> CheckResult:
+    """Report NICO configuration facts with the same model as `install`."""
+    try:
+        from openjarvis.nico.status import evaluate_status, read_config_facts
+
+        facts = read_config_facts()
+        status = evaluate_status(facts)
+        if facts.error or not facts.parses:
+            return CheckResult(
+                "NICO configuration",
+                "fail",
+                f"{facts.path}: {facts.error or 'cannot be parsed'}",
+                details="Fix the TOML syntax, then run `nico doctor` again.",
+            )
+        if facts.problems:
+            return CheckResult(
+                "NICO configuration",
+                "fail",
+                f"{facts.path}: " + "; ".join(facts.problems),
+                details=(
+                    "Fix these settings; NICO will not start while they are invalid."
+                ),
+            )
+        if not facts.exists or not facts.section_present:
+            return CheckResult(
+                "NICO configuration",
+                "warn",
+                f"No [nico] section at {facts.path}",
+                details="Run `nico install apply --dry-run`, then without --dry-run.",
+            )
+        if not facts.profile_enabled:
+            reason = (
+                "this process is NICO, but the file does not enable it"
+                if facts.identity_active
+                else "the profile is disabled"
+            )
+            return CheckResult(
+                "NICO configuration",
+                "warn",
+                f"{facts.path}: [nico] enabled is not set ({reason})",
+                details=(
+                    "Set [nico] enabled = true so the server, scheduler and"
+                    " watchdog load NICO too."
+                ),
+            )
+        return CheckResult(
+            "NICO configuration",
+            "ok",
+            f"{facts.path}: {status.state}",
+            details=(
+                f"engine={facts.engine or 'unset'}, model={facts.model or 'unset'},"
+                f" security.profile={facts.security_profile or 'unset'}"
+            ),
+        )
+    except Exception as exc:
+        return CheckResult("NICO configuration", "fail", f"Could not check: {exc}")
+
+
+def _check_nico_tool_security() -> List[CheckResult]:
+    """Verify every registered tool has a risk tier and capability body."""
+    try:
+        from openjarvis.security.capabilities import DEFAULT_TOOL_CAPABILITIES
+        from openjarvis.security.permission_gateway import (
+            TOOL_RISK,
+            UNKNOWN_TOOL_RISK,
+        )
+        from openjarvis.tools.inventory import tool_inventory
+
+        names = sorted(tool_inventory())
+    except Exception as exc:
+        return [
+            CheckResult(
+                "Tool security inventory",
+                "fail",
+                f"Could not load the tool registry: {exc}",
+            )
+        ]
+    if not names:
+        return [CheckResult("Tool security inventory", "fail", "No tools registered")]
+    results: List[CheckResult] = []
+    missing_risk = [name for name in names if name not in TOOL_RISK]
+    results.append(
+        CheckResult(
+            "Tool risk coverage",
+            "fail" if missing_risk else "ok",
+            (
+                f"{len(names) - len(missing_risk)}/{len(names)} tools classified"
+                if not missing_risk
+                else f"{len(missing_risk)}/{len(names)} tools have no risk tier"
+            ),
+            details=(
+                "Missing: " + ", ".join(missing_risk)
+                if missing_risk
+                else f"Unknown tools fail closed at {UNKNOWN_TOOL_RISK.label} or above."
+            ),
+        )
+    )
+    missing_caps = [name for name in names if name not in DEFAULT_TOOL_CAPABILITIES]
+    results.append(
+        CheckResult(
+            "Tool capability coverage",
+            "fail" if missing_caps else "ok",
+            (
+                f"{len(names) - len(missing_caps)}/{len(names)} tools declare"
+                " capabilities"
+                if not missing_caps
+                else f"{len(missing_caps)}/{len(names)} tools have no declaration"
+            ),
+            details=(
+                "Missing: " + ", ".join(missing_caps)
+                if missing_caps
+                else "Unknown built-ins fail closed as system:admin."
+            ),
+        )
+    )
+    return results
+
+
+def _check_nico_approvals() -> CheckResult:
+    """Report the permission gateway and pending approvals."""
+    try:
+        from openjarvis.core.config import GATEWAY_REQUIRED_PROFILES, load_config
+        from openjarvis.security.permission_gateway import get_default_gateway
+
+        config = load_config()
+        profile = str(config.security.profile or "").strip().lower()
+        gateway = get_default_gateway()
+        if gateway is None:
+            required = profile in GATEWAY_REQUIRED_PROFILES
+            return CheckResult(
+                "Approval gateway",
+                "fail" if required else "warn",
+                (
+                    f"Not installed in this process; profile '{profile}' requires it"
+                    if required
+                    else "Not installed in this process (NICO profile is off)"
+                ),
+                details=(
+                    "Enable the NICO profile so every tool call is authorized."
+                    if required
+                    else None
+                ),
+            )
+        pending = gateway.pending()
+        return CheckResult(
+            "Approval gateway",
+            "ok",
+            f"Active; auto-approve through {gateway.auto_approve_max_risk.label}"
+            f" risk; {len(pending)} pending",
+            details=(
+                "Pending: " + ", ".join(record.tool for record in pending[:5])
+                if pending
+                else None
+            ),
+        )
+    except Exception as exc:
+        return CheckResult("Approval gateway", "fail", f"Could not check: {exc}")
+
+
+def _check_nico_audit() -> CheckResult:
+    """Verify the audit log is writable and its Merkle chain is intact."""
+    try:
+        from pathlib import Path
+
+        from openjarvis.core.config import load_config
+
+        config = load_config()
+        path = str(getattr(config.security, "audit_log_path", "") or "")
+        if not path:
+            return CheckResult(
+                "Audit log",
+                "fail",
+                "security.audit_log_path is empty",
+                details="Approvals would not be auditable; set a writable path.",
+            )
+        target = Path(path).expanduser()
+        if not target.is_file():
+            if not target.parent.is_dir():
+                return CheckResult(
+                    "Audit log",
+                    "fail",
+                    f"Directory missing for {target}",
+                    details="Create it, or fix security.audit_log_path.",
+                )
+            return CheckResult(
+                "Audit log",
+                "ok",
+                f"No events yet at {path}; directory is writable",
+            )
+        from openjarvis.security.audit import AuditLogger
+
+        logger = AuditLogger(db_path=path)
+        try:
+            ok, broken_at = logger.verify_chain()
+            rows = logger.count()
+        finally:
+            logger.close()
+        if not ok:
+            return CheckResult(
+                "Audit log",
+                "fail",
+                f"Merkle chain broken at row {broken_at}",
+                details="Do not prune; investigate the audit database first.",
+            )
+        return CheckResult(
+            "Audit log",
+            "ok",
+            f"{rows} event(s), chain valid ({path})",
+            details=(
+                "Retention: keep everything"
+                if int(getattr(config.security, "audit_retention_days", 0) or 0) <= 0
+                else (
+                    f"Retention: {config.security.audit_retention_days} day(s),"
+                    " archived"
+                )
+            ),
+        )
+    except Exception as exc:
+        return CheckResult("Audit log", "fail", f"Could not check: {exc}")
+
+
+def _check_nico_installation() -> CheckResult:
+    """Report installation, startup and watchdog state without changing it."""
+    try:
+        from openjarvis.nico.installer import Installer, resolve_paths
+        from openjarvis.nico.status import (
+            FAILED,
+            READY_STATES,
+            evaluate_status,
+            read_config_facts,
+        )
+
+        paths = resolve_paths()
+        supervision = Installer(paths=paths).supervision_status()
+        installation = {
+            "shim": paths.shim.is_file(),
+            "service_wrapper": paths.service_wrapper.is_file(),
+            "startup_entry": paths.startup_entry.is_file(),
+        }
+        installation["installed"] = installation["shim"]
+        runtime = {"running": bool(supervision.get("running"))}
+        status = evaluate_status(
+            read_config_facts(paths.config_path),
+            installation=installation,
+            runtime=runtime,
+        )
+        if status.state == FAILED:
+            return CheckResult("NICO installation", "fail", status.explain())
+        if status.state not in READY_STATES and not installation["installed"]:
+            return CheckResult(
+                "NICO installation",
+                "warn",
+                status.explain(),
+                details=(
+                    "Install later with `nico install apply --startup` after"
+                    " acceptance."
+                ),
+            )
+        return CheckResult(
+            "NICO installation",
+            "ok" if runtime["running"] else "warn",
+            status.explain(),
+            details=(
+                f"shim={installation['shim']}, startup={installation['startup_entry']},"
+                f" service wrapper={installation['service_wrapper']}"
+            ),
+        )
+    except Exception as exc:
+        return CheckResult("NICO installation", "warn", f"Could not check: {exc}")
+
+
+def _check_nico_logging() -> CheckResult:
+    """Report the supervised log files and their rotation window."""
+    try:
+        from openjarvis.nico.installer import SERVICE_LOG_MAX_BYTES, resolve_paths
+        from openjarvis.nico.log_rotation import log_size
+
+        paths = resolve_paths()
+        app_size = log_size(paths.log_path)
+        console_size = log_size(paths.console_log_path)
+        wrapper = paths.service_wrapper
+        unrotated = False
+        if wrapper.is_file():
+            body = wrapper.read_text(encoding="utf-8", errors="replace")
+            unrotated = ">>" in body and "GEQ" not in body and "wc -c" not in body
+        details = (
+            f"server log {app_size // 1024} KiB (rotating handler, 5 MiB x3),"
+            f" startup capture {console_size // 1024} KiB"
+        )
+        if unrotated:
+            return CheckResult(
+                "Log rotation",
+                "warn",
+                "The installed wrapper appends without rotating",
+                details=(
+                    "Re-run `nico install apply --service --yes` to replace the"
+                    " wrapper; the current one can grow without bound."
+                ),
+            )
+        return CheckResult(
+            "Log rotation",
+            "ok",
+            f"Configured (rotate at {SERVICE_LOG_MAX_BYTES // (1024 * 1024)} MiB)",
+            details=details,
+        )
+    except Exception as exc:
+        return CheckResult("Log rotation", "warn", f"Could not check: {exc}")
 
 
 def _check_nodejs() -> CheckResult:
@@ -429,6 +761,7 @@ _STATUS_ICONS = {
     "info": "[blue]i[/blue]",
     "warn": "[yellow]![/yellow]",
     "fail": "[red]\u2717[/red]",
+    "skipped": "[dim]-[/dim]",
 }
 
 
@@ -454,6 +787,12 @@ def _run_all_checks(*, probe_remote: bool = False) -> List[CheckResult]:
     checks.append(_check_speech_backend())
     checks.append(_check_nodejs())
     checks.append(_check_security_profile())
+    checks.append(_check_nico_configuration())
+    checks.extend(_check_nico_tool_security())
+    checks.append(_check_nico_approvals())
+    checks.append(_check_nico_audit())
+    checks.append(_check_nico_installation())
+    checks.append(_check_nico_logging())
     return checks
 
 

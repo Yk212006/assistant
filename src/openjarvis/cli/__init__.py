@@ -112,6 +112,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.add_cmd import add
     from openjarvis.cli.agent_cmd import agent
     from openjarvis.cli.ask import ask
+    from openjarvis.cli.audit_cmd import audit as nico_audit
     from openjarvis.cli.autonomy_cmd import autonomy as nico_autonomy
     from openjarvis.cli.backup_cmd import backup as nico_backup
     from openjarvis.cli.bench_cmd import bench
@@ -196,6 +197,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(nico_home, "home")
     cli.add_command(nico_shop, "shop")
     cli.add_command(nico_autonomy, "autonomy")
+    cli.add_command(nico_audit, "audit")
     cli.add_command(nico_install, "install")
     cli.add_command(nico_mobile, "mobile")
     cli.add_command(nico_remote, "remote")

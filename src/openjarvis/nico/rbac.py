@@ -580,6 +580,22 @@ def load_policy(config: Any = None) -> RbacPolicy:
     return RbacPolicy.load(policy_path(config), default_subject=owner)
 
 
+def rbac_enforced(config: Any = None) -> bool:
+    """Return whether role ceilings are enforced for *config*.
+
+    Either the explicit ``nico.rbac_enforce`` switch or a security profile
+    that includes RBAC (``supervised``, ``restricted``) turns enforcement on,
+    so the profile and the installer/health checks agree on one answer.
+    """
+    nico = getattr(config, "nico", None)
+    if bool(getattr(nico, "rbac_enforce", False)):
+        return True
+    profile = str(getattr(getattr(config, "security", None), "profile", "") or "")
+    from openjarvis.core.config import RBAC_PROFILES
+
+    return profile.strip().lower() in RBAC_PROFILES
+
+
 def rbac_from_config(config: Any = None) -> Optional[RbacPolicy]:
     """Return a policy only when RBAC enforcement is enabled."""
     if config is None:
@@ -589,8 +605,7 @@ def rbac_from_config(config: Any = None) -> Optional[RbacPolicy]:
             config = load_config()
         except Exception:
             return None
-    nico = getattr(config, "nico", None)
-    if not bool(getattr(nico, "rbac_enforce", False)):
+    if not rbac_enforced(config):
         return None
     return load_policy(config)
 
@@ -605,5 +620,6 @@ __all__ = [
     "default_policy_path",
     "load_policy",
     "policy_path",
+    "rbac_enforced",
     "rbac_from_config",
 ]

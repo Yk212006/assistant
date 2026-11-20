@@ -50,6 +50,9 @@ _OWNED_MARKERS = (
     "MEMORY.md",
 )
 
+#: Rotate the supervised startup capture at this size (5 MiB).
+SERVICE_LOG_MAX_BYTES = 5 * 1024 * 1024
+
 _MINIMAL_CONFIG = """\
 # NICO configuration written by `nico install apply`.
 [engine]
@@ -132,11 +135,22 @@ class InstallPaths:
 
     @property
     def config_path(self) -> Path:
+        # Must be the same file load_config() reads: an explicit
+        # OPENJARVIS_CONFIG overrides the data directory, and a status report
+        # that inspected a different file would contradict `nico health`.
+        configured = os.environ.get("OPENJARVIS_CONFIG")
+        if configured:
+            return Path(configured).expanduser().resolve()
         return self.data_home / "config.toml"
 
     @property
     def log_path(self) -> Path:
         return self.data_home / "logs" / "server.log"
+
+    @property
+    def console_log_path(self) -> Path:
+        """Startup output that precedes the server's rotating log handler."""
+        return self.data_home / "logs" / "service.console.log"
 
     def to_dict(self) -> Dict[str, str]:
         return {
@@ -148,6 +162,7 @@ class InstallPaths:
             "startup_entry": str(self.startup_entry),
             "config": str(self.config_path),
             "log": str(self.log_path),
+            "console_log": str(self.console_log_path),
             "task_name": self.task_name,
         }
 
@@ -339,6 +354,7 @@ class Installer:
         model: str = "",
         service: bool = False,
         supervision: Optional[Dict[str, Any]] = None,
+        facts: Optional[Any] = None,
     ) -> List[Check]:
         paths = self._paths
         wanted = model.strip() or self._intelligence_model()
@@ -423,21 +439,15 @@ class Installer:
                 )
             )
 
-        config_ok = paths.config_path.is_file()
-        nico_enabled = bool(self._config_value("enabled", False))
-        check_list.append(
-            Check(
-                "config",
-                "NICO configuration",
-                "ok" if config_ok and nico_enabled else "missing",
-                str(paths.config_path)
-                + ("" if config_ok else " (missing)")
-                + ("" if not config_ok or nico_enabled else " ([nico] disabled)"),
-                ""
-                if config_ok and nico_enabled
-                else "Run `nico install apply` to write a local-first config.",
-            )
+        # One shared source of truth: the same facts `nico health` reports.
+        # A configured-but-disabled profile is not a missing file, and neither
+        # is a file that exists but contains invalid NICO settings.
+        from openjarvis.nico.status import read_config_facts
+
+        config_facts = (
+            facts if facts is not None else read_config_facts(paths.config_path)
         )
+        check_list.append(_config_check(config_facts))
 
         writable = _writable(paths.data_home)
         check_list.append(
@@ -600,25 +610,60 @@ class Installer:
 
     def status(self, *, model: str = "") -> Dict[str, Any]:
         import openjarvis
+        from openjarvis.nico.status import (
+            Requirement,
+            evaluate_status,
+            read_config_facts,
+        )
 
+        facts = read_config_facts(self._paths.config_path)
         supervision = self.supervision_status()
-        checks = self.checks(model=model, supervision=supervision)
+        checks = self.checks(model=model, supervision=supervision, facts=facts)
         required = {"python", "uv", "ollama-service", "model", "config", "data"}
-        ready = all(
-            check.status in {"ok", "skipped"}
+        requirements = [
+            Requirement(
+                key=check.key,
+                label=check.label,
+                ok=check.status in {"ok", "skipped"},
+                required=check.key in required,
+                detail=check.detail,
+                remedy=check.remedy,
+            )
             for check in checks
-            if check.key in required
+        ]
+        service_registered = next(
+            (check.status == "ok" for check in checks if check.key == "service"),
+            False,
+        )
+        startup_installed = self._paths.startup_entry.is_file()
+        installation = {
+            "shim": self._paths.shim.is_file(),
+            "service_wrapper": self._paths.service_wrapper.is_file(),
+            "service_registered": service_registered,
+            "startup_entry": startup_installed,
+        }
+        installation["installed"] = bool(installation["shim"])
+        runtime = {
+            "running": bool(supervision.get("running")),
+            "pid": supervision.get("pid"),
+            "url": str(supervision.get("url") or ""),
+        }
+        state = evaluate_status(
+            facts,
+            requirements,
+            installation=installation,
+            runtime=runtime,
         )
         return {
             "version": getattr(openjarvis, "__version__", ""),
             "paths": self._paths.to_dict(),
             "checks": [check.to_dict() for check in checks],
-            "ready": ready,
-            "service_registered": next(
-                (check.status == "ok" for check in checks if check.key == "service"),
-                False,
-            ),
-            "startup_installed": self._paths.startup_entry.is_file(),
+            "ready": state.ready,
+            "state": state.state,
+            "explanation": state.explain(),
+            "config": facts.to_dict(),
+            "service_registered": service_registered,
+            "startup_installed": startup_installed,
             "supervision": supervision,
         }
 
@@ -695,11 +740,45 @@ class Installer:
         return [str(self._executable or "nico"), "watchdog", "--url", url]
 
     def _wrapper_body(self) -> str:
+        """The logon task's wrapper, with bounded log growth.
+
+        The server writes its application and access logs through a rotating
+        handler. This wrapper only captures what happens before that handler
+        exists (the banner, an import failure, a crash), and rotates that
+        capture at every start. ``move`` failing because a previous process
+        still holds the file is the expected Windows outcome and is left
+        alone rather than truncating a live log.
+        """
         self._paths.log_path.parent.mkdir(parents=True, exist_ok=True)
         command = " ".join(f'"{part}"' for part in self.supervision_command())
+        log = str(self._paths.console_log_path)
         if self._platform == "nt":
-            return f'@echo off\r\n{command} >> "{self._paths.log_path}" 2>&1\r\n'
-        return f'#!/bin/sh\n{command} >> "{self._paths.log_path}" 2>&1\n'
+            return (
+                "@echo off\r\n"
+                "setlocal\r\n"
+                f'set "LOG={log}"\r\n'
+                'if exist "%LOG%" for %%A in ("%LOG%") do '
+                f"if %%~zA GEQ {SERVICE_LOG_MAX_BYTES} (\r\n"
+                '  if exist "%LOG%.3" del /q "%LOG%.3"\r\n'
+                '  if exist "%LOG%.2" move /y "%LOG%.2" "%LOG%.3" >nul 2>&1\r\n'
+                '  if exist "%LOG%.1" move /y "%LOG%.1" "%LOG%.2" >nul 2>&1\r\n'
+                '  move /y "%LOG%" "%LOG%.1" >nul 2>&1\r\n'
+                ")\r\n"
+                f'{command} >> "%LOG%" 2>&1\r\n'
+            )
+        # POSIX installs rotate the same capture through the same helper.
+        return (
+            "#!/bin/sh\n"
+            f'LOG="{log}"\n'
+            f'if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" \
+-ge {SERVICE_LOG_MAX_BYTES} ]; then\n'
+            '  rm -f "$LOG.3"\n'
+            '  [ -f "$LOG.2" ] && mv "$LOG.2" "$LOG.3"\n'
+            '  [ -f "$LOG.1" ] && mv "$LOG.1" "$LOG.2"\n'
+            '  mv "$LOG" "$LOG.1"\n'
+            "fi\n"
+            f'{command} >> "$LOG" 2>&1\n'
+        )
 
     def install_service(self, *, dry_run: bool = False) -> ActionResult:
         if self._platform != "nt":
@@ -1086,10 +1165,62 @@ def format_report(payload: Dict[str, Any]) -> str:
             f"  [{item['status']:>7}] {item['label']}: {item['detail']}"
             + (f"  -> {item['remedy']}" if item.get("remedy") else "")
         )
+    if payload.get("explanation"):
+        lines.append(f"  state: {payload.get('state')} — {payload['explanation']}")
     lines.append(
         "  ready: " + ("yes" if payload.get("ready") else "no — see the remedies above")
     )
     return "\n".join(lines)
+
+
+def _config_check(facts: Any) -> "Check":
+    """Describe the NICO configuration from shared facts, never by guessing."""
+    path = str(facts.path) if facts.path is not None else "(no config path)"
+    remedy = "Run `nico install apply` to write a local-first config."
+    if not facts.exists:
+        return Check(
+            "config", "NICO configuration", "missing", f"{path} (missing)", remedy
+        )
+    if not facts.parses or facts.error:
+        return Check(
+            "config",
+            "NICO configuration",
+            "error",
+            f"{path}: {facts.error or 'cannot be parsed'}",
+            "Fix the TOML syntax, then run `nico doctor`.",
+        )
+    if not facts.section_present:
+        return Check(
+            "config",
+            "NICO configuration",
+            "missing",
+            f"{path} has no [nico] section",
+            remedy,
+        )
+    if facts.problems:
+        return Check(
+            "config",
+            "NICO configuration",
+            "error",
+            f"{path}: " + "; ".join(facts.problems),
+            "Fix the listed NICO settings, then run `nico doctor`.",
+        )
+    if not facts.profile_enabled:
+        detail = f"{path} ([nico] enabled is not set"
+        if facts.identity_active:
+            detail += "; only the `nico` command identity loads the profile"
+        detail += ")"
+        return Check(
+            "config",
+            "NICO configuration",
+            "missing",
+            detail,
+            "Set [nico] enabled = true, or run `nico install apply`.",
+        )
+    detail = f"{path} ([nico] enabled)"
+    if facts.security_profile:
+        detail += f", security.profile={facts.security_profile}"
+    return Check("config", "NICO configuration", "ok", detail)
 
 
 def timestamp() -> str:

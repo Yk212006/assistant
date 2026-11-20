@@ -255,9 +255,13 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "calendar_search": [Capability.FILE_READ],
     "calendar_upcoming": [Capability.FILE_READ],
     "cancel_scheduled_task": [Capability.SCHEDULE_CREATE],
-    "channel_list": [Capability.SYSTEM_ADMIN],
+    # Listing channels and reading bridge state are read-only reports over an
+    # already-configured local backend; like ``whatsapp_status`` they must not
+    # require an administrative capability that a read-only role can never
+    # hold. Sending remains ``channel:send``.
+    "channel_list": [],
     "channel_send": [Capability.CHANNEL_SEND],
-    "channel_status": [Capability.SYSTEM_ADMIN],
+    "channel_status": [],
     "check_permission": [Capability.MEMORY_READ],
     "code_interpreter": [Capability.CODE_EXECUTE],
     "code_interpreter_docker": [Capability.CODE_EXECUTE],

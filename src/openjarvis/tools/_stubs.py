@@ -544,6 +544,22 @@ class ToolExecutor:
         result.latency_seconds = latency
         result.metadata["arguments"] = params
 
+        # Record the outcome of the call the gateway already authorized. The
+        # audit trail otherwise stops at the decision, so a failed HIGH-risk
+        # action would be indistinguishable from a successful one.
+        if self._action_gateway is not None:
+            record_outcome = getattr(self._action_gateway, "record_outcome", None)
+            if callable(record_outcome):
+                try:
+                    record_outcome(
+                        tool_call.name,
+                        params,
+                        agent_id=self._agent_id,
+                        success=bool(result.success),
+                    )
+                except Exception:  # pragma: no cover - audit is fail-open on write
+                    logger.debug("Could not record the tool outcome", exc_info=True)
+
         # Auto-detect taints in results and fold them into the running session
         # taint so later calls (e.g. http_request) are gated on what earlier
         # tools surfaced.

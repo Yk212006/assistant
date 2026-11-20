@@ -64,4 +64,28 @@ for _name in _BUILTIN_TOOL_MODULES:
     except ImportError as _exc:
         logger.debug("Optional tool %s not loaded: %s", _name, _exc)
 
-__all__ = ["BaseTool", "ToolExecutor", "ToolSpec"]
+
+def ensure_builtin_tools_registered() -> int:
+    """Import the built-in tool modules and return the registry size.
+
+    A module that is already imported is left alone: re-executing it would
+    create new class objects and break every caller holding the old ones. For
+    coverage checks that must work even after the registry was cleared, use
+    :func:`openjarvis.tools.inventory.tool_inventory` instead.
+    """
+    from openjarvis.core.registry import ToolRegistry
+
+    for name in _BUILTIN_TOOL_MODULES:
+        try:
+            importlib.import_module(f"openjarvis.tools.{name}")
+        except Exception as exc:  # an unavailable optional tool is not fatal
+            logger.debug("Could not import tool %s: %s", name, exc)
+    return len(ToolRegistry.keys())
+
+
+__all__ = [
+    "BaseTool",
+    "ToolExecutor",
+    "ToolSpec",
+    "ensure_builtin_tools_registered",
+]

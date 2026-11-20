@@ -103,6 +103,19 @@ def test_collect_uses_digest_tool_and_reports_metadata(monkeypatch):
     captured = {}
 
     class FakeDigest:
+        # Dispatched through ToolExecutor, which reads the spec before calling
+        # execute; the fake must expose the same interface as the real tool.
+        @property
+        def spec(self):
+            from openjarvis.tools._stubs import ToolSpec
+
+            return ToolSpec(
+                name="digest_collect",
+                description="fake digest",
+                parameters={},
+                required_capabilities=["memory:read", "network:fetch"],
+            )
+
         def execute(self, **params):
             captured.update(params)
             return SimpleNamespace(

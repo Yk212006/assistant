@@ -204,6 +204,29 @@ def _resolve_server_model(
     default=None,
     help="Agent for chat requests (simple, orchestrator, react, openhands).",
 )
+@click.option(
+    "--log-file",
+    "log_file",
+    default="",
+    help=(
+        "Write rotating application and access logs here instead of the "
+        "console redirect (used by the supervised service)."
+    ),
+)
+@click.option(
+    "--log-max-bytes",
+    default=5 * 1024 * 1024,
+    type=int,
+    show_default=True,
+    help="Rotate --log-file after this many bytes.",
+)
+@click.option(
+    "--log-backups",
+    default=3,
+    type=int,
+    show_default=True,
+    help="Keep this many rotated --log-file backups.",
+)
 @click.pass_context
 def serve(
     ctx: click.Context,
@@ -212,9 +235,25 @@ def serve(
     engine_key: str | None,
     model_name: str | None,
     agent_name: str | None,
+    log_file: str,
+    log_max_bytes: int,
+    log_backups: int,
 ) -> None:
     """Start the OpenAI-compatible API server."""
     print_banner(quiet=(ctx.obj or {}).get("quiet", False))
+
+    log_file = (log_file or "").strip()
+    if log_file:
+        from openjarvis.cli.log_config import setup_logging
+
+        setup_logging(
+            verbose=bool((ctx.obj or {}).get("verbose", False)),
+            quiet=bool((ctx.obj or {}).get("quiet", False)),
+            log_file=log_file,
+            max_bytes=log_max_bytes,
+            backups=log_backups,
+            also_loggers=("uvicorn", "uvicorn.error", "uvicorn.access"),
+        )
     console = Console(stderr=True)
 
     # Check for server dependencies
@@ -827,4 +866,10 @@ def serve(
 
     from openjarvis.server.daemon import run_server
 
-    run_server(app, host=bind_host, port=bind_port, log_level="info")
+    run_server(
+        app,
+        host=bind_host,
+        port=bind_port,
+        log_level="info",
+        disable_default_logging=bool(log_file),
+    )

@@ -132,7 +132,9 @@ def test_disabled_profile_is_not_reported_as_ready(paths: InstallPaths) -> None:
 
     by_key = {item["key"]: item for item in payload["checks"]}
     assert by_key["config"]["status"] == "missing"
-    assert "[nico] disabled" in by_key["config"]["detail"]
+    assert "[nico] enabled is not set" in by_key["config"]["detail"]
+    assert payload["state"] == "disabled"
+    assert payload["ready"] is False
 
 
 def test_status_reports_a_running_watchdog_and_its_spent_budget(

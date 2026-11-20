@@ -378,6 +378,9 @@ def _spawn_detached(
     detaches it from the controlling terminal and its signals.
     """
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    from openjarvis.nico.log_rotation import rotate_log
+
+    rotate_log(log_path)
     kwargs: dict[str, Any] = {}
     if sys.platform == "win32":
         kwargs["creationflags"] = (

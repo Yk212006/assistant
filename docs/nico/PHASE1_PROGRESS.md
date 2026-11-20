@@ -11,6 +11,8 @@ service.
 | D1 | Config validation cannot crash diagnostics | Done | `read_config_facts()` returns problems; `test_status.py`, `test_doctor_nico.py` |
 | D5 | Explicit risk tier for every tool | Done | 140/140 in `test_tool_inventory.py`, `jarvis doctor` |
 | D5 | Capability for every tool, unknown fail closed | Done | 140/140 canonical; `system:admin` floor for unknown built-ins |
+| D5 | Resolve the 39 empty `ToolSpec` capability lists | Done | Specs inherit the canonical set; 140/140 equality, 0 empty (baseline 39) |
+| D5 | Minimum capability per tool, no blanket grants | Done | `channel_list`/`channel_status` → none; `record_decision`/`execute_pending_actions` no longer require `system:admin`; 2 under-declared specs completed |
 | D6 | `development`/`supervised`/`restricted` profiles | Done | `test_security_profiles.py` |
 | D6 | RBAC enforced by the profile | Done | `rbac_enforced()`, remote-subject tests |
 | D6 | Gateway + audit mandatory for supervised/restricted | Done | hard configuration error, tested |

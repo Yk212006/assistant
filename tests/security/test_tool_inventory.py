@@ -81,15 +81,53 @@ def test_declared_capabilities_are_known_values():
     assert unknown == set(), f"unknown capability values: {sorted(unknown)}"
 
 
-def test_spec_level_declarations_never_leave_a_tool_implicit():
-    """A tool may rely on the canonical floor, but only if it is inventoried."""
-    implicit = [
-        name
-        for name, cls in registered()
-        if not cls().spec.required_capabilities
-        and name not in DEFAULT_TOOL_CAPABILITIES
-    ]
-    assert implicit == [], f"tools with no declaration anywhere: {implicit}"
+def test_spec_declarations_match_the_canonical_registry():
+    """The ToolSpec and canonical representations must say the same thing.
+
+    They drifted (39 specs were empty while the registry was complete), which
+    let a ToolSpec silently under-describe a tool. Both representations are now
+    derived from one declaration of record, and this asserts it for every tool.
+    """
+    mismatches = {}
+    for name, cls in registered():
+        expected = {
+            getattr(cap, "value", cap) for cap in DEFAULT_TOOL_CAPABILITIES[name]
+        }
+        declared = set(cls().spec.required_capabilities)
+        if declared != expected:
+            mismatches[name] = {
+                "spec": sorted(declared),
+                "canonical": sorted(expected),
+            }
+    assert mismatches == {}, f"spec/canonical capability mismatch: {mismatches}"
+
+
+def test_no_tool_requires_admin_without_a_system_operation():
+    """Capabilities are the minimum the tool actually uses."""
+    tools = dict(registered())
+    for name in ("record_decision", "execute_pending_actions"):
+        declared = {
+            getattr(cap, "value", cap)
+            for cap in tools[name]().spec.required_capabilities
+        }
+        assert Capability.SYSTEM_ADMIN.value not in declared, name
+
+
+def test_spec_inherits_the_canonical_declaration():
+    from openjarvis.tools._stubs import ToolSpec
+
+    inherited = ToolSpec(name="web_search", description="d")
+    assert inherited.required_capabilities == ["network:fetch"]
+    # An uninventoried tool keeps an empty spec and is still floored at
+    # execution time by canonical_tool_capabilities().
+    unknown = ToolSpec(name="not_inventoried_tool", description="d")
+    assert unknown.required_capabilities == []
+
+
+def test_read_only_listings_require_no_capabilities():
+    tools = dict(registered())
+    for name in ("channel_list", "channel_status"):
+        assert tools[name]().spec.required_capabilities == [], name
 
 
 def test_read_only_tools_do_not_require_write_capabilities():

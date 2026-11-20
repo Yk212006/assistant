@@ -272,8 +272,12 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "desktop_windows": [Capability.DESKTOP_READ],
     "digest_collect": [Capability.MEMORY_READ, Capability.NETWORK_FETCH],
     "docker_shell_exec": [Capability.CODE_EXECUTE],
+    # Executes queued proactive actions: it reads and rewrites the queue and
+    # may send or fetch. It is not a system administration tool, so requiring
+    # ``system:admin`` here made it unusable for every ordinary role.
     "execute_pending_actions": [
-        Capability.SYSTEM_ADMIN,
+        Capability.MEMORY_READ,
+        Capability.MEMORY_WRITE,
         Capability.CHANNEL_SEND,
         Capability.NETWORK_FETCH,
     ],
@@ -375,7 +379,8 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "pause_scheduled_task": [Capability.SCHEDULE_CREATE],
     "pdf_extract": [Capability.FILE_READ],
     "queue_action": [Capability.MEMORY_WRITE],
-    "record_decision": [Capability.SYSTEM_ADMIN, Capability.MEMORY_WRITE],
+    # Records a decision in memory; no administrative capability is used.
+    "record_decision": [Capability.MEMORY_WRITE],
     "repl": [Capability.CODE_EXECUTE],
     "resume_scheduled_task": [Capability.SCHEDULE_CREATE],
     "retrieval": [Capability.MEMORY_READ],

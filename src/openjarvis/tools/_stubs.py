@@ -131,6 +131,29 @@ class ToolSpec:
     required_capabilities: List[str] = field(default_factory=list)
     metadata: Dict[str, Any] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        """Inherit the canonical capability declaration when it is omitted.
+
+        ``DEFAULT_TOOL_CAPABILITIES`` is the declaration of record for in-tree
+        tools. Repeating the same list in every module is how the two
+        representations drifted apart (39 specs were empty while the registry
+        was complete), so an omitted list is filled from the canonical table
+        instead of staying empty. A tool that is not inventoried keeps an empty
+        declaration: ``canonical_tool_capabilities()`` still fails closed for
+        it at execution time.
+        """
+        if self.required_capabilities:
+            return
+        from openjarvis.security.capabilities import DEFAULT_TOOL_CAPABILITIES
+
+        declared = DEFAULT_TOOL_CAPABILITIES.get(self.name)
+        if not declared:
+            return
+        self.required_capabilities = [
+            capability.value if hasattr(capability, "value") else str(capability)
+            for capability in declared
+        ]
+
 
 # ---------------------------------------------------------------------------
 # BaseTool ABC

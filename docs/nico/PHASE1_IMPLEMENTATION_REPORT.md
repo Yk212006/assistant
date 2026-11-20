@@ -8,6 +8,11 @@ Baseline: `docs/nico/PHASE1_BASELINE.md` (HEAD `f33cbbc`, 904 NICO tests passing
 Verdict: **COMPLETE**, with the test-only and account/hardware-dependent items
 listed in §F. No item in Phase 1 scope is left unimplemented.
 
+`PHASE1_BASELINE.md` is authoritative and was not edited by this work: its 128
+risk tiers, 39 empty `ToolSpec` capability lists and `system:admin` channel
+listings are the historical measurements. Post-change measurements appear in
+sections B and E below, separately.
+
 ---
 
 ## A. Baseline
@@ -77,14 +82,43 @@ Both commands now agree that the file exists, parses, and does not enable NICO.
 * `channel_list` and `channel_status` are read-only listings and no longer
   demand `system:admin`; their canonical capabilities are now empty and their
   risk stays READ_ONLY.
+* Two more tools required `system:admin` without performing any administrative
+  operation, so ordinary roles could never call them. Both now require only
+  what they use: `record_decision` → `memory:write`; `execute_pending_actions`
+  → `memory:read`, `memory:write`, `channel:send`, `network:fetch`. This is the
+  minimum for the work they do, not a blanket grant.
 
-### D5b — capability classification
+### D5b — capability classification and the two representations
 
-* The enforced declaration of record remains `DEFAULT_TOOL_CAPABILITIES`, which
-  covers **140/140** tools; `ToolSpec.required_capabilities` is an optional
-  refinement, and 39 specs still leave it empty and rely on the canonical floor.
-  This is reported instead of being hidden: `tests/security/test_tool_inventory.py`
-  asserts that no tool is missing from *both* sources.
+The baseline is explicit and is **not** rewritten: all 140 tools had a
+canonical `DEFAULT_TOOL_CAPABILITIES` entry (none was missing), while **39**
+`ToolSpec.required_capabilities` lists were empty. The earlier assumption that
+those 39 were "missing canonical declarations" was wrong. The actual defect was
+two representations of the same fact that had drifted:
+
+* `DEFAULT_TOOL_CAPABILITIES` is the reviewed declaration of record and is the
+  enforced floor (`canonical_tool_capabilities()`).
+* `ToolSpec.required_capabilities` is what the gateway receives as the
+  request's capabilities; an empty list therefore under-described the tool even
+  though execution was still gated by the floor.
+
+Resolution — one source, no duplicated lists:
+
+* `ToolSpec.__post_init__` fills an omitted `required_capabilities` list from
+  `DEFAULT_TOOL_CAPABILITIES` for the same tool name. The 39 empty specs now
+  resolve to the reviewed set automatically; nothing has to be re-listed in 25
+  modules, so the representations cannot drift again.
+* A tool that is not inventoried keeps an empty spec and still fails closed:
+  `canonical_tool_capabilities()` returns `system:admin` at execution time.
+* Two specs were found *under*-declaring against the registry and were
+  corrected explicitly: `audio_transcribe` now declares `network:fetch` as well
+  as `file:read` (it uploads audio to a transcription API) and `image_generate`
+  declares `file:write` as well as `network:fetch` (it writes the image).
+* Post-change measurement: **140/140** tools have a non-empty spec wherever the
+  canonical set is non-empty, **0** mismatches between the two representations,
+  and **0** tools with an empty spec but a non-empty canonical declaration.
+  `tests/security/test_tool_inventory.py` asserts exact set equality for every
+  tool, so either representation cannot silently weaken the other.
 * New `src/openjarvis/tools/inventory.py` reports the union of the live
   `ToolRegistry` and the built-in tool classes. It never reloads a module:
   re-executing a tool module replaces its class objects and breaks every caller
@@ -206,6 +240,7 @@ src/openjarvis/cli/{__init__,daemon_cmd,doctor_cmd,log_config,serve}.py
 src/openjarvis/core/config.py
 src/openjarvis/nico/{briefing,health,installer,profile,rbac,recovery}.py
 src/openjarvis/security/{audit,capabilities,permission_gateway}.py
+src/openjarvis/tools/{audio_tool,image_tool}.py
 src/openjarvis/server/daemon.py
 src/openjarvis/tools/{__init__,_stubs}.py
 src/openjarvis/agents/hybrid/_base.py
@@ -217,15 +252,14 @@ tests/security/test_capabilities.py
 
 | Command | Result |
 | --- | --- |
-| `pytest tests/nico -q` (after) | **981 passed, 4 skipped in 80.40s** (was 904/4) |
-| `pytest tests/security -q` (after) | **731 passed, 12 failed, 138 skipped in 29.82s** |
-| `pytest tests/nico tests/security -q` | 1707 passed, 12 failed, 142 skipped in 102.60s |
+| `pytest tests/nico -q` (after) | **981 passed, 4 skipped in 95.55s** (baseline 904/4) |
+| `pytest tests/security -q` (after) | **734 passed, 12 failed, 138 skipped in 28.53s** |
 | `ruff check src/openjarvis tests/nico tests/security` | All checks passed |
 | `ruff format --check src/openjarvis tests/nico tests/security` | 847 files already formatted |
 | `jarvis doctor` | 15 passed, 0 failures (NICO section above) |
 | `nico install status` / `nico health` | agree: file exists, parses, `disabled` |
 | `audit verify` / `audit retention` | chain valid, 14 rows, retention disabled |
-| Collected new tests | 77 new NICO tests + 40 new security tests |
+| Collected new tests | 77 new NICO tests + 43 new security tests |
 
 The 12 `tests/security` failures are pre-existing environment failures, not
 regressions:
@@ -245,7 +279,8 @@ already failing before Phase 1 for the same reason.
 | Tools registered | 140 |
 | Tools with explicit risk tier | **140 / 140** (was 128) |
 | Tools with capability declaration of record | **140 / 140** |
-| Tools with `ToolSpec` capabilities empty | 39 (floor applies; test asserts no tool is missing from both) |
+| Tools with `ToolSpec` capabilities empty (canonical non-empty) | **0** (baseline: 39) |
+| `ToolSpec` vs canonical set equality | **140 / 140** (tested for every tool) |
 | `ToolExecutor` construction sites | 23 |
 | `.execute(ToolCall)` calls through executors | 8 (+ new internal dispatch helper) |
 | Direct tool-body calls bypassing the gateway | **0** (was 2) |
@@ -261,9 +296,10 @@ Residual risks, stated rather than hidden:
 
 1. Remote MCP tool names are dynamic, so they cannot be pre-classified; they
    fall back to MEDIUM and require approval like any unknown tool.
-2. 39 tool specs still rely on the canonical capability table instead of
-   declaring `required_capabilities`; the enforced floor is complete, the
-   per-spec documentation is not.
+2. `ToolSpec` capabilities are derived from the canonical table rather than
+   written out per module. That removes the drift that produced the 39 empty
+   specs, but it also means a reviewer reads the reviewed set in one place
+   (`security/capabilities.py`) instead of next to each tool.
 3. RBAC depends on interfaces setting `current_subject`; mobile and WhatsApp
    set it, but a new channel that forgets to will fail closed rather than run
    unrestricted (verified by the fail-closed tests).

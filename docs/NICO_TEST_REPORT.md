@@ -8,7 +8,7 @@ Host: Windows 11, `.venv` Python 3.11.9
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-853 passed, 4 skipped in 115.54s
+865 passed, 4 skipped in 67.44s
 ```
 
 ```
@@ -22,7 +22,7 @@ All checks passed!
 
 | Metric | Baseline (pre-work) | Final |
 |---|---|---|
-| Passed | 651 | **853** |
+| Passed | 651 | **865** |
 | Failed | 0 | **0** |
 | Skipped | 3 | 3 |
 | Ruff errors in touched packages | clean | clean |
@@ -50,8 +50,9 @@ was deleted, weakened, skipped or xfailed in this session.
 | `tests/nico/test_price_watch.py` | 9 | Price capture, history, drops, target met, pause, cart plan totals, missing URLs, no-order guarantee |
 | `tests/nico/test_recovery.py` | 37 | Health probe, restart once, non-default port reuse, host/port parsing (default, https, IPv6), failed attempts consuming the budget, journal-backed budget across watchdog restarts (window, damaged lines, highest count), detached `start`/`stop`/`status` with self-registration and orphan cleanup, stop flag, URL validation, CLI surface |
 | `tests/nico/test_embeddings.py` | 31 | Cosine math, Ollama batch parsing and `/api/embeddings` fallback, 501 "does not serve embeddings" diagnosis, transport errors, cache/dedup ordering, capability probe, `auto`/`ollama`/`transformers` backend selection, transformers encoder injection and failure wrapping, HF cache probe, semantic ranking beating pure lexical, broken-embedder fallback, and two live classes (real Ollama when it serves embeddings; real cached MiniLM otherwise) |
+| `tests/nico/test_global_hotkey.py` | 12 | Windows `RegisterHotKey` flags and virtual key, idempotent registration, `ERROR_HOTKEY_ALREADY_REGISTERED` diagnosis, other error codes, no-API platform, wait/timeout, idempotent `close`, context manager, CLI guard and help, and a live registration + real `WM_HOTKEY` round trip on this Windows session |
 | `tests/nico/test_model_select.py` | 12 | Complexity/size/context/fit scoring, preference and loaded-model bias, concurrency, critical-resource refusal, monitor thresholds/thread |
-| **Total new** | **202** | 651 + 202 = 853 |
+| **Total new** | **214** | 651 + 214 = 865 |
 
 Existing suites that were extended rather than replaced:
 `test_github.py`, `test_home_assistant.py`, `test_shopping.py` — expectations

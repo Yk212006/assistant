@@ -18,6 +18,7 @@ talk NICO into ignoring its own gate.
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import logging
 import os
 import re
@@ -322,6 +323,162 @@ class PushToTalkListener:
                 raise KeyboardInterrupt
             if char == self._expected:
                 return True
+
+
+WM_HOTKEY = 0x0312
+ERROR_HOTKEY_ALREADY_REGISTERED = 1409
+#: ``MOD_*`` flags from WinUser.h.
+_MODIFIER_FLAGS = {"alt": 0x0001, "ctrl": 0x0002, "shift": 0x0004, "win": 0x0008}
+_HOTKEY_IDS = itertools.count(0xB000)
+_UNSET = object()
+
+
+class _WindowsHotkeyApi:
+    """Minimal ctypes surface: register a chord, drain this thread's queue."""
+
+    def __init__(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        self._ctypes = ctypes
+        self._wintypes = wintypes
+        self._user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+    def register(self, hotkey_id: int, modifiers: int, vk: int) -> bool:
+        return bool(self._user32.RegisterHotKey(None, hotkey_id, modifiers, vk))
+
+    def unregister(self, hotkey_id: int) -> None:
+        self._user32.UnregisterHotKey(None, hotkey_id)
+
+    def last_error(self) -> int:
+        return int(self._ctypes.get_last_error())
+
+    def poll(self, hotkey_id: int, timeout: float) -> bool:
+        """Return True if this thread received WM_HOTKEY for *hotkey_id*."""
+        message = self._wintypes.MSG()
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            while self._user32.PeekMessageW(
+                self._ctypes.byref(message),
+                None,
+                0,
+                0,
+                1,  # PM_REMOVE
+            ):
+                if message.message == WM_HOTKEY and int(message.wParam) == hotkey_id:
+                    return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.02)
+
+
+def _windows_hotkey_api() -> Optional[_WindowsHotkeyApi]:
+    if os.name != "nt":
+        return None
+    try:
+        return _WindowsHotkeyApi()
+    except Exception:  # pragma: no cover - ctypes exists on Windows
+        logger.debug("Windows hotkey API unavailable", exc_info=True)
+        return None
+
+
+class GlobalHotkeyWaiter:
+    """System-wide push-to-talk: Windows owns the chord, not the terminal.
+
+    :class:`PushToTalkListener` only sees keys typed at NICO's own terminal.
+    This registers the chord with ``RegisterHotKey`` instead, so it works while
+    any other window has focus — with the trade-off that the registration must
+    actually succeed. Another program already owning the chord is reported as a
+    configuration error rather than silently falling back to the terminal.
+
+    ``register``/``wait``/``close`` must run on the same thread: ``WM_HOTKEY``
+    is posted to the message queue of the thread that registered it.
+    """
+
+    def __init__(
+        self,
+        hotkey: str | Hotkey = DEFAULT_PUSH_TO_TALK_HOTKEY,
+        *,
+        api: Any = _UNSET,
+        hotkey_id: Optional[int] = None,
+    ) -> None:
+        self.hotkey = hotkey if isinstance(hotkey, Hotkey) else parse_hotkey(hotkey)
+        # ``api=None`` means "no backend on this platform"; omitting it asks for
+        # the real Windows one.
+        self._api = _windows_hotkey_api() if api is _UNSET else api
+        self._id = int(hotkey_id) if hotkey_id else next(_HOTKEY_IDS)
+        self._registered = False
+        self.error = ""
+
+    @property
+    def available(self) -> bool:
+        return self._api is not None
+
+    @property
+    def hotkey_id(self) -> int:
+        """The id Windows uses for this registration (also in ``WM_HOTKEY``)."""
+        return self._id
+
+    def _failure_text(self, code: int) -> str:
+        label = self.hotkey.label()
+        if code == ERROR_HOTKEY_ALREADY_REGISTERED:
+            return (
+                f"{label} is already registered by another program, so NICO "
+                "cannot use it globally; close that program or set "
+                "nico.push_to_talk_hotkey to a different chord."
+            )
+        return f"Windows refused the global hotkey {label} (error {code})."
+
+    def register(self) -> bool:
+        """Register the chord, raising :class:`NicoVoiceError` if it cannot."""
+        if self._api is None:
+            raise NicoVoiceError(
+                "Global push-to-talk hotkeys are Windows-only; drop "
+                "--global-hotkey to read the chord from this terminal instead."
+            )
+        if self._registered:
+            return True
+        modifiers = 0
+        for name in self.hotkey.modifiers:
+            modifiers |= _MODIFIER_FLAGS[name]
+        virtual_key = ord(self.hotkey.key.upper())
+        if not self._api.register(self._id, modifiers, virtual_key):
+            code = (
+                int(self._api.last_error()) if hasattr(self._api, "last_error") else 0
+            )
+            self.error = self._failure_text(code)
+            raise NicoVoiceError(self.error)
+        self._registered = True
+        return True
+
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        """Block until the chord is pressed. Returns False on timeout."""
+        if not self._registered:
+            self.register()
+        if timeout is None:
+            while not self._api.poll(self._id, 0.25):
+                pass
+            return True
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            if self._api.poll(self._id, min(0.25, remaining)):
+                return True
+
+    def close(self) -> None:
+        """Release the chord; safe to call more than once."""
+        if self._registered and self._api is not None:
+            self._api.unregister(self._id)
+        self._registered = False
+
+    def __enter__(self) -> "GlobalHotkeyWaiter":
+        self.register()
+        return self
+
+    def __exit__(self, *exc_info: Any) -> None:
+        self.close()
 
 
 # ---------------------------------------------------------------------------

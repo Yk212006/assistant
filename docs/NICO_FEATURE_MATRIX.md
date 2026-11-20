@@ -12,7 +12,7 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | 1 | Foundation & NICO integration | **Done** | `nico` entry point, `[nico]` profile, persona, health checks, local-first enforcement; 72 NICO tests pass; regressions: 0 |
 | 2 | Universal permission gateway | **Done** (local surface) | Risk tiers, approvals, TTL, single use, revocation, audit, fail-closed; 33 gateway tests incl. 12 adversarial bypass tests |
 | 3 | Memory & personalisation | **Done** (local surface), semantic recall **LIVE VERIFIED** | Scoped `NicoMemory` over the existing fact store: kinds, user/project isolation, ranked recall, summaries, correction, deletion, export/import, verified backup/restore, credential rejection on every write path; 48 memory tests plus 31 for the local embedding backends |
-| 4 | Voice & audio | **Done** (local surface) | `nico/voice.py` (wake word, push-to-talk, local-only profile, device reporting) + `nico/voice_session.py` (hands-free loop) + `nico voice`; real mic capture, Kokoro synthesis, faster-whisper round-trip, spoken reply through the gateway and 42 tests on this machine |
+| 4 | Voice & audio | **Done** (local surface) | `nico/voice.py` (wake word, push-to-talk, local-only profile, device reporting) + `nico/voice_session.py` (hands-free loop) + `nico voice`; real mic capture, Kokoro synthesis, faster-whisper round-trip, spoken reply through the gateway, 42 voice tests, plus a system-wide `RegisterHotKey` push-to-talk path (`--global-hotkey`, 12 tests, live-verified) |
 | 5 | Local AI orchestration | **Done** (local surface) | `nico/models.py` discovery/pull/switch/unload with gateway tiers and a RAM/VRAM fit guard; `orchestrator` and `native_react` refuse missing/oversized models before inference; 13 lifecycle tests; live gated switch/pull, live unload, and a real two-tool `qwen2.5:3b` orchestration (391 → 410) |
 | 6 | Windows automation | **Done** (Windows local surface) | `nico/desktop.py` + `tools/desktop.py` + `nico desktop {info,windows,screen,open}`; read-only inspection, gateway-gated screen/open actions, opt-in screen awareness, executable/sensitive-path refusals; 192 NICO tests and live capture/approval runs |
 | 7 | Browser automation & research | **Done** (local surface) | Playwright/Chromium installed; `security/browser_guard.py` URL/request/download/form guards; `nico/research.py` + `nico web {search,fetch,research}` citation reports; 218 NICO tests, live Chromium navigation/DOM/download/SSRF/screenshot and live 3-source research run |
@@ -53,7 +53,7 @@ an external account or hardware.
 | Telephony/SMS fallback | **NOT IMPLEMENTED** | No compliant provider selected/authorized |
 | Cloud model providers | **PARTIAL** (existing, off by default) | `local_only=true`; untested here by design |
 
-Totals for this branch: `tests/nico` **853 passed, 4 skipped**; `ruff check`
+Totals for this branch: `tests/nico` **865 passed, 4 skipped**; `ruff check`
 and `ruff format --check` clean on the touched packages.
 
 ## Verified NICO capabilities
@@ -100,6 +100,9 @@ and `ruff format --check` clean on the touched packages.
 | `nico.wake_word` spelling variants and multi-word wake phrases | `test_multi_word_wake_word_and_custom_variants` |
 | Push-to-talk chord parsing and key detection | `test_hotkey_parses_modifiers_and_produces_control_character`, `test_push_to_talk_waits_for_the_configured_chord` |
 | Push-to-talk refuses to run without an interactive terminal | `test_push_to_talk_reports_unavailable_without_a_terminal` + live run (exit 1, clear message) |
+| Global push-to-talk registers the chord with Windows | `test_registers_the_chord_with_the_windows_flags`, live `test_registration_and_a_real_wm_hotkey_round_trip` |
+| A chord owned by another program is reported, not downgraded | `test_a_taken_chord_is_reported_instead_of_downgraded` |
+| `--global-hotkey` requires `--push-to-talk` | `test_cli_requires_push_to_talk_for_the_global_hotkey` |
 | `[nico] voice/voice_backend/voice_speed` drive both `nico voice` and the `text_to_speech` tool | `test_voice.py` profile tests, `voice_preferences` delegation |
 | Local-first NICO never falls back to a cloud TTS voice | `test_local_first_refuses_a_cloud_voice`, `test_local_only_restricts_the_tts_fallback_chain` |
 | Spoken output passes through the permission gateway (deny = silence, gateway error = silence) | `test_speak_does_not_synthesize_when_the_gateway_denies`, `test_speak_fails_closed_when_the_gateway_raises`, live denial run with a pending `text_to_speech` approval |

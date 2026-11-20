@@ -207,7 +207,7 @@ The speech engines stay in `openjarvis/speech/`; NICO adds policy on top:
 | Concern | Implementation |
 |---|---|
 | Wake word | `WakeWordMatcher`: Unicode/accents/punctuation normalized, word-boundary phrase match with a short explicit mishearing table (`nico` → `niko`, `neko`, …) and optional greeting prefix. Returns the request with the wake phrase removed. |
-| Push-to-talk | `parse_hotkey` validates `ctrl+…` chords; `PushToTalkListener` polls the terminal (msvcrt on Windows, `select`+`termios` elsewhere) for the control character. No global keyboard hook, no extra permission. |
+| Push-to-talk | `parse_hotkey` validates `ctrl+…` chords. `PushToTalkListener` polls the terminal (msvcrt on Windows, `select`+`termios` elsewhere) for the control character — no hook, no extra permission. `GlobalHotkeyWaiter` (`--global-hotkey`) instead registers the chord with Windows `RegisterHotKey` and drains this thread's `WM_HOTKEY` queue, so it works while another window has focus; registration failure (for example `ERROR_HOTKEY_ALREADY_REGISTERED`) is reported as a configuration error rather than falling back to the terminal. |
 | Voice profile | `resolve_voice_profile`: `[nico] voice/voice_backend/voice_speed` win while the profile is active; a cloud backend under `local_only` raises instead of being used. |
 | Local-only output | `allowed_tts_backends` filters the TTS fallback chain to `kokoro`; `_tts_discovery.get_tts_backend(allowed=…)` enforces it. |
 | Spoken actions | `authorize_voice_output` asks the gateway for `text_to_speech` (risk `low`); `speak()` plays nothing on denial or gateway failure. |

@@ -132,6 +132,14 @@ def about(as_json: bool) -> None:
         "Start each request with [nico] push_to_talk_hotkey instead of the wake word."
     ),
 )
+@click.option(
+    "--global-hotkey",
+    is_flag=True,
+    help=(
+        "Register push_to_talk_hotkey with Windows so it works from any "
+        "window (needs --push-to-talk)."
+    ),
+)
 @click.option("--once", is_flag=True, help="Handle a single request, then exit.")
 @click.option(
     "--no-wake-word",
@@ -148,6 +156,7 @@ def voice(
     ctx: click.Context,
     devices: bool,
     push_to_talk: bool,
+    global_hotkey: bool,
     once: bool,
     no_wake_word: bool,
     no_speak: bool,
@@ -156,8 +165,10 @@ def voice(
 
     By default NICO waits for ``[nico] wake_word`` in each recorded request.
     Push-to-talk (``--push-to-talk``) replaces it with the configured hotkey in
-    this terminal. Both paths speak the reply with the local backend; a
-    local-first NICO refuses a cloud voice instead of uploading it.
+    this terminal; ``--global-hotkey`` registers that chord with Windows
+    instead, so it also works while another window has focus. Both paths speak
+    the reply with the local backend; a local-first NICO refuses a cloud voice
+    instead of uploading it.
     """
     from openjarvis.nico.voice import NicoVoiceError, audio_devices
 
@@ -178,6 +189,11 @@ def voice(
             click.echo(f"  {device.label('output')}")
         return
 
+    if global_hotkey and not push_to_talk:
+        raise click.ClickException(
+            "--global-hotkey needs --push-to-talk: it changes how the same "
+            "chord is read, it does not enable push-to-talk on its own."
+        )
     if no_wake_word:
         config.nico.wake_word_required = False
 
@@ -186,6 +202,7 @@ def voice(
     code = run_voice_session(
         config,
         push_to_talk=push_to_talk,
+        global_hotkey=global_hotkey,
         once=once,
         speak_replies=not no_speak,
     )

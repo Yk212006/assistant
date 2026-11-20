@@ -41,11 +41,13 @@ class VoiceLoop:
         config: Any,
         *,
         push_to_talk: bool = False,
+        global_hotkey: bool = False,
         speak_replies: bool = True,
         console: Optional[Console] = None,
     ) -> None:
         self.config = config
         self.push_to_talk = push_to_talk
+        self.global_hotkey = global_hotkey
         self.speak_replies = speak_replies
         self.console = console or Console(stderr=True)
         self._session = VoiceSession(config)
@@ -62,6 +64,7 @@ class VoiceLoop:
     def prepare(self) -> Optional[int]:
         """Resolve voice, engine and activation. Returns an exit code on failure."""
         from openjarvis.nico.voice import (
+            GlobalHotkeyWaiter,
             NicoVoiceError,
             PushToTalkListener,
             WakeWordMatcher,
@@ -83,15 +86,32 @@ class VoiceLoop:
 
         if self.push_to_talk:
             try:
-                self._listener = PushToTalkListener(self._profile.push_to_talk_hotkey)
+                if self.global_hotkey:
+                    # The chord must be registered with Windows, which can fail
+                    # if another program owns it; that is reported, never
+                    # downgraded silently to the terminal listener.
+                    waiter = GlobalHotkeyWaiter(self._profile.push_to_talk_hotkey)
+                    if not waiter.available:
+                        self.console.print(
+                            "[red]Global push-to-talk hotkeys need Windows; drop "
+                            "--global-hotkey to read the chord from this "
+                            "terminal.[/red]"
+                        )
+                        return EXIT_CONFIG
+                    waiter.register()
+                    self._listener = waiter
+                else:
+                    self._listener = PushToTalkListener(
+                        self._profile.push_to_talk_hotkey
+                    )
             except NicoVoiceError as exc:
                 self.console.print(f"[red]{escape(str(exc))}[/red]")
                 return EXIT_CONFIG
-            if not self._listener.available:
+            if not self.global_hotkey and not self._listener.available:
                 self.console.print(
                     "[red]Push-to-talk needs an interactive terminal on stdin; "
-                    "run it directly in a terminal, or use the wake word "
-                    "instead (drop --push-to-talk).[/red]"
+                    "run it directly in a terminal, use --global-hotkey for a "
+                    "system-wide chord, or use the wake word instead.[/red]"
                 )
                 return EXIT_CONFIG
         elif self._profile.wake_word_required:
@@ -194,6 +214,10 @@ class VoiceLoop:
         except KeyboardInterrupt:
             self.console.print("\n[dim]Voice session ended.[/dim]")
             return EXIT_OK
+        finally:
+            close = getattr(self._listener, "close", None)
+            if callable(close):
+                close()
 
     def _listen(self) -> Any:
         if self._listener is not None:
@@ -232,6 +256,7 @@ def run_voice_session(
     config: Any,
     *,
     push_to_talk: bool = False,
+    global_hotkey: bool = False,
     once: bool = False,
     speak_replies: bool = True,
     console: Optional[Console] = None,
@@ -240,6 +265,7 @@ def run_voice_session(
     loop = VoiceLoop(
         config,
         push_to_talk=push_to_talk,
+        global_hotkey=global_hotkey,
         speak_replies=speak_replies,
         console=console,
     )

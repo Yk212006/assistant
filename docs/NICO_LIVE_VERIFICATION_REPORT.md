@@ -172,7 +172,7 @@ successfully against real state.
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-853 passed, 4 skipped in 115.54s
+865 passed, 4 skipped in 67.44s
 
 ## 9b. Mobile PWA backend — LIVE VERIFIED (web leg)
 
@@ -403,3 +403,32 @@ with local embeddings the paraphrase is ranked first by a wide margin. The
 Ollama embedding client itself (batching, `/api/embeddings` fallback, 501
 diagnosis, transport errors) is covered by stub-transport tests only, because
 this build cannot serve embeddings — reported here rather than implied.
+
+## 13. System-wide push-to-talk — LIVE VERIFIED (real Windows message queue)
+
+`nico voice --push-to-talk` used to read the chord from NICO's own terminal
+only. The new `--global-hotkey` flag registers it with Windows instead:
+
+```
+nico voice --help -> --global-hotkey  Register push_to_talk_hotkey with Windows
+                                      so it works from any window (needs
+                                      --push-to-talk).
+nico voice --global-hotkey
+Error: --global-hotkey needs --push-to-talk: it changes how the same chord is
+read, it does not enable push-to-talk on its own.
+```
+
+The registration path is exercised for real on this session, not mocked: the
+test calls `RegisterHotKey(None, 0xB000, MOD_ALT|MOD_CONTROL, ord('N'))`, posts a
+real `WM_HOTKEY` to the current thread with `PostThreadMessageW`, waits for the
+waiter to observe it, then releases the chord and registers the same chord
+again to prove the release. Posting the message is what makes this a live
+message-queue test rather than a flags test.
+
+Not run here: pressing the physical chord and watching a real recording start —
+that needs a microphone session and a live key press, so the message path is
+verified while the end-to-end audio leg remains unit/live-verified separately
+(`TestLiveTransformers` style voice tests plus the earlier device runs). A chord
+already owned by another program is covered by the
+`ERROR_HOTKEY_ALREADY_REGISTERED` test; no other program was holding
+`ctrl+alt+n` on this machine.

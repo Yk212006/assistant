@@ -250,4 +250,36 @@ confirmed the replacement came back on 8898 (`nico status` reported
 Restarts now pass `--host`/`--port` parsed from the watched URL, so a
 non-default port no longer falls back to the configured default.
 
+A third run used **no `--url` at all** against that same daemon, so the default
+target was resolved from the recorded daemon state rather than the config
+default (8000):
+
+```
+./.venv/Scripts/nico.exe watchdog --once --json      (no --url)
+{
+  "healthy": true,
+  "restarted": false,
+  "restarts": 0
+}
+exit=0
+
+./.venv/Scripts/nico.exe watchdog --once              (no --url)
+http://127.0.0.1:8898: healthy
+```
+
+Then the loop form, also with no `--url`, was left running and the daemon was
+killed:
+
+```
+Watching http://127.0.0.1:8898 every 2s (max 10 restarts, journal at C:\Users\yatin\.openjarvis\watchdog.log)
+killed server PID 24184
+health back on 8898: yes after 29s (code=200)
+{"healthy": true, "restarted": true, "detail": "server restarted and answered its health check", "restarts": 1}
+{"healthy": true, "restarted": false, "restarts": 1}
+nico status -> running (PID 58536), URL http://127.0.0.1:8898
+```
+
+The default target therefore follows `nico start --port`, and a bare
+`nico watchdog` restores the same port without any arguments.
+
 Not live: cold boot, power-loss recovery and a multi-hour soak.

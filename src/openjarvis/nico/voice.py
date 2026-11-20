@@ -330,7 +330,6 @@ ERROR_HOTKEY_ALREADY_REGISTERED = 1409
 #: ``MOD_*`` flags from WinUser.h.
 _MODIFIER_FLAGS = {"alt": 0x0001, "ctrl": 0x0002, "shift": 0x0004, "win": 0x0008}
 _HOTKEY_IDS = itertools.count(0xB000)
-_UNSET = object()
 
 
 class _WindowsHotkeyApi:
@@ -399,13 +398,10 @@ class GlobalHotkeyWaiter:
         self,
         hotkey: str | Hotkey = DEFAULT_PUSH_TO_TALK_HOTKEY,
         *,
-        api: Any = _UNSET,
         hotkey_id: Optional[int] = None,
     ) -> None:
         self.hotkey = hotkey if isinstance(hotkey, Hotkey) else parse_hotkey(hotkey)
-        # ``api=None`` means "no backend on this platform"; omitting it asks for
-        # the real Windows one.
-        self._api = _windows_hotkey_api() if api is _UNSET else api
+        self._api = _windows_hotkey_api()
         self._id = int(hotkey_id) if hotkey_id else next(_HOTKEY_IDS)
         self._registered = False
         self.error = ""
@@ -429,7 +425,7 @@ class GlobalHotkeyWaiter:
             )
         return f"Windows refused the global hotkey {label} (error {code})."
 
-    def register(self) -> bool:
+    def register(self) -> None:
         """Register the chord, raising :class:`NicoVoiceError` if it cannot."""
         if self._api is None:
             raise NicoVoiceError(
@@ -437,35 +433,23 @@ class GlobalHotkeyWaiter:
                 "--global-hotkey to read the chord from this terminal instead."
             )
         if self._registered:
-            return True
+            return
         modifiers = 0
         for name in self.hotkey.modifiers:
             modifiers |= _MODIFIER_FLAGS[name]
         virtual_key = ord(self.hotkey.key.upper())
         if not self._api.register(self._id, modifiers, virtual_key):
-            code = (
-                int(self._api.last_error()) if hasattr(self._api, "last_error") else 0
-            )
+            code = int(self._api.last_error())
             self.error = self._failure_text(code)
             raise NicoVoiceError(self.error)
         self._registered = True
-        return True
 
     def wait(self, timeout: Optional[float] = None) -> bool:
         """Block until the chord is pressed. Returns False on timeout."""
         if not self._registered:
             self.register()
-        if timeout is None:
-            while not self._api.poll(self._id, 0.25):
-                pass
-            return True
-        deadline = time.monotonic() + max(0.0, timeout)
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return False
-            if self._api.poll(self._id, min(0.25, remaining)):
-                return True
+        seconds = float("inf") if timeout is None else max(0.0, timeout)
+        return self._api.poll(self._id, seconds)
 
     def close(self) -> None:
         """Release the chord; safe to call more than once."""

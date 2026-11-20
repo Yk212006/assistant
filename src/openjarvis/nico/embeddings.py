@@ -122,9 +122,8 @@ class _CachedEmbedder:
     them would cost seconds on CPU, so repeats are served from memory.
     """
 
-    def __init__(self, *, cache_size: int = DEFAULT_CACHE_SIZE) -> None:
+    def __init__(self) -> None:
         self._cache: "OrderedDict[str, Tuple[float, ...]]" = OrderedDict()
-        self._cache_size = max(0, int(cache_size))
         self._lock = threading.Lock()
 
     def _cached(self, text: str) -> Optional[Tuple[float, ...]]:
@@ -136,18 +135,16 @@ class _CachedEmbedder:
             return hit
 
     def _remember(self, text: str, vector: Tuple[float, ...]) -> None:
-        if self._cache_size <= 0:
-            return
         with self._lock:
             self._cache[text] = vector
             self._cache.move_to_end(text)
-            while len(self._cache) > self._cache_size:
+            while len(self._cache) > DEFAULT_CACHE_SIZE:
                 self._cache.popitem(last=False)
 
     def _store_all(
         self, texts: Sequence[str], vectors: Sequence[Sequence[float]]
-    ) -> Dict[str, Tuple[float, ...]]:
-        """Validate, cache and return the vectors, keyed by their text."""
+    ) -> None:
+        """Validate and cache the vectors for *texts*."""
         if len(vectors) != len(texts):
             raise EmbeddingError(
                 f"embedder returned {len(vectors)} vectors for {len(texts)} inputs"
@@ -155,31 +152,18 @@ class _CachedEmbedder:
         width = len(vectors[0]) if vectors else 0
         if not width:
             raise EmbeddingError("embedder returned an empty vector")
-        stored: Dict[str, Tuple[float, ...]] = {}
         for text, vector in zip(texts, vectors):
             if len(vector) != width:
                 raise EmbeddingError(
                     "embedder returned vectors with inconsistent dimensions"
                 )
-            value = tuple(float(item) for item in vector)
-            self._remember(text, value)
-            stored[text] = value
-        return stored
+            self._remember(text, tuple(float(item) for item in vector))
 
-    def _collect(
-        self,
-        texts: Sequence[str],
-        model: str,
-        *,
-        fresh: Optional[Dict[str, Tuple[float, ...]]] = None,
-    ) -> List[Embedding]:
-        produced = fresh or {}
+    def _collect(self, texts: Sequence[str], model: str) -> List[Embedding]:
         out: List[Embedding] = []
         for text in texts:
-            vector = produced.get(text)
-            if vector is None:
-                vector = self._cached(text)
-            if vector is None:  # pragma: no cover - defensive
+            vector = self._cached(text)
+            if vector is None:  # pragma: no cover - every embed caches its input
                 raise EmbeddingError("embedding vanished from the cache")
             out.append(Embedding(model=model, vector=vector))
         return out
@@ -199,9 +183,8 @@ class OllamaEmbedder(_CachedEmbedder):
         host: str = DEFAULT_OLLAMA_HOST,
         timeout: float = DEFAULT_TIMEOUT,
         transport: Optional[Transport] = None,
-        cache_size: int = DEFAULT_CACHE_SIZE,
     ) -> None:
-        super().__init__(cache_size=cache_size)
+        super().__init__()
         chosen = (model or "").strip()
         if not chosen:
             raise EmbeddingError(
@@ -225,18 +208,23 @@ class OllamaEmbedder(_CachedEmbedder):
             ) from exc
 
     @staticmethod
-    def _parse_batch(status: int, raw: bytes) -> List[Tuple[float, ...]]:
+    def _payload(status: int, raw: bytes, endpoint: str) -> Dict[str, Any]:
         if status != 200:
-            raise EmbeddingError(f"Ollama /api/embed returned HTTP {status}")
+            raise EmbeddingError(f"Ollama {endpoint} returned HTTP {status}")
         try:
             payload = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as exc:
-            raise EmbeddingError("Ollama /api/embed returned invalid JSON") from exc
-        vectors = payload.get("embeddings") if isinstance(payload, dict) else None
-        if not isinstance(vectors, list) or not vectors:
-            raise EmbeddingError("Ollama /api/embed returned no embeddings")
+            raise EmbeddingError(f"Ollama {endpoint} returned invalid JSON") from exc
+        if not isinstance(payload, dict):
+            raise EmbeddingError(f"Ollama {endpoint} returned no embeddings")
+        return payload
+
+    @staticmethod
+    def _vectors(values: Any, endpoint: str) -> List[Tuple[float, ...]]:
+        if not isinstance(values, list) or not values:
+            raise EmbeddingError(f"Ollama {endpoint} returned no embeddings")
         out: List[Tuple[float, ...]] = []
-        for vector in vectors:
+        for vector in values:
             if not isinstance(vector, list) or not vector:
                 raise EmbeddingError("Ollama returned an empty embedding vector")
             try:
@@ -247,23 +235,15 @@ class OllamaEmbedder(_CachedEmbedder):
                 ) from exc
         return out
 
-    @staticmethod
-    def _parse_single(status: int, raw: bytes) -> Tuple[float, ...]:
-        if status != 200:
-            raise EmbeddingError(f"Ollama /api/embeddings returned HTTP {status}")
-        try:
-            payload = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError) as exc:
-            raise EmbeddingError(
-                "Ollama /api/embeddings returned invalid JSON"
-            ) from exc
-        vector = payload.get("embedding") if isinstance(payload, dict) else None
-        if not isinstance(vector, list) or not vector:
-            raise EmbeddingError("Ollama /api/embeddings returned no embedding")
-        try:
-            return tuple(float(value) for value in vector)
-        except (TypeError, ValueError) as exc:
-            raise EmbeddingError("Ollama returned a non-numeric embedding") from exc
+    @classmethod
+    def _parse_batch(cls, status: int, raw: bytes) -> List[Tuple[float, ...]]:
+        payload = cls._payload(status, raw, "/api/embed")
+        return cls._vectors(payload.get("embeddings"), "/api/embed")
+
+    @classmethod
+    def _parse_single(cls, status: int, raw: bytes) -> Tuple[float, ...]:
+        payload = cls._payload(status, raw, "/api/embeddings")
+        return cls._vectors([payload.get("embedding")], "/api/embeddings")[0]
 
     def _legacy_embed(self, text: str) -> Tuple[float, ...]:
         status, raw = self._post(
@@ -279,7 +259,6 @@ class OllamaEmbedder(_CachedEmbedder):
         """Embed *texts*, reusing cached vectors, in input order."""
         wanted = [text if text is not None else "" for text in texts]
         missing = self._missing_texts(wanted)
-        fresh: Dict[str, Tuple[float, ...]] = {}
         if missing:
             status, raw = self._post(
                 "/api/embed", {"model": self.model, "input": missing}
@@ -288,11 +267,10 @@ class OllamaEmbedder(_CachedEmbedder):
                 # Older or embeddings-disabled Ollama: no batch endpoint, so try
                 # the per-text one and fail with the reason if that is missing.
                 for text in missing:
-                    fresh[text] = self._legacy_embed(text)
-                    self._remember(text, fresh[text])
+                    self._remember(text, self._legacy_embed(text))
             else:
-                fresh = self._store_all(missing, self._parse_batch(status, raw))
-        return self._collect(wanted, self.model, fresh=fresh)
+                self._store_all(missing, self._parse_batch(status, raw))
+        return self._collect(wanted, self.model)
 
     def embed_text(self, text: str) -> Embedding:
         return self.embed([text])[0]
@@ -307,9 +285,8 @@ class TransformersEmbedder(_CachedEmbedder):
         *,
         max_tokens: int = DEFAULT_MAX_TOKENS,
         encoder: Optional[Encoder] = None,
-        cache_size: int = DEFAULT_CACHE_SIZE,
     ) -> None:
-        super().__init__(cache_size=cache_size)
+        super().__init__()
         self.model = (model or DEFAULT_HF_EMBEDDING_MODEL).strip()
         self.max_tokens = int(max_tokens)
         self._encoder = encoder
@@ -369,7 +346,6 @@ class TransformersEmbedder(_CachedEmbedder):
         """Embed *texts* on this machine, in input order."""
         wanted = [text if text is not None else "" for text in texts]
         missing = self._missing_texts(wanted)
-        fresh: Dict[str, Tuple[float, ...]] = {}
         if missing:
             encode = self._encoder or self._torch_encode
             try:
@@ -378,8 +354,8 @@ class TransformersEmbedder(_CachedEmbedder):
                 raise
             except Exception as exc:
                 raise EmbeddingError(f"Local embedding failed: {exc}") from exc
-            fresh = self._store_all(missing, vectors)
-        return self._collect(wanted, self.model, fresh=fresh)
+            self._store_all(missing, vectors)
+        return self._collect(wanted, self.model)
 
     def embed_text(self, text: str) -> Embedding:
         return self.embed([text])[0]
@@ -449,9 +425,7 @@ def ollama_serves_embeddings(
     answer 501, which must not be mistaken for a working backend.
     """
     chosen = (model or "probe").strip() or "probe"
-    probe = OllamaEmbedder(
-        chosen, host=host, timeout=timeout, transport=transport, cache_size=0
-    )
+    probe = OllamaEmbedder(chosen, host=host, timeout=timeout, transport=transport)
     try:
         probe.embed(["probe"])
     except EmbeddingError:

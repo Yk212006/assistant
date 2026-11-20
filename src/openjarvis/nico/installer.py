@@ -613,9 +613,20 @@ class Installer:
             str(DEFAULT_SERVICE_PORT),
         ]
 
+    def supervision_command(self) -> List[str]:
+        """The logon task's command: the watchdog, not a bare `serve`.
+
+        Running `serve` directly means nothing restarts it when it dies, so a
+        reboot would end crash recovery until someone noticed. The watchdog
+        launches the server on this address and heals it afterwards.
+        """
+        host, port = DEFAULT_SERVICE_HOST, DEFAULT_SERVICE_PORT
+        url = f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
+        return [str(self._executable or "nico"), "watchdog", "--url", url]
+
     def _wrapper_body(self) -> str:
         self._paths.log_path.parent.mkdir(parents=True, exist_ok=True)
-        command = " ".join(f'"{part}"' for part in self.service_command())
+        command = " ".join(f'"{part}"' for part in self.supervision_command())
         if self._platform == "nt":
             return f'@echo off\r\n{command} >> "{self._paths.log_path}" 2>&1\r\n'
         return f'#!/bin/sh\n{command} >> "{self._paths.log_path}" 2>&1\n'

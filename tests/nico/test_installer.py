@@ -269,7 +269,11 @@ def test_service_registers_a_per_user_task(paths: InstallPaths) -> None:
     wrapper = paths.service_wrapper
     assert wrapper.is_file()
     body = wrapper.read_text(encoding="utf-8")
-    assert "serve" in body and "127.0.0.1" in body and "8787" in body
+    # The logon task must supervise, not serve: a bare `serve` has nothing to
+    # restart it, so a crash would end recovery until someone noticed.
+    assert '"watchdog"' in body and "--url" in body
+    assert "http://127.0.0.1:8787" in body
+    assert '"serve"' not in body
 
 
 def test_service_failure_is_reported_not_raised(paths: InstallPaths) -> None:

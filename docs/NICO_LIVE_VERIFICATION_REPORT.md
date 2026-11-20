@@ -172,7 +172,7 @@ successfully against real state.
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-801 passed, 3 skipped in 38.36s
+820 passed, 3 skipped in 50.69s
 
 ## 9b. Mobile PWA backend — LIVE VERIFIED (web leg)
 
@@ -283,3 +283,50 @@ The default target therefore follows `nico start --port`, and a bare
 `nico watchdog` restores the same port without any arguments.
 
 Not live: cold boot, power-loss recovery and a multi-hour soak.
+
+## 11. Logon-surviving supervision — LIVE VERIFIED
+
+`nico watchdog` is a command group now. The bare form still watches in the
+foreground; `start`/`stop`/`status` run it detached, and `nico install apply
+--service` registers a logon task whose wrapper runs the watchdog instead of a
+bare `serve`:
+
+```
+argv:    C:/NICO/nico.exe watchdog --url http://127.0.0.1:8787
+wrapper: @echo off | "C:/NICO/nico.exe" "watchdog" "--url" "http://127.0.0.1:8787" >> "...\logs\server.log" 2>&1
+```
+
+Detached lifecycle on the real machine:
+
+```
+nico start --port 8898                      -> health 200
+nico watchdog start --url http://127.0.0.1:8898 --interval 2
+Watchdog started (PID 47224) for http://127.0.0.1:8898
+watchdog status                            -> running, URL 8898, max 10, window 1h, spent 5
+kill server 50332                          -> health 200 after 32s
+watchdog status --json                     -> running, restarts_in_window 6
+watchdog stop                              -> journal ticks after stop: 0
+```
+
+The budget is journal-backed: a relaunch with the spent count refuses work.
+
+```
+restarts already spent in the last hour: 6
+nico watchdog start --url http://127.0.0.1:8898 --interval 2 --max-restarts 6
+{"detail": "restart budget exhausted (6/6); leaving the server down", "restarts": 6}
+health on 8898 -> 000 (nothing was started)
+```
+
+The first attempt exposed a real defect. `watchdog start` recorded the PID
+returned by `Popen`, which in this venv is a `python.exe` launcher stub while
+the watcher is its `python3.11.exe` child. `watchdog stop` then killed the stub
+and left an orphan watcher (PID 26596) still ticking and restarting servers;
+the journal showed two entries ~0.1 s apart. The detached child now registers
+its own PID and clears it on exit, `watchdog start` waits up to 20 s for that
+registration and cleans up if it never arrives, and `stop` kills the process
+that actually does the work. After the fix the post-stop journal grew by 0
+entries in 10 s and no watcher process remained.
+
+Not run here: registering the real scheduled task, because it changes the
+user's logon configuration. The wrapper body above and `test_installer.py`
+cover its contents. `install apply --startup` still launches `serve` directly.

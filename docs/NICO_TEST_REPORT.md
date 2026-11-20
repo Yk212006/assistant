@@ -8,7 +8,7 @@ Host: Windows 11, `.venv` Python 3.11.9
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-801 passed, 3 skipped in 38.36s
+820 passed, 3 skipped in 50.69s
 ```
 
 ```
@@ -17,12 +17,12 @@ Host: Windows 11, `.venv` Python 3.11.9
 All checks passed!
 
 ./.venv/Scripts/python.exe -m ruff format --check <same paths>
-795 files already formatted
+798 files already formatted
 ```
 
 | Metric | Baseline (pre-work) | Final |
 |---|---|---|
-| Passed | 651 | **801** |
+| Passed | 651 | **820** |
 | Failed | 0 | **0** |
 | Skipped | 3 | 3 |
 | Ruff errors in touched packages | clean | clean |
@@ -48,9 +48,9 @@ was deleted, weakened, skipped or xfailed in this session.
 | `tests/nico/test_briefing.py` | 10 | 08:00–00:00 window, wrapped quiet hours, hourly gating, non-padded empty hour, cron registration, allow-list delivery |
 | `tests/nico/test_home_assistant_automations.py` | 7 | Automation list/save/delete, shape validation, shell/restart refusal, risk tiers |
 | `tests/nico/test_price_watch.py` | 9 | Price capture, history, drops, target met, pause, cart plan totals, missing URLs, no-order guarantee |
-| `tests/nico/test_recovery.py` | 18 | Health probe, restart once, non-default port reuse in the restart command, host/port parsing (default, https, IPv6), failed attempts consuming the budget, journal, stop flag, URL validation, CLI surface |
+| `tests/nico/test_recovery.py` | 37 | Health probe, restart once, non-default port reuse, host/port parsing (default, https, IPv6), failed attempts consuming the budget, journal-backed budget across watchdog restarts (window, damaged lines, highest count), detached `start`/`stop`/`status` with self-registration and orphan cleanup, stop flag, URL validation, CLI surface |
 | `tests/nico/test_model_select.py` | 12 | Complexity/size/context/fit scoring, preference and loaded-model bias, concurrency, critical-resource refusal, monitor thresholds/thread |
-| **Total new** | **150** | 651 + 150 = 801 |
+| **Total new** | **169** | 651 + 169 = 820 |
 
 Existing suites that were extended rather than replaced:
 `test_github.py`, `test_home_assistant.py`, `test_shopping.py` — expectations

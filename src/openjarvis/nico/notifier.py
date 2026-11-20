@@ -3,8 +3,8 @@
 The scheduler used to record every notification as delivered while merely
 logging it. This adapter is the actual delivery path:
 
-* it routes through the configured NICO WhatsApp account (the ``assistant``
-  role account when none is named), so the user's own number is never used;
+* it routes only through an enabled ``assistant`` role WhatsApp account, so
+  the user's own number is never used — not even as a fallback;
 * it only sends to contacts in ``nico.whatsapp_allowlist``;
 * it refuses to send at all when no permission gateway is installed, so
   delivery cannot exist outside the Phase 1 security boundary;
@@ -23,8 +23,8 @@ an authenticated session comes from ``jarvis whatsapp`` (QR login) only.
 from __future__ import annotations
 
 import logging
+import shutil
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 logger = logging.getLogger("openjarvis.nico.notifier")
@@ -43,6 +43,25 @@ UNAVAILABLE = "unavailable"
 FAILED = "failed"
 
 _OK_STATUSES = frozenset({SENT, DELIVERED})
+
+# Session states. Every one of them is derived from a read-only signal: the
+# Baileys bridge's own status events (through the channel created in this
+# process), whether Node.js exists, and whether a QR login ever stored
+# credentials. Credential *presence* is never treated as authentication.
+SESSION_CONNECTED = "connected"
+SESSION_CONNECTING = "connecting"
+SESSION_DISCONNECTED = "disconnected"
+SESSION_AUTH_INVALID = "auth-invalid"
+SESSION_BRIDGE_ERROR = "bridge-error"
+SESSION_BRIDGE_UNAVAILABLE = "bridge-unavailable"
+SESSION_NO_CREDENTIALS = "missing"
+SESSION_UNVERIFIED = "unverified"
+SESSION_UNKNOWN = "unknown"
+
+_CHANNEL_CONNECTED = "connected"
+_CHANNEL_DISCONNECTED = "disconnected"
+_CHANNEL_CONNECTING = "connecting"
+_CHANNEL_ERROR = "error"
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,34 +129,78 @@ def _as_outcome(result: Any) -> DeliveryOutcome:
     return DeliveryOutcome(SENT, "accepted by the notifier")
 
 
-def _session_state(service: Any, account: Any) -> str:
-    """Return what is actually known about one account's WhatsApp session.
+def _bridge_installed() -> bool:
+    """Return whether the WhatsApp bridge could run at all (Node.js exists).
 
-    ``connected`` means the live bridge for that account reports CONNECTED in
-    this process. ``authenticated`` means a QR login has already stored
-    credentials (the Baileys bridge keeps them in ``creds.json`` under the
-    account's ``auth_dir``) and the bridge connects on demand. ``missing``
-    means the account has never completed a login, so a send cannot work yet.
-    ``unknown`` means there is nothing to inspect; it is never reported as a
-    working session.
+    A missing ``node`` is the one bridge-availability fact that can be
+    established without side effects. Anything weaker (an uninstalled npm
+    package, a bridge that would need to build itself) is deliberately *not*
+    guessed at: those stay ``unverified`` instead of being invented.
+    """
+    return shutil.which("node") is not None
+
+
+def _session_state(service: Any, account: Any) -> Tuple[str, str]:
+    """Return ``(state, detail)`` for one account's WhatsApp session.
+
+    Only read-only evidence is used, in order of strength:
+
+    * the live bridge's own status events for the channel already created in
+      this process (``connected``, ``disconnected``, a logged-out login, an
+      error) — the only trustworthy connection signal;
+    * whether Node.js exists at all (``bridge-unavailable``);
+    * whether a QR login ever stored credentials (``creds.json`` presence).
+      That is reported as ``unverified`` — never as authenticated, because a
+      file on disk proves nothing about a live session.
+
+    ``detail`` is a short, log-safe sentence. No credential content, QR data or
+    phone number is ever included.
     """
     account_id = str(getattr(account, "id", "") or "")
+    inspect = getattr(service, "account_session", None)
+    if not callable(inspect):
+        return SESSION_UNKNOWN, "the WhatsApp service exposes no session state"
     try:
-        status = service.status() or {}
-    except Exception:  # noqa: BLE001 - an unreadable service is simply unknown
-        status = {}
-    for item in list(status.get("accounts") or []):
-        if str(item.get("id", "")) == account_id and item.get("connected"):
-            return "connected"
-    auth_dir = str(getattr(account, "auth_dir", "") or "").strip()
-    if not auth_dir:
-        return "unknown"
-    try:
-        if (Path(auth_dir).expanduser() / "creds.json").is_file():
-            return "authenticated"
-    except OSError:
-        return "unknown"
-    return "missing"
+        info = dict(inspect(account_id) or {})
+    except Exception:  # noqa: BLE001 - unreadable is unknown, never "working"
+        info = {}
+    if not info.get("known"):
+        return SESSION_UNKNOWN, "that WhatsApp account could not be inspected"
+
+    if not _bridge_installed():
+        return (
+            SESSION_BRIDGE_UNAVAILABLE,
+            "the WhatsApp bridge is not installed (Node.js was not found)",
+        )
+
+    if info.get("logged_out"):
+        return (
+            SESSION_AUTH_INVALID,
+            "that account's WhatsApp login was invalidated or has expired",
+        )
+
+    status = str(info.get("status") or "")
+    if status == _CHANNEL_CONNECTED:
+        return SESSION_CONNECTED, "the WhatsApp bridge reports an open session"
+    if info.get("error") or status == _CHANNEL_ERROR:
+        return SESSION_BRIDGE_ERROR, "the WhatsApp bridge reported an error"
+    if status == _CHANNEL_CONNECTING:
+        return SESSION_CONNECTING, "the WhatsApp bridge is still starting"
+
+    credentials = str(info.get("credentials") or "unknown")
+    if credentials == "missing":
+        # A channel object exists as soon as one is requested, and it starts
+        # disconnected: an account that never stored a login is "missing",
+        # not a dropped connection, so the QR step is the actionable one.
+        return SESSION_NO_CREDENTIALS, "that account has no stored WhatsApp login"
+    if status == _CHANNEL_DISCONNECTED:
+        return SESSION_DISCONNECTED, "the WhatsApp bridge is not connected"
+    if credentials == "present":
+        return (
+            SESSION_UNVERIFIED,
+            "credentials are present but the connection is unverified",
+        )
+    return SESSION_UNKNOWN, "the WhatsApp session state could not be determined"
 
 
 class WhatsAppNotifier:
@@ -199,11 +262,28 @@ class WhatsAppNotifier:
             raise WhatsAppNotConfiguredError(
                 "No WhatsApp account is configured for NICO notifications."
             )
-        if not account_id:
-            # The assistant-role account is the assistant's own number; a
-            # user-role account is the operator's personal number. Prefer the
-            # former, and fall back to the first enabled account only when no
-            # assistant account exists at all.
+        if account_id:
+            # An explicit selection may narrow the choice, never widen it: it
+            # cannot turn the operator's personal account into a delivery
+            # channel for unattended NICO notifications.
+            account = next((item for item in accounts if item.id == account_id), None)
+            if account is None or not account.enabled:
+                # Never send through an account id that is not configured: an
+                # unknown id used to surface as a permanent provider failure.
+                raise WhatsAppNotConfiguredError(
+                    f"WhatsApp account {account_id!r} is not an enabled account."
+                )
+            if account.role != "assistant":
+                raise WhatsAppNotConfiguredError(
+                    f"WhatsApp account {account_id!r} is a personal (role='user')"
+                    " account; NICO notifications need a dedicated"
+                    " role='assistant' account and never use a personal number."
+                )
+        else:
+            # Deterministic: the first enabled assistant account in config
+            # order. A user-role account is the operator's personal number and
+            # is never a fallback, because automated notifications would then
+            # appear to come from the operator.
             chosen = next(
                 (
                     account
@@ -213,20 +293,23 @@ class WhatsAppNotifier:
                 None,
             )
             if chosen is None:
-                chosen = next(
-                    (account for account in accounts if account.enabled), None
-                )
-            if chosen is None:
+                if any(account.role == "assistant" for account in accounts):
+                    raise WhatsAppNotConfiguredError(
+                        "Every configured assistant WhatsApp account is disabled."
+                    )
                 raise WhatsAppNotConfiguredError(
-                    "Every configured WhatsApp account is disabled."
+                    "No WhatsApp account is configured with role='assistant', so"
+                    " NICO has no channel of its own; it never sends"
+                    " notifications from a personal (role='user') account."
                 )
             account_id = chosen.id
         account = next((item for item in accounts if item.id == account_id), None)
-        if account is None or not account.enabled:
-            # Never send through an account id that is not configured: an
-            # unknown id used to surface as a permanent provider failure.
+        if account is None or account.role != "assistant":
+            # Unreachable today (both branches above resolve an assistant
+            # account); it stays a refusal rather than an assertion so the
+            # guarantee survives ``python -O``.
             raise WhatsAppNotConfiguredError(
-                f"WhatsApp account {account_id!r} is not an enabled account."
+                "NICO notifications need an enabled role='assistant' account."
             )
 
         allowlist = list(getattr(service, "allowlist", []) or [])
@@ -263,7 +346,8 @@ class WhatsAppNotifier:
             "account": "",
             "account_role": "",
             "recipient": "",
-            "session": "unknown",
+            "session": SESSION_UNKNOWN,
+            "session_detail": "",
             "reason": "",
             "supports_receipts": self.supports_receipts,
         }
@@ -272,13 +356,15 @@ class WhatsAppNotifier:
         except Exception as exc:
             description["reason"] = str(exc) or type(exc).__name__
             return description
+        session, session_detail = _session_state(self.service, account)
         description.update(
             {
                 "configured": True,
                 "account": account_id,
                 "account_role": str(getattr(account, "role", "") or ""),
                 "recipient": _mask(digits),
-                "session": _session_state(self.service, account),
+                "session": session,
+                "session_detail": session_detail,
             }
         )
         return description
@@ -397,6 +483,71 @@ DELIVERY_NO_SESSION = "no-session"
 DELIVERY_SCHEDULER_FAILED = "scheduler-failed"
 DELIVERY_SCHEDULER_STOPPED = "scheduler-stopped"
 DELIVERY_RUNNING = "running"
+DELIVERY_SESSION_UNVERIFIED = "session-unverified"
+DELIVERY_SESSION_DISCONNECTED = "session-disconnected"
+DELIVERY_SESSION_UNKNOWN = "session-unknown"
+DELIVERY_AUTH_INVALID = "auth-invalid"
+DELIVERY_BRIDGE_UNAVAILABLE = "bridge-unavailable"
+
+#: What the operator can do about a session that cannot deliver. NICO never
+#: starts a login itself, so the remedy always names the human step.
+_REMEDY_LOGIN = (
+    "NICO never starts a WhatsApp login on its own. Run a send through that"
+    " account (or start the bridge) and scan the QR code it prints; held"
+    " notifications stay queued and are retried, never reported as delivered."
+)
+_REMEDY_BRIDGE = (
+    "Install Node.js 22+ so the WhatsApp bridge can run; notifications stay"
+    " queued until a session exists."
+)
+
+
+def _unusable_session(
+    session: str, route: str, info: Dict[str, Any]
+) -> Tuple[str, str, str]:
+    """Return ``(state, message, details)`` for a session that cannot deliver.
+
+    Every branch is a warning with no delivery: an unverified or broken
+    session never becomes ``ok``, and the wording never claims authentication
+    that was not observed.
+    """
+    detail = str(info.get("session_detail") or "").rstrip(".")
+    if session == SESSION_AUTH_INVALID:
+        return (
+            DELIVERY_AUTH_INVALID,
+            f"Unavailable: {route} has an invalid or expired WhatsApp login",
+            _REMEDY_LOGIN,
+        )
+    if session in {SESSION_BRIDGE_UNAVAILABLE, SESSION_BRIDGE_ERROR}:
+        return (
+            DELIVERY_BRIDGE_UNAVAILABLE,
+            f"Unavailable: {route}; {detail or 'the WhatsApp bridge is unavailable'}",
+            _REMEDY_BRIDGE,
+        )
+    if session in {SESSION_DISCONNECTED, SESSION_CONNECTING}:
+        return (
+            DELIVERY_SESSION_DISCONNECTED,
+            f"Unavailable: {route}; {detail or 'the WhatsApp bridge is not connected'}",
+            _REMEDY_LOGIN,
+        )
+    if session == SESSION_NO_CREDENTIALS:
+        return (
+            DELIVERY_NO_SESSION,
+            f"Unavailable: {route} has no authenticated WhatsApp session",
+            _REMEDY_LOGIN,
+        )
+    if session == SESSION_UNVERIFIED:
+        return (
+            DELIVERY_SESSION_UNVERIFIED,
+            f"Unverified: {route} has stored credentials but no verified"
+            " WhatsApp connection",
+            _REMEDY_LOGIN,
+        )
+    return (
+        DELIVERY_SESSION_UNKNOWN,
+        f"Unverified: the WhatsApp session for {route} could not be determined",
+        _REMEDY_LOGIN,
+    )
 
 
 def evaluate_delivery(
@@ -431,6 +582,13 @@ def evaluate_delivery(
         runtime = runtime_status()
     live = dict(runtime or {})
     info = notifier_status(config)
+    # A runtime in this process owns a notifier that sees the bridge channels
+    # actually created, so its report is the live truth. A notifier without
+    # session information (a stand-in, an older object) is ignored rather than
+    # allowed to blank out the real one.
+    live_notifier = dict(live.get("notifier") or {})
+    if live_notifier.get("configured") and "session" in live_notifier:
+        info = live_notifier
     view: Dict[str, Any] = {
         "state": "",
         "level": "warn",
@@ -452,52 +610,17 @@ def evaluate_delivery(
         )
         return view
 
-    if not info.get("configured"):
-        reason = str(
-            info.get("reason") or "no WhatsApp account or allow-listed contact"
-        ).rstrip(".")
-        view.update(
-            state=DELIVERY_UNCONFIGURED,
-            level="warn",
-            message=f"Unavailable: {reason}",
-            details=(
-                "Set nico.whatsapp_enabled = true and list an allow-listed"
-                " contact; notifications are kept and retried, never reported"
-                " as delivered."
-            ),
-        )
-        return view
+    configured = bool(info.get("configured"))
+    route = (
+        f"WhatsApp account {info.get('account')} to {info.get('recipient')}"
+        if configured
+        else "Notification delivery"
+    )
 
-    route = f"WhatsApp account {info.get('account')} to {info.get('recipient')}"
-    if str(info.get("session") or "unknown") == "missing":
-        view.update(
-            state=DELIVERY_NO_SESSION,
-            level="warn",
-            message=f"Unavailable: {route} has no authenticated WhatsApp session",
-            details=(
-                "Complete that account's WhatsApp QR login; notifications stay"
-                " queued until the session exists."
-            ),
-        )
-        return view
-
-    if live.get("scheduler_running"):
-        view.update(
-            state=DELIVERY_RUNNING,
-            level="ok",
-            message=(
-                f"{route}; scheduler running; accepted sends are recorded as"
-                " sent (this bridge exposes no delivery receipts)"
-            ),
-            details=(
-                "`sent` means the WhatsApp bridge accepted the message. Only a"
-                " provider receipt is recorded as `delivered`."
-            ),
-        )
-        return view
-
+    # A scheduler that failed to start is a genuine failure whether or not a
+    # channel is configured: nothing is delivered while it is down.
     error = str(live.get("error") or "")
-    if error:
+    if error and not live.get("scheduler_running"):
         view.update(
             state=DELIVERY_SCHEDULER_FAILED,
             level="fail",
@@ -507,6 +630,46 @@ def evaluate_delivery(
             details=(
                 "Scheduled runs and held notifications are not delivered while"
                 " the scheduler is down."
+            ),
+        )
+        return view
+
+    if not configured:
+        reason = str(
+            info.get("reason") or "no WhatsApp account or allow-listed contact"
+        ).rstrip(".")
+        view.update(
+            state=DELIVERY_UNCONFIGURED,
+            level="warn",
+            message=f"Unavailable: {reason}",
+            details=(
+                "Give NICO a dedicated assistant WhatsApp account"
+                " (role='assistant'), set nico.whatsapp_enabled = true and list"
+                " an allow-listed contact; notifications are kept and retried,"
+                " never reported as delivered."
+            ),
+        )
+        return view
+
+    session = str(info.get("session") or SESSION_UNKNOWN)
+    if session != SESSION_CONNECTED:
+        state, message, details = _unusable_session(session, route, info)
+        view.update(state=state, level="warn", message=message, details=details)
+        return view
+
+    if live.get("scheduler_running"):
+        view.update(
+            state=DELIVERY_RUNNING,
+            level="ok",
+            message=(
+                f"{route}; session verified by the WhatsApp bridge; scheduler"
+                " running; accepted sends are recorded as sent (this bridge"
+                " exposes no delivery receipts)"
+            ),
+            details=(
+                "`sent` means the WhatsApp bridge accepted the message. Only a"
+                " provider receipt is recorded as `delivered`, and this bridge"
+                " exposes none."
             ),
         )
         return view
@@ -525,7 +688,12 @@ def evaluate_delivery(
 
 __all__ = [
     "DELIVERED",
+    "DELIVERY_AUTH_INVALID",
+    "DELIVERY_BRIDGE_UNAVAILABLE",
     "DELIVERY_NO_SESSION",
+    "DELIVERY_SESSION_DISCONNECTED",
+    "DELIVERY_SESSION_UNKNOWN",
+    "DELIVERY_SESSION_UNVERIFIED",
     "DELIVERY_NOT_REQUIRED",
     "DELIVERY_RUNNING",
     "DELIVERY_SCHEDULER_FAILED",
@@ -535,6 +703,15 @@ __all__ = [
     "FAILED",
     "MAX_NOTIFICATION_CHARS",
     "SENT",
+    "SESSION_AUTH_INVALID",
+    "SESSION_BRIDGE_ERROR",
+    "SESSION_BRIDGE_UNAVAILABLE",
+    "SESSION_CONNECTED",
+    "SESSION_CONNECTING",
+    "SESSION_DISCONNECTED",
+    "SESSION_NO_CREDENTIALS",
+    "SESSION_UNKNOWN",
+    "SESSION_UNVERIFIED",
     "UNAVAILABLE",
     "WhatsAppNotifier",
     "_as_outcome",

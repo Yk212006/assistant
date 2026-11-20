@@ -331,3 +331,104 @@ class TestReaderLoop:
             }
         )
         bad_handler.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# Session state: logout, disconnect, QR and error transitions
+# ---------------------------------------------------------------------------
+
+
+class TestSessionStateTransitions:
+    """The bridge protocol cannot be asked for state; only its events count."""
+
+    def test_logged_out_event_sets_the_logout_flag(self):
+        ch = WhatsAppBaileysChannel()
+        ch._status = ChannelStatus.CONNECTED
+
+        # The real bridge emits both events when Baileys reports loggedOut.
+        ch._handle_bridge_event({"type": "status", "status": "disconnected"})
+        ch._handle_bridge_event(
+            {"type": "error", "message": "Logged out from WhatsApp"}
+        )
+
+        detail = ch.status_detail()
+        assert detail["logged_out"] is True
+        assert detail["error"] is True
+        assert ch.status() == ChannelStatus.ERROR
+
+    def test_a_plain_disconnect_is_not_an_expired_login(self):
+        ch = WhatsAppBaileysChannel()
+        ch._status = ChannelStatus.CONNECTED
+
+        ch._handle_bridge_event({"type": "status", "status": "disconnected"})
+
+        detail = ch.status_detail()
+        assert detail["logged_out"] is False
+        assert detail["error"] is False
+        assert ch.status() == ChannelStatus.DISCONNECTED
+
+    def test_a_generic_bridge_error_is_not_an_expired_login(self):
+        ch = WhatsAppBaileysChannel()
+
+        ch._handle_bridge_event(
+            {"type": "error", "message": "Send failed: socket closed"}
+        )
+
+        detail = ch.status_detail()
+        assert detail["error"] is True
+        assert detail["logged_out"] is False
+
+    def test_a_connected_event_clears_stale_state(self):
+        ch = WhatsAppBaileysChannel()
+        ch._handle_bridge_event({"type": "qr", "data": "2@qr"})
+        ch._handle_bridge_event(
+            {"type": "error", "message": "Logged out from WhatsApp"}
+        )
+
+        ch._handle_bridge_event({"type": "status", "status": "connected"})
+
+        assert ch.status_detail() == {
+            "status": "connected",
+            "logged_out": False,
+            "error": False,
+            "qr_pending": False,
+        }
+
+    def test_qr_pending_is_not_a_session_and_is_not_exposed(self):
+        ch = WhatsAppBaileysChannel()
+
+        ch._handle_bridge_event({"type": "qr", "data": "2@runtime-secret"})
+
+        detail = ch.status_detail()
+        assert detail["qr_pending"] is True
+        assert ch.status() != ChannelStatus.CONNECTED
+        assert "runtime-secret" not in json.dumps(detail)
+        # The raw QR stays on the channel attribute the QR flow already uses.
+        assert ch._last_qr == "2@runtime-secret"
+
+    def test_a_clean_disconnect_clears_transient_flags_but_keeps_a_logout(self):
+        ch = WhatsAppBaileysChannel()
+        ch._handle_bridge_event({"type": "qr", "data": "2@qr"})
+        ch._handle_bridge_event({"type": "error", "message": "Send failed"})
+
+        ch.disconnect()
+
+        detail = ch.status_detail()
+        assert detail["error"] is False
+        assert detail["qr_pending"] is False
+        assert detail["logged_out"] is False
+
+        ch._handle_bridge_event(
+            {"type": "error", "message": "Logged out from WhatsApp"}
+        )
+        ch.disconnect()
+        # An invalidated login survives a shutdown: only a real login clears it.
+        assert ch.status_detail()["logged_out"] is True
+
+    def test_status_detail_never_carries_the_bridge_message(self):
+        ch = WhatsAppBaileysChannel()
+        ch._handle_bridge_event(
+            {"type": "error", "message": "Send failed: 15551234567@s.whatsapp.net"}
+        )
+
+        assert "15551234567" not in json.dumps(ch.status_detail())

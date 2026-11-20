@@ -84,6 +84,23 @@ class WhatsAppBaileysChannel(BaseChannel):
         self._stop_event = threading.Event()
         self._runtime_dir = _DEFAULT_RUNTIME_DIR
         self._last_qr: str = ""
+        # Two locks with distinct jobs, always taken in this order:
+        # * ``_lifecycle`` serialises connect/disconnect, so two callers can
+        #   never race past the "is a bridge already running?" check and spawn
+        #   two processes. It is held across subprocess work, never across
+        #   ``_lock``.
+        # * ``_lock`` guards the status flags and process/thread references so
+        #   a reader gets one consistent snapshot. Its scope stays tiny: no
+        #   blocking call, no process wait, no stdio I/O inside it.
+        self._lifecycle_lock = threading.RLock()
+        self._lock = threading.Lock()
+        # Read-only session facts. The bridge reports "Logged out from
+        # WhatsApp" as an error event; keeping only booleans (never the event
+        # text, which can contain a JID) lets diagnostics distinguish an
+        # expired login from an ordinary disconnection without leaking data.
+        self._logged_out: bool = False
+        self._bridge_error: bool = False
+        self._qr_pending: bool = False
 
     # -- bridge lifecycle -------------------------------------------------------
 
@@ -162,67 +179,162 @@ class WhatsAppBaileysChannel(BaseChannel):
     # -- BaseChannel interface ---------------------------------------------------
 
     def connect(self) -> None:
-        """Spawn the Node.js bridge subprocess and start the reader thread."""
-        if self._status == ChannelStatus.CONNECTED:
-            return
+        """Spawn the Node.js bridge subprocess and start the reader thread.
 
-        self._status = ChannelStatus.CONNECTING
+        Idempotent and single-owner: while the recorded process is still alive
+        no second bridge is started, whatever status the bridge last reported.
+        An ``ERROR`` event says the bridge's WhatsApp socket failed, not that
+        its process exited -- the bridge retries that socket itself, so the
+        live process is the recovery path. Only a process that has actually
+        exited is reaped and replaced.
+        """
+        with self._lifecycle_lock:
+            process = self._live_bridge()
+            if process is not None:
+                if self.status() == ChannelStatus.CONNECTED:
+                    return
+                logger.warning(
+                    "WhatsApp Baileys bridge is still running (pid=%s); "
+                    "refusing to start a second bridge",
+                    getattr(process, "pid", "unknown"),
+                )
+                return
 
-        try:
-            bridge_js = self._ensure_bridge()
-        except RuntimeError as exc:
-            logger.error("Bridge setup failed: %s", exc)
-            self._status = ChannelStatus.ERROR
-            return
+            try:
+                bridge_js = self._ensure_bridge()
+            except RuntimeError as exc:
+                logger.error("Bridge setup failed: %s", exc)
+                with self._lock:
+                    self._status = ChannelStatus.ERROR
+                return
 
-        auth = self._auth_dir or str(self._runtime_dir / "auth")
+            auth = self._auth_dir or str(self._runtime_dir / "auth")
 
-        try:
-            self._stop_event.clear()
-            self._process = subprocess.Popen(
-                ["node", str(bridge_js), "--auth-dir", auth],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,
-            )
-            self._reader_thread = threading.Thread(
-                target=self._reader_loop,
-                daemon=True,
-            )
-            self._reader_thread.start()
-            logger.info(
-                "WhatsApp Baileys bridge started (pid=%s)",
-                self._process.pid,
-            )
-        except Exception:
-            logger.exception("Failed to start bridge subprocess")
-            self._status = ChannelStatus.ERROR
+            with self._lock:
+                self._stop_event.clear()
+                self._bridge_error = False
+                self._qr_pending = False
+                self._status = ChannelStatus.CONNECTING
+
+            process = None
+            try:
+                process = subprocess.Popen(
+                    ["node", str(bridge_js), "--auth-dir", auth],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    bufsize=1,
+                )
+                reader = threading.Thread(
+                    target=self._reader_loop,
+                    name="whatsapp-baileys-reader",
+                    daemon=True,
+                )
+                with self._lock:
+                    self._process = process
+                    self._reader_thread = reader
+                reader.start()
+                logger.info(
+                    "WhatsApp Baileys bridge started (pid=%s)",
+                    process.pid,
+                )
+            except Exception:
+                # Never leave a half-started bridge behind: a process without a
+                # reader would keep running while nothing drains its stdout.
+                logger.exception("Failed to start bridge subprocess")
+                with self._lock:
+                    self._process = None
+                    self._reader_thread = None
+                    self._status = ChannelStatus.ERROR
+                if process is not None:
+                    try:
+                        process.terminate()
+                    except Exception:
+                        logger.debug(
+                            "Could not terminate the failed bridge", exc_info=True
+                        )
 
     def disconnect(self) -> None:
         """Send disconnect command to the bridge and terminate the subprocess."""
-        self._stop_event.set()
+        with self._lifecycle_lock:
+            self._stop_event.set()
+            with self._lock:
+                process = self._process
+                thread = self._reader_thread
 
-        if self._process is not None and self._process.stdin is not None:
-            try:
-                self._write_command({"type": "disconnect"})
-            except Exception:
-                logger.debug("Could not send disconnect command", exc_info=True)
+            if process is not None and process.stdin is not None:
+                try:
+                    self._write_command({"type": "disconnect"}, process)
+                except Exception:
+                    logger.debug("Could not send disconnect command", exc_info=True)
 
-        if self._process is not None:
-            try:
-                self._process.terminate()
-                self._process.wait(timeout=5.0)
-            except Exception:
-                logger.debug("Bridge process termination error", exc_info=True)
-            self._process = None
+            if process is not None:
+                try:
+                    process.terminate()
+                    process.wait(timeout=5.0)
+                except Exception:
+                    logger.debug("Bridge process termination error", exc_info=True)
 
-        if self._reader_thread is not None:
-            self._reader_thread.join(timeout=5.0)
-            self._reader_thread = None
+            self._join_reader(thread)
 
-        self._status = ChannelStatus.DISCONNECTED
+            # An explicit shutdown clears transient error/QR state. A logged-out
+            # login is kept: disconnecting does not restore an invalidated
+            # session.
+            with self._lock:
+                self._process = None
+                self._reader_thread = None
+                self._bridge_error = False
+                self._qr_pending = False
+                self._status = ChannelStatus.DISCONNECTED
+
+    def _live_bridge(self) -> Optional[subprocess.Popen]:
+        """Return the running bridge process, or ``None`` when a start is safe.
+
+        A recorded process that has exited is dropped here (with its reader
+        thread joined) so a restart never inherits a dead process or a thread
+        from the previous generation. Call with ``_lifecycle_lock`` held.
+        """
+        with self._lock:
+            process = self._process
+            thread = self._reader_thread
+
+        if process is None:
+            self._join_reader(thread)
+            with self._lock:
+                if self._reader_thread is thread:
+                    self._reader_thread = None
+            return None
+
+        if process.poll() is None:
+            return process
+
+        logger.info(
+            "WhatsApp Baileys bridge process exited (pid=%s)",
+            getattr(process, "pid", "unknown"),
+        )
+        self._join_reader(thread)
+        with self._lock:
+            if self._process is process:
+                self._process = None
+            if self._reader_thread is thread:
+                self._reader_thread = None
+            if self._status == ChannelStatus.CONNECTED:
+                # The bridge is gone, so a stale CONNECTED would be a claim
+                # nothing can honour. ERROR is kept: it names the reason.
+                self._status = ChannelStatus.DISCONNECTED
+        return None
+
+    @staticmethod
+    def _join_reader(thread: Optional[threading.Thread]) -> None:
+        """Wait briefly for a reader thread; never join the calling thread."""
+        if thread is None or thread is threading.current_thread():
+            return
+        if thread.ident is None:  # never started
+            return
+        thread.join(timeout=5.0)
+        if thread.is_alive():  # pragma: no cover - bounds a stuck pipe
+            logger.debug("WhatsApp Baileys reader thread did not finish")
 
     def send(
         self,
@@ -233,7 +345,10 @@ class WhatsAppBaileysChannel(BaseChannel):
         metadata: Dict[str, Any] | None = None,
     ) -> bool:
         """Send a message to a WhatsApp JID via the bridge subprocess."""
-        if self._process is None or self._status != ChannelStatus.CONNECTED:
+        with self._lock:
+            process = self._process
+            status = self._status
+        if process is None or status != ChannelStatus.CONNECTED:
             logger.warning("Cannot send: bridge not connected")
             return False
 
@@ -243,7 +358,8 @@ class WhatsAppBaileysChannel(BaseChannel):
                     "type": "send",
                     "jid": channel,
                     "text": content,
-                }
+                },
+                process,
             )
             self._publish_sent(channel, content, conversation_id)
             return True
@@ -253,7 +369,27 @@ class WhatsAppBaileysChannel(BaseChannel):
 
     def status(self) -> ChannelStatus:
         """Return the current connection status."""
-        return self._status
+        with self._lock:
+            return self._status
+
+    def status_detail(self) -> Dict[str, Any]:
+        """Return the bridge's session state as coarse, log-safe facts.
+
+        ``connected`` in ``status()`` means the bridge reported an open,
+        authenticated session. These extra booleans separate an expired login
+        (``logged_out``) from a plain disconnection and from a pending QR
+        login. No message text, JID or credential is ever returned.
+        """
+        # One lock acquisition: a status read separately from its flags could
+        # report a combination the bridge never entered (say ``connected`` with
+        # the error flag still set from the previous event).
+        with self._lock:
+            return {
+                "status": str(getattr(self._status, "value", self._status)),
+                "logged_out": self._logged_out,
+                "error": self._bridge_error,
+                "qr_pending": self._qr_pending,
+            }
 
     def list_channels(self) -> List[str]:
         """Return available channel identifiers."""
@@ -265,17 +401,31 @@ class WhatsAppBaileysChannel(BaseChannel):
 
     # -- internal helpers -------------------------------------------------------
 
-    def _write_command(self, cmd: Dict[str, Any]) -> None:
-        """Write a JSON-line command to the bridge's stdin."""
-        if self._process is None or self._process.stdin is None:
+    def _write_command(
+        self,
+        cmd: Dict[str, Any],
+        process: Optional[subprocess.Popen] = None,
+    ) -> None:
+        """Write a JSON-line command to a bridge's stdin.
+
+        The target process is passed in when the caller already owns a
+        snapshot, so a concurrent reconnect cannot swap it mid-call. The write
+        itself happens outside the state lock: stdio can block.
+        """
+        target = process
+        if target is None:
+            with self._lock:
+                target = self._process
+        if target is None or target.stdin is None:
             raise RuntimeError("Bridge process not running")
         line = json.dumps(cmd, separators=(",", ":")) + "\n"
-        self._process.stdin.write(line)
-        self._process.stdin.flush()
+        target.stdin.write(line)
+        target.stdin.flush()
 
     def _reader_loop(self) -> None:
         """Background thread: read JSON lines from bridge stdout."""
-        proc = self._process
+        with self._lock:
+            proc = self._process
         if proc is None or proc.stdout is None:
             return
 
@@ -298,7 +448,8 @@ class WhatsAppBaileysChannel(BaseChannel):
         except Exception:
             if not self._stop_event.is_set():
                 logger.debug("Reader loop error", exc_info=True)
-                self._status = ChannelStatus.ERROR
+                with self._lock:
+                    self._status = ChannelStatus.ERROR
 
     def _handle_bridge_event(self, event: Dict[str, Any]) -> None:
         """Dispatch a single JSON event from the bridge."""
@@ -307,13 +458,24 @@ class WhatsAppBaileysChannel(BaseChannel):
         if event_type == "status":
             new_status = event.get("status", "")
             if new_status == "connected":
-                self._status = ChannelStatus.CONNECTED
+                # Clear the stale flags *and* publish CONNECTED under one lock:
+                # this handler runs on the reader thread while
+                # ``status_detail()`` reads from others, so a reader must never
+                # observe CONNECTED together with an old logged-out flag.
+                with self._lock:
+                    self._logged_out = False
+                    self._bridge_error = False
+                    self._qr_pending = False
+                    self._status = ChannelStatus.CONNECTED
                 logger.info("WhatsApp Baileys bridge connected")
             elif new_status == "disconnected":
-                self._status = ChannelStatus.DISCONNECTED
+                with self._lock:
+                    self._status = ChannelStatus.DISCONNECTED
 
         elif event_type == "qr":
-            self._last_qr = event.get("data", "")
+            with self._lock:
+                self._last_qr = event.get("data", "")
+                self._qr_pending = True
             logger.info("WhatsApp QR code received -- scan to authenticate")
 
         elif event_type == "message":
@@ -341,8 +503,16 @@ class WhatsAppBaileysChannel(BaseChannel):
                 )
 
         elif event_type == "error":
-            logger.error("Bridge error: %s", event.get("message", "unknown"))
-            self._status = ChannelStatus.ERROR
+            message = str(event.get("message", "") or "")
+            with self._lock:
+                self._bridge_error = True
+                # The bridge emits this exact reason when WhatsApp invalidated
+                # the login; that is an expired session, not a transient
+                # outage. Only the boolean is kept, never the message.
+                if "logged out" in message.lower():
+                    self._logged_out = True
+                self._status = ChannelStatus.ERROR
+            logger.error("Bridge error: %s", message or "unknown")
 
     def _publish_sent(self, channel: str, content: str, conversation_id: str) -> None:
         """Publish a CHANNEL_MESSAGE_SENT event on the bus."""

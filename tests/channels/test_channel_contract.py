@@ -42,8 +42,13 @@ def test_has_channel_id(channel_entry):
 def test_connect_no_credentials_no_crash(channel_entry):
     key, channel_cls = channel_entry
     ch = channel_cls()
-    ch.connect()
-    # Should not raise — just set status to ERROR or DISCONNECTED
+    try:
+        ch.connect()
+        # Should not raise — just set status to ERROR or DISCONNECTED
+    finally:
+        # Release whatever connect() acquired -- a bridge process and its
+        # reader thread for whatsapp_baileys -- even if an assertion fails.
+        ch.disconnect()
 
 
 def test_disconnect_idempotent(channel_entry):

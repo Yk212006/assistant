@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from openjarvis.channels._stubs import ChannelStatus
 from openjarvis.core.config import JarvisConfig
 from openjarvis.nico import briefing
 from openjarvis.nico.health import FAIL, OK, SKIPPED, WARN, run_health_checks
@@ -703,7 +704,10 @@ def test_health_and_doctor_agree_about_delivery(tmp_path, monkeypatch):
     assert doctor.message == health.detail
 
 
-def test_health_reports_a_configured_channel_and_running_scheduler(tmp_path):
+def test_credentials_without_a_verified_connection_are_not_healthy(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("openjarvis.nico.notifier._bridge_installed", lambda: True)
     auth = tmp_path / "auth"
     auth.mkdir()
     (auth / "creds.json").write_text("{}", encoding="utf-8")
@@ -713,16 +717,148 @@ def test_health_reports_a_configured_channel_and_running_scheduler(tmp_path):
     config.nico.whatsapp_accounts = [
         {"id": "nico", "auth_dir": str(auth), "role": "assistant"}
     ]
-    start_nico_runtime(config, system=_System(), notifier=_Recorder())
-
-    check = next(
-        c
-        for c in run_health_checks(config, probe_network=False).checks
-        if c.name == "notifications"
+    monkeypatch.setattr(
+        "openjarvis.nico.runtime.runtime_status",
+        lambda: {"active": True, "scheduler_running": True, "error": ""},
     )
 
+    check = _notifications_check(config)
+
+    # Stored credentials prove a login once happened, not a live session.
+    assert check.status == WARN
+    assert "unverified" in check.detail.lower()
+    assert "session verified" not in check.detail
+    assert "scheduler running" not in check.detail
+
+
+def test_health_is_ok_when_the_bridge_reports_a_connected_session(
+    tmp_path, monkeypatch
+):
+    from openjarvis.nico import notifier as notifier_module
+    from openjarvis.nico.whatsapp import NicoWhatsApp
+
+    monkeypatch.setattr("openjarvis.nico.notifier._bridge_installed", lambda: True)
+    config = _config(whatsapp_enabled=True, whatsapp_allowlist="15551234567")
+    config.nico.enabled = True
+    config.security.audit_log_path = str(tmp_path / "audit.db")
+    config.nico.whatsapp_accounts = [
+        {"id": "nico", "auth_dir": str(tmp_path / "auth"), "role": "assistant"}
+    ]
+
+    class _ConnectedChannel:
+        def status(self) -> ChannelStatus:
+            return ChannelStatus.CONNECTED
+
+        def status_detail(self) -> dict:
+            return {
+                "status": "connected",
+                "logged_out": False,
+                "error": False,
+                "qr_pending": False,
+            }
+
+    channel = _ConnectedChannel()
+    service = NicoWhatsApp(
+        config.nico,
+        config.channel.whatsapp_baileys,
+        channel_factory=lambda account: channel,
+    )
+    service.channel_for("nico")
+    monkeypatch.setattr(
+        "openjarvis.nico.notifier.notifier_status",
+        lambda cfg: notifier_module.WhatsAppNotifier(cfg, service=service).describe(),
+    )
+    monkeypatch.setattr(
+        "openjarvis.nico.runtime.runtime_status",
+        lambda: {
+            "active": True,
+            "scheduler_running": True,
+            "error": "",
+            "notifier": {},
+        },
+    )
+
+    check = _notifications_check(config)
+
     assert check.status == OK
+    assert "session verified" in check.detail
     assert "scheduler running" in check.detail
+
+
+def test_health_and_doctor_report_a_personal_account_identically(tmp_path, monkeypatch):
+    from openjarvis.cli import doctor_cmd
+
+    monkeypatch.setattr("openjarvis.nico.identity.is_nico_identity", lambda: False)
+    config = _config(whatsapp_enabled=True, whatsapp_allowlist="15551234567")
+    config.nico.enabled = True
+    config.security.audit_log_path = str(tmp_path / "audit.db")
+    config.nico.whatsapp_accounts = [
+        {"id": "mine", "auth_dir": str(tmp_path / "mine"), "role": "user"}
+    ]
+    monkeypatch.setattr(
+        "openjarvis.nico.runtime.runtime_status",
+        lambda: {"active": False, "scheduler_running": False, "error": ""},
+    )
+
+    health = _notifications_check(config)
+    doctor = doctor_cmd._check_nico_notifications(config)
+
+    assert health.status == WARN
+    assert doctor.status == "warn"
+    assert doctor.message == health.detail
+    assert "role='assistant'" in health.detail
+    assert "personal (role='user')" in health.detail
+
+
+def test_health_and_doctor_agree_after_an_expired_login(tmp_path, monkeypatch):
+    from openjarvis.channels.whatsapp_baileys import WhatsAppBaileysChannel
+    from openjarvis.cli import doctor_cmd
+    from openjarvis.nico import notifier as notifier_module
+    from openjarvis.nico.whatsapp import NicoWhatsApp
+
+    monkeypatch.setattr("openjarvis.nico.identity.is_nico_identity", lambda: False)
+    monkeypatch.setattr("openjarvis.nico.notifier._bridge_installed", lambda: True)
+    config = _config(whatsapp_enabled=True, whatsapp_allowlist="15551234567")
+    config.nico.enabled = True
+    config.security.audit_log_path = str(tmp_path / "audit.db")
+    config.nico.whatsapp_accounts = [
+        {"id": "nico", "auth_dir": str(tmp_path / "auth"), "role": "assistant"}
+    ]
+    channel = WhatsAppBaileysChannel(auth_dir=str(tmp_path / "auth"))
+    service = NicoWhatsApp(
+        config.nico,
+        config.channel.whatsapp_baileys,
+        channel_factory=lambda account: channel,
+    )
+    service.channel_for("nico")
+    # The bridge's real logged-out sequence: disconnect, then the error event.
+    channel._handle_bridge_event({"type": "status", "status": "disconnected"})
+    channel._handle_bridge_event(
+        {"type": "error", "message": "Logged out from WhatsApp"}
+    )
+    monkeypatch.setattr(
+        "openjarvis.nico.notifier.notifier_status",
+        lambda cfg: notifier_module.WhatsAppNotifier(cfg, service=service).describe(),
+    )
+    monkeypatch.setattr(
+        "openjarvis.nico.runtime.runtime_status",
+        lambda: {
+            "active": False,
+            "scheduler_running": False,
+            "error": "",
+            "notifier": {},
+        },
+    )
+
+    health = _notifications_check(config)
+    doctor = doctor_cmd._check_nico_notifications(config)
+
+    assert health.status == WARN
+    assert doctor.status == "warn"
+    assert doctor.message == health.detail
+    assert "invalid or expired" in health.detail
+    # The bridge's raw reason is never echoed with its own wording.
+    assert "logged out from whatsapp" not in health.detail.lower()
 
 
 def test_doctor_skips_delivery_when_nico_is_not_active(monkeypatch):
@@ -753,7 +889,12 @@ def test_doctor_reports_notification_delivery(monkeypatch):
 
     monkeypatch.setattr(
         "openjarvis.nico.notifier.notifier_status",
-        lambda config: {"configured": True, "account": "nico", "recipient": "***67"},
+        lambda config: {
+            "configured": True,
+            "account": "nico",
+            "recipient": "***67",
+            "session": "connected",
+        },
     )
     monkeypatch.setattr(
         "openjarvis.nico.runtime.runtime_status",

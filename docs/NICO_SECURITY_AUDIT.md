@@ -64,6 +64,10 @@ on this Windows host. No third-party penetration test was performed.
   keys, and never applies without `--apply`.
 - RBAC stores role assignments and digests only; the mobile pairing code and
   device tokens follow the pre-existing digest scheme.
+- NICO's own notifications never run from the operator's personal WhatsApp
+  account: only an enabled `role="assistant"` account may send, an explicit
+  account selection cannot override that, and a credentials file is reported
+  as `unverified` rather than as an authenticated session.
 
 ## 5. Transport
 

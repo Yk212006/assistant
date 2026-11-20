@@ -370,6 +370,49 @@ The bridge was exercised live: it compiles, emits `{"type":"qr"}` on a clean
 stdout (Baileys logging is silenced), reconnects with bounded backoff, and the
 Python channel receives the QR. Linking an account remains a user step.
 
+### Automated notification accounts
+
+**Automated NICO notifications may only use an enabled WhatsApp account with
+`role="assistant"`. An account with `role="user"` is reserved for user-initiated
+WhatsApp actions and must never be selected as an automated NICO notification
+fallback. Explicit account selection cannot override this rule.**
+
+Consequences, all enforced in `openjarvis/nico/notifier.py`:
+
+- Several assistant accounts follow the existing deterministic order: the first
+  enabled `assistant` account in `[[nico.whatsapp_accounts]]` order. An explicit
+  `nico.whatsapp_notify_account` (or `account_id`) may narrow the choice to one
+  assistant account; naming a `user` account is refused.
+- No usable assistant account means delivery is *deferred*, not rerouted: the
+  notification stays queued and is retried, so configuring an assistant
+  session later still delivers it. Nothing is marked sent or delivered.
+- A credentials file is not authentication. `creds.json` presence under an
+  account's `auth_dir` is reported as `unverified`; NICO never reads it.
+- Only the live bridge's own status events establish a connected session. An
+  invalidated login (`{"type":"error","message":"Logged out from WhatsApp"}`),
+  an ordinary disconnect, a pending QR login and an error are distinct states;
+  anything that cannot be established is reported as unknown.
+- Health and doctor status checks are read-only: they never start the bridge,
+  never trigger a QR login and never send. They report from one shared
+  decision (`evaluate_delivery`), so the two cannot disagree.
+
+A configured assistant account with stored credentials but no observed live
+bridge connection is reported as `unverified`. On an idle installation there is
+no bridge process, so this warning is the expected reading, not a fault: nothing
+has connected yet, and a credentials file is not a session. Health and doctor
+checks stay read-only — they do not start the bridge or trigger a QR login to
+clear it — and the warning is deliberately not suppressed.
+
+### Bridge process lifecycle
+
+`WhatsAppBaileysChannel` owns exactly one bridge process and one reader thread.
+`connect()` starts a bridge only when none is running: a bridge that reported
+`{"type":"error"}` keeps its live process (it retries its own WhatsApp socket),
+so a later `connect()` reuses it instead of spawning a second Node process. A
+process that has actually exited is reaped, its reader thread joined, and only
+then replaced. `disconnect()` terminates the process, joins the reader and
+clears the transient error/QR flags, while an invalidated login stays
+`logged_out` until a real `connected` event clears it.
 ## 13. Home and shopping layers
 
 ### Home Assistant (`openjarvis/nico/home_assistant.py`)

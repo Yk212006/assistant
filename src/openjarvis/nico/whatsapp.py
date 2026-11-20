@@ -22,6 +22,7 @@ import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 from openjarvis.channels._stubs import ChannelStatus
@@ -348,6 +349,85 @@ class NicoWhatsApp:
             "allow_groups": self._allow_groups,
             "allowlist": list(self._allowlist),
             "accounts": accounts,
+        }
+
+    @staticmethod
+    def _credentials_state(account: Any) -> str:
+        """Return whether an account ever stored a login, without reading it.
+
+        Only the presence of the Baileys auth file is inspected: its contents
+        are never opened, parsed or logged, so nothing secret can reach a
+        status view. Presence is *not* treated as an authenticated connection.
+        """
+        auth_dir = str(getattr(account, "auth_dir", "") or "").strip()
+        if not auth_dir:
+            return "unknown"
+        try:
+            if (Path(auth_dir).expanduser() / "creds.json").is_file():
+                return "present"
+        except OSError:
+            return "unknown"
+        return "missing"
+
+    def account_session(self, account_id: Any) -> Dict[str, Any]:
+        """Report one account's session state without opening anything.
+
+        Read-only and side-effect free: it consults the channel already
+        created in this process, whose status comes from the Baileys bridge's
+        own ``status``/``error`` events, and whether a QR login has ever stored
+        credentials. It never connects, never starts the bridge, never triggers
+        a login, and returns no credential contents or QR data — only coarse
+        state, so the result is safe for health output and logs.
+        """
+        try:
+            account = self._account(account_id)
+        except NicoWhatsAppError:
+            return {
+                "account": str(account_id or ""),
+                "known": False,
+                "role": "",
+                "channel": False,
+                "status": "",
+                "logged_out": False,
+                "error": False,
+                "qr_pending": False,
+                "credentials": "unknown",
+            }
+
+        channel = self._channels.get(account.id)
+
+        detail: Dict[str, Any] = {}
+        describe = getattr(channel, "status_detail", None)
+        if callable(describe):
+            try:
+                detail = dict(describe() or {})
+            except Exception:  # noqa: BLE001 - diagnostics never raise
+                detail = {}
+
+        # The channel reads its status and its flags in one locked snapshot, so
+        # prefer the status carried inside that snapshot. A separate
+        # ``status()`` call could pair a newer status with older flags and
+        # describe a state the bridge never reported. ``status_detail()``
+        # reports ``ChannelStatus.value``; the fallback below only serves a
+        # channel that has no snapshot support at all.
+        status = str(detail.get("status") or "")
+        if not status and channel is not None:
+            try:
+                value = channel.status()
+            except Exception:  # noqa: BLE001 - unreadable is simply unknown
+                value = None
+            status = str(getattr(value, "value", value) or "")
+
+        return {
+            "account": account.id,
+            "known": True,
+            "role": account.role,
+            "channel": channel is not None,
+            "status": status,
+            "logged_out": bool(detail.get("logged_out", False)),
+            "error": bool(detail.get("error", False)),
+            "qr_pending": bool(detail.get("qr_pending", False)),
+            "credentials": self._credentials_state(account),
         }
 
     # -- outbound ----------------------------------------------------------

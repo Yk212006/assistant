@@ -316,11 +316,27 @@ def test_startup_entry_is_written_and_removed(paths: InstallPaths) -> None:
     written = installer.install_startup()
     assert written.status == "ok"
     body = paths.startup_entry.read_text(encoding="utf-8")
-    assert "start" in body and "serve" in body
+    # The Startup-folder path supervises exactly like the logon task does.
+    assert "start" in body
+    assert "watchdog" in body
+    assert "--url" in body
+    assert "http://127.0.0.1:8787" in body
+    assert "serve" not in body
 
     removed = installer.remove_startup()
     assert removed.status == "ok"
     assert not paths.startup_entry.exists()
+
+
+def test_startup_entry_on_posix_runs_the_watchdog(paths: InstallPaths) -> None:
+    installer = make_installer(paths, platform="posix", executable="/opt/nico/nico")
+
+    installer.install_startup()
+
+    body = paths.startup_entry.read_text(encoding="utf-8")
+    assert 'Exec="/opt/nico/nico" "watchdog" "--url"' in body
+    assert "http://127.0.0.1:8787" in body
+    assert "serve" not in body
 
 
 def test_add_to_path_is_idempotent(paths: InstallPaths, monkeypatch) -> None:

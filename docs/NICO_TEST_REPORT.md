@@ -8,7 +8,7 @@ Host: Windows 11, `.venv` Python 3.11.9
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-820 passed, 3 skipped in 50.69s
+821 passed, 3 skipped in 72.68s
 ```
 
 ```
@@ -22,7 +22,7 @@ All checks passed!
 
 | Metric | Baseline (pre-work) | Final |
 |---|---|---|
-| Passed | 651 | **820** |
+| Passed | 651 | **821** |
 | Failed | 0 | **0** |
 | Skipped | 3 | 3 |
 | Ruff errors in touched packages | clean | clean |
@@ -50,11 +50,14 @@ was deleted, weakened, skipped or xfailed in this session.
 | `tests/nico/test_price_watch.py` | 9 | Price capture, history, drops, target met, pause, cart plan totals, missing URLs, no-order guarantee |
 | `tests/nico/test_recovery.py` | 37 | Health probe, restart once, non-default port reuse, host/port parsing (default, https, IPv6), failed attempts consuming the budget, journal-backed budget across watchdog restarts (window, damaged lines, highest count), detached `start`/`stop`/`status` with self-registration and orphan cleanup, stop flag, URL validation, CLI surface |
 | `tests/nico/test_model_select.py` | 12 | Complexity/size/context/fit scoring, preference and loaded-model bias, concurrency, critical-resource refusal, monitor thresholds/thread |
-| **Total new** | **169** | 651 + 169 = 820 |
+| **Total new** | **170** | 651 + 170 = 821 |
 
 Existing suites that were extended rather than replaced:
 `test_github.py`, `test_home_assistant.py`, `test_shopping.py` — expectations
-were widened to include the new tools and their true risk tiers.
+were widened to include the new tools and their true risk tiers;
+`test_installer.py` (44 tests) now asserts that both the logon task and the
+Startup-folder entry launch `nico watchdog` rather than a bare `serve`, and
+adds the posix `.desktop` body.
 
 ## Regressions found and fixed during this session
 

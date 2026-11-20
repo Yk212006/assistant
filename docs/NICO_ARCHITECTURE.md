@@ -511,8 +511,8 @@ would run is asserted in tests without touching the machine.
 * **Paths.** Root defaults to `%LOCALAPPDATA%\NICO` (or
   `~/.local/share/nico`), overridable with `NICO_INSTALL_ROOT`; state comes
   from `OPENJARVIS_HOME`. The shim lives in `<root>/bin`, the service wrapper
-  and startup entry are generated from the same `serve` command so they cannot
-  drift.
+  and startup entry are generated from the same `nico watchdog` supervisor
+  command so they cannot drift, and both get crash recovery.
 * **Opt-in changes.** Writing config/shim is idempotent and refuses to replace
   without `force`. The logon task is a per-user `schtasks` `ONLOGON`/`LIMITED`
   registration (no administrator rights), and the startup entry is a

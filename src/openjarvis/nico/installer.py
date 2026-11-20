@@ -603,16 +603,6 @@ class Installer:
             "path", "ok", f"added {wanted} to the user PATH (open a new terminal)"
         )
 
-    def service_command(self) -> List[str]:
-        return [
-            str(self._executable or "nico"),
-            "serve",
-            "--host",
-            DEFAULT_SERVICE_HOST,
-            "--port",
-            str(DEFAULT_SERVICE_PORT),
-        ]
-
     def supervision_command(self) -> List[str]:
         """The logon task's command: the watchdog, not a bare `serve`.
 
@@ -681,14 +671,16 @@ class Installer:
         return ActionResult("service", "ok", "removed the logon task", argv)
 
     def _startup_body(self) -> str:
+        # Same supervisor as the logon task: a bare `serve` here would come back
+        # after logon but never be restarted if it died.
+        command = " ".join(f'"{part}"' for part in self.supervision_command())
         if self._platform == "nt":
-            command = " ".join(f'"{part}"' for part in self.service_command())
-            # `start` returns immediately, so logon is not blocked by a server
-            # that runs until shutdown.
+            # `start` returns immediately, so logon is not blocked by the
+            # watchdog, which runs until shutdown.
             return f'@echo off\r\nstart "" {command}\r\n'
         return (
             "[Desktop Entry]\nType=Application\nName=NICO\n"
-            f'Exec="{self._executable}" serve\nX-GNOME-Autostart-enabled=true\n'
+            f"Exec={command}\nX-GNOME-Autostart-enabled=true\n"
         )
 
     def install_startup(self, *, dry_run: bool = False) -> ActionResult:

@@ -172,7 +172,7 @@ successfully against real state.
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-820 passed, 3 skipped in 50.69s
+821 passed, 3 skipped in 72.68s
 
 ## 9b. Mobile PWA backend — LIVE VERIFIED (web leg)
 
@@ -329,4 +329,8 @@ entries in 10 s and no watcher process remained.
 
 Not run here: registering the real scheduled task, because it changes the
 user's logon configuration. The wrapper body above and `test_installer.py`
-cover its contents. `install apply --startup` still launches `serve` directly.
+cover its contents. `install apply --startup` writes the same supervisor
+(`nico watchdog --url http://127.0.0.1:8787`) into the Startup folder on
+Windows and into the .desktop `Exec=` line on posix, asserted by
+`test_installer.py`; the entry itself was not executed here because it would
+change the user's logon behaviour.

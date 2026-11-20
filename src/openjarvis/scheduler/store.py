@@ -47,6 +47,37 @@ CREATE TABLE IF NOT EXISTS deferred_notifications (
 );
 """
 
+# Delivery tracking added after the first release. Existing databases are
+# migrated in place with ``ALTER TABLE ... ADD COLUMN``; SQLite accepts a
+# NOT NULL column here only because every addition carries a DEFAULT.
+_NOTIFICATION_COLUMNS: Dict[str, str] = {
+    "dedupe_key": "TEXT",
+    "channel": "TEXT NOT NULL DEFAULT 'log'",
+    "recipient": "TEXT NOT NULL DEFAULT ''",
+    "account": "TEXT NOT NULL DEFAULT ''",
+    "status": "TEXT NOT NULL DEFAULT 'pending'",
+    "attempts": "INTEGER NOT NULL DEFAULT 0",
+    "last_attempt_at": "TEXT",
+    "next_attempt_at": "TEXT",
+    "last_error": "TEXT NOT NULL DEFAULT ''",
+    "provider_message_id": "TEXT NOT NULL DEFAULT ''",
+    "sent_at": "TEXT",
+}
+
+_CREATE_NOTIFICATION_DEDUPE_INDEX = """\
+CREATE UNIQUE INDEX IF NOT EXISTS deferred_notifications_dedupe
+    ON deferred_notifications (dedupe_key)
+    WHERE dedupe_key IS NOT NULL;
+"""
+
+#: Delivery states that still need the scheduler's attention.
+PENDING_NOTIFICATION_STATUSES = (
+    "pending",
+    "sending",
+    "retrying",
+    "pending_approval",
+)
+
 _INSERT_TASK = """\
 INSERT OR REPLACE INTO scheduled_tasks
     (id, prompt, schedule_type, schedule_value, context_mode,
@@ -71,6 +102,7 @@ class SchedulerStore:
         self._conn.execute(_CREATE_TASKS_TABLE)
         self._conn.execute(_CREATE_LOGS_TABLE)
         self._conn.execute(_CREATE_NOTIFICATIONS_TABLE)
+        self._migrate_notifications()
         self._conn.commit()
 
     # -- Task CRUD -----------------------------------------------------------
@@ -168,22 +200,50 @@ class SchedulerStore:
         body: str = "",
         deliver_after: str,
         created_at: Optional[str] = None,
+        dedupe_key: Optional[str] = None,
+        channel: str = "log",
+        recipient: str = "",
+        account: str = "",
     ) -> int:
-        """Record a notification, delivered or held until *deliver_after*."""
+        """Record a notification, delivered or held until *deliver_after*.
+
+        With a *dedupe_key* the insert is idempotent: the same scheduled
+        occurrence cannot create a second notification, even across a restart,
+        and the existing row's id is returned.
+        """
         cursor = self._conn.execute(
-            "INSERT INTO deferred_notifications "
-            "(task_id, created_at, deliver_after, title, body) "
-            "VALUES (?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO deferred_notifications "
+            "(task_id, created_at, deliver_after, title, body, dedupe_key,"
+            " channel, recipient, account) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 task_id,
                 created_at or deliver_after,
                 deliver_after,
                 title,
                 body,
+                dedupe_key,
+                channel,
+                recipient,
+                account,
             ),
         )
         self._conn.commit()
+        if dedupe_key and (cursor.rowcount or 0) == 0:
+            row = self._conn.execute(
+                "SELECT id FROM deferred_notifications WHERE dedupe_key = ?",
+                (dedupe_key,),
+            ).fetchone()
+            return int(row["id"]) if row is not None else 0
         return int(cursor.lastrowid or 0)
+
+    def get_notification(self, notification_id: int) -> Optional[Dict[str, Any]]:
+        """Return one notification row, including its delivery state."""
+        row = self._conn.execute(
+            "SELECT * FROM deferred_notifications WHERE id = ?",
+            (notification_id,),
+        ).fetchone()
+        return dict(row) if row is not None else None
 
     def list_deferred_notifications(
         self,
@@ -191,27 +251,75 @@ class SchedulerStore:
         include_delivered: bool = False,
         limit: int = 100,
     ) -> List[Dict[str, Any]]:
-        """Return held notifications, oldest first, or recent history."""
-        query = "SELECT * FROM deferred_notifications"
+        """Return still-pending notifications, or recent history."""
         params: List[Any] = []
         if not include_delivered:
-            query += " WHERE delivered_at IS NULL"
-            query += " ORDER BY id ASC LIMIT ?"
+            placeholders = ", ".join("?" for _ in PENDING_NOTIFICATION_STATUSES)
+            query = (
+                "SELECT * FROM deferred_notifications "
+                f"WHERE delivered_at IS NULL AND status IN ({placeholders}) "
+                "ORDER BY id ASC LIMIT ?"
+            )
+            params.extend(PENDING_NOTIFICATION_STATUSES)
         else:
-            query += " ORDER BY id DESC LIMIT ?"
+            query = "SELECT * FROM deferred_notifications ORDER BY id DESC LIMIT ?"
         params.append(max(1, int(limit)))
         rows = self._conn.execute(query, params).fetchall()
         return [dict(row) for row in rows]
 
     def due_notifications(self, now_iso: str) -> List[Dict[str, Any]]:
-        """Return held notifications whose release time has arrived."""
+        """Return notifications whose release time and backoff have elapsed."""
         rows = self._conn.execute(
             "SELECT * FROM deferred_notifications "
-            "WHERE delivered_at IS NULL AND deliver_after <= ? "
+            "WHERE delivered_at IS NULL AND status IN ('pending', 'retrying') "
+            "AND deliver_after <= ? "
+            "AND (next_attempt_at IS NULL OR next_attempt_at <= ?) "
             "ORDER BY id ASC",
-            (now_iso,),
+            (now_iso, now_iso),
         ).fetchall()
         return [dict(row) for row in rows]
+
+    def claim_notification(
+        self,
+        notification_id: int,
+        now_iso: str,
+        *,
+        respect_backoff: bool = True,
+    ) -> bool:
+        """Atomically take ownership of one send; ``False`` if already owned.
+
+        Two scheduler cycles (or two processes) can observe the same due row;
+        only the one whose conditional UPDATE matches may send it.
+        """
+        query = (
+            "UPDATE deferred_notifications "
+            "SET status = 'sending', attempts = attempts + 1, last_attempt_at = ? "
+            "WHERE id = ? AND delivered_at IS NULL "
+            "AND status IN ('pending', 'retrying')"
+        )
+        params: List[Any] = [now_iso, notification_id]
+        if respect_backoff:
+            query += " AND (next_attempt_at IS NULL OR next_attempt_at <= ?)"
+            params.append(now_iso)
+        cursor = self._conn.execute(query, params)
+        self._conn.commit()
+        return (cursor.rowcount or 0) == 1
+
+    def mark_notification_sent(
+        self,
+        notification_id: int,
+        sent_at: str,
+        provider_message_id: str = "",
+    ) -> None:
+        """Record that the provider *accepted* the message (not delivery)."""
+        self._conn.execute(
+            "UPDATE deferred_notifications "
+            "SET status = 'sent', sent_at = ?, provider_message_id = ?, "
+            "last_error = '' "
+            "WHERE id = ? AND delivered_at IS NULL",
+            (sent_at, provider_message_id, notification_id),
+        )
+        self._conn.commit()
 
     def mark_notification_delivered(
         self,
@@ -220,11 +328,87 @@ class SchedulerStore:
     ) -> None:
         """Mark one notification as delivered exactly once."""
         self._conn.execute(
-            "UPDATE deferred_notifications SET delivered_at = ? "
+            "UPDATE deferred_notifications "
+            "SET status = 'delivered', delivered_at = ?, "
+            "sent_at = COALESCE(sent_at, ?) "
             "WHERE id = ? AND delivered_at IS NULL",
-            (delivered_at, notification_id),
+            (delivered_at, delivered_at, notification_id),
         )
         self._conn.commit()
+
+    def mark_notification_failed(
+        self,
+        notification_id: int,
+        error: str,
+        *,
+        next_attempt_at: Optional[str] = None,
+        permanent: bool = False,
+    ) -> None:
+        """Record a failed attempt, keeping the row for retry or inspection."""
+        status = "failed" if permanent or next_attempt_at is None else "retrying"
+        self._conn.execute(
+            "UPDATE deferred_notifications "
+            "SET status = ?, last_error = ?, next_attempt_at = ? "
+            "WHERE id = ? AND delivered_at IS NULL",
+            (status, str(error or "")[:500], next_attempt_at, notification_id),
+        )
+        self._conn.commit()
+
+    def defer_notification(
+        self,
+        notification_id: int,
+        next_attempt_at: str,
+        reason: str = "",
+    ) -> None:
+        """Keep a notification pending while its channel is unavailable.
+
+        A missing session or an unconfigured account is not a delivery
+        attempt: the row stays pending and is tried again later, so fixing the
+        channel does not leave the notification stranded in ``failed``.
+        """
+        self._conn.execute(
+            "UPDATE deferred_notifications "
+            "SET status = 'pending', last_error = ?, next_attempt_at = ? "
+            "WHERE id = ? AND delivered_at IS NULL "
+            "AND status IN ('pending', 'retrying', 'sending')",
+            (str(reason or "")[:500], next_attempt_at, notification_id),
+        )
+        self._conn.commit()
+
+    def recover_inflight_notifications(
+        self,
+        now_iso: str,
+        stale_before_iso: str,
+    ) -> int:
+        """Return sends interrupted by a crash to the retry queue."""
+        cursor = self._conn.execute(
+            "UPDATE deferred_notifications "
+            "SET status = 'retrying', next_attempt_at = ? "
+            "WHERE delivered_at IS NULL AND status = 'sending' "
+            "AND (last_attempt_at IS NULL OR last_attempt_at <= ?)",
+            (now_iso, stale_before_iso),
+        )
+        self._conn.commit()
+        return int(cursor.rowcount or 0)
+
+    def notification_status_counts(self) -> Dict[str, int]:
+        """Return how many notifications sit in each delivery state."""
+        rows = self._conn.execute(
+            "SELECT status, COUNT(*) AS total FROM deferred_notifications "
+            "GROUP BY status"
+        ).fetchall()
+        return {str(row["status"]): int(row["total"]) for row in rows}
+
+    def last_delivery_error(self) -> Dict[str, Any]:
+        """Return the most recent delivery failure, for diagnostics."""
+        row = self._conn.execute(
+            "SELECT id, task_id, channel, account, status, attempts, last_error "
+            "FROM deferred_notifications WHERE last_error != '' "
+            "ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return {}
+        return dict(row)
 
     # -- Lifecycle -----------------------------------------------------------
 
@@ -232,7 +416,47 @@ class SchedulerStore:
         """Close the underlying SQLite connection."""
         self._conn.close()
 
-    # -- Helpers -------------------------------------------------------------
+    # -- Migration and helpers -----------------------------------------------
+
+    def _migrate_notifications(self) -> None:
+        """Add the delivery-tracking columns to an existing database."""
+        present = {
+            str(row["name"])
+            for row in self._conn.execute(
+                "PRAGMA table_info(deferred_notifications)"
+            ).fetchall()
+        }
+        for name, definition in _NOTIFICATION_COLUMNS.items():
+            if name in present:
+                continue
+            self._conn.execute(
+                f"ALTER TABLE deferred_notifications ADD COLUMN {name} {definition}"
+            )
+        # The partial index ignores NULL keys, so clearing empty strings is
+        # enough for rows that never had a key.
+        self._conn.execute(
+            "UPDATE deferred_notifications SET dedupe_key = NULL WHERE dedupe_key = ''"
+        )
+        # A savepoint keeps the recovery below from rolling back the column
+        # additions and the rest of the migration.
+        self._conn.execute("SAVEPOINT dedupe_index")
+        try:
+            self._conn.execute(_CREATE_NOTIFICATION_DEDUPE_INDEX)
+        except sqlite3.IntegrityError:
+            # A database written before the index existed could already hold
+            # duplicate keys, which would block the index forever. Keep every
+            # row and clear only the later duplicates' key: dedupe then works
+            # for new occurrences and no notification is lost.
+            self._conn.execute("ROLLBACK TO dedupe_index")
+            self._conn.execute(
+                "UPDATE deferred_notifications SET dedupe_key = NULL "
+                "WHERE dedupe_key IS NOT NULL AND id NOT IN ("
+                "SELECT MIN(id) FROM deferred_notifications "
+                "WHERE dedupe_key IS NOT NULL GROUP BY dedupe_key)"
+            )
+            self._conn.execute(_CREATE_NOTIFICATION_DEDUPE_INDEX)
+        self._conn.execute("RELEASE dedupe_index")
+        self._conn.commit()
 
     @staticmethod
     def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
@@ -245,4 +469,4 @@ class SchedulerStore:
         return d
 
 
-__all__ = ["SchedulerStore"]
+__all__ = ["PENDING_NOTIFICATION_STATUSES", "SchedulerStore"]

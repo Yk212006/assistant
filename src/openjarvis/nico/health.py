@@ -12,7 +12,7 @@ import shutil
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 OK = "ok"
 WARN = "warn"
@@ -240,6 +240,7 @@ def run_health_checks(
         )
 
     report.checks.append(_check_speech(config))
+    report.checks.append(_check_notifications(config, facts=facts))
     report.checks.append(_check_hardware(config))
     return report
 
@@ -508,6 +509,39 @@ def _check_speech(config: Any) -> HealthCheck:
         SKIPPED if missing_core else WARN,
         status.detail,
         required=False,
+    )
+
+
+def _check_notifications(
+    config: Any,
+    *,
+    facts: Any = None,
+    runtime: Optional[Dict[str, Any]] = None,
+) -> HealthCheck:
+    """Report whether NICO can actually deliver its notifications.
+
+    Delivery has three independent parts: a channel with a usable account and
+    allow-listed contact, a usable WhatsApp session, and the scheduler that
+    retries held notifications. nico.notifier.evaluate_delivery decides which
+    of them is missing, and ``jarvis doctor`` reports from the same function,
+    so the two surfaces cannot contradict each other.
+
+    Delivery is only required when NICO is active. On a plain installation
+    this check is *skipped* rather than warned: nothing loads a scheduler and
+    no WhatsApp session was ever asked for, so reporting a missing channel
+    would be a warning about a capability nobody enabled.
+    """
+    from openjarvis.nico.notifier import evaluate_delivery
+
+    view = evaluate_delivery(config, facts=facts, runtime=runtime)
+    level = str(view.get("level") or "warn")
+    status = {"ok": OK, "warn": WARN, "fail": FAIL}.get(level, SKIPPED)
+    detail = str(view.get("message") or "Notification delivery state is unknown")
+    return HealthCheck(
+        "notifications",
+        status,
+        detail,
+        required=status == FAIL,
     )
 
 

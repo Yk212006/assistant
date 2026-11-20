@@ -1992,6 +1992,11 @@ class NicoConfig:
     # act on the same message twice.
     whatsapp_seen_file: str = ""
     whatsapp_accounts: List[NicoWhatsAppAccountConfig] = field(default_factory=list)
+    # Which per-account session NICO's own notifications use, and which
+    # allow-listed contact receives them. Empty means "the assistant-role
+    # account" and "the first allow-listed contact".
+    whatsapp_notify_account: str = ""
+    whatsapp_notify_contact: str = ""
     # Phone access: an installable mobile web app plus a WhatsApp chat bridge.
     # Off by default. Either surface needs `nico mobile pair` first; the code is
     # stored only as a digest, and remote approvals stay explicit.

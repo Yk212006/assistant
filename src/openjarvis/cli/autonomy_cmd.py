@@ -218,19 +218,40 @@ def autonomy_inbox(show_all: bool, limit: int, as_json: bool) -> None:
 
 
 @autonomy.command("flush")
-def autonomy_flush() -> None:
-    """Deliver every held notification now, ignoring quiet hours."""
+@click.pass_context
+def autonomy_flush(ctx: click.Context) -> None:
+    """Deliver every held notification now, ignoring quiet hours.
+
+    A notification that cannot be delivered stays queued and this command
+    reports the failure instead of reporting success.
+    """
     config = _config()
     scheduler = _scheduler(config)
     try:
         delivered = scheduler.flush()
+        remaining = len(scheduler.store.list_deferred_notifications())
+        # A permanently refused notification is not pending and cannot be
+        # retried; counting it keeps the command from reporting a clean flush.
+        failed = int(scheduler.store.notification_status_counts().get("failed", 0))
     finally:
         if getattr(scheduler, "_owns_store", False):
             scheduler.store.close()
+    if delivered:
+        click.echo(f"Delivered {len(delivered)} held notification(s).")
+    if remaining:
+        click.echo(
+            f"{remaining} notification(s) could not be delivered; they are"
+            " kept for retry. Run `jarvis doctor` to see why."
+        )
+    if failed:
+        click.echo(
+            f"{failed} notification(s) failed permanently and will not be"
+            " retried; inspect them with `jarvis autonomy inbox --all`."
+        )
+    if remaining or failed:
+        ctx.exit(1)
     if not delivered:
         click.echo("No held notifications.")
-        return
-    click.echo(f"Delivered {len(delivered)} held notification(s).")
 
 
 @autonomy.command("start")

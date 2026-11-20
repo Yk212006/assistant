@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from openjarvis.nico.autonomy import (
@@ -45,6 +45,17 @@ logger = logging.getLogger(__name__)
 
 MAX_NOTIFICATION_CHARS = 2000
 DEFAULT_TICK_LIMIT = 25
+
+#: Delivery attempts before a retryable failure is reported as failed. The row
+#: is never deleted, so the notification stays inspectable and can be flushed.
+DEFAULT_MAX_DELIVERY_ATTEMPTS = 5
+#: Bounded exponential backoff between delivery attempts.
+DEFAULT_RETRY_BASE_SECONDS = 60.0
+MAX_RETRY_SECONDS = 3600.0
+#: A send still marked ``sending`` after this long is treated as crashed.
+INFLIGHT_STALE_SECONDS = 300
+#: How long an unavailable channel defers a notification before retrying.
+DEFERRED_RETRY_SECONDS = 900
 
 ScheduleType = str
 
@@ -179,12 +190,16 @@ class NicoTaskScheduler(TaskScheduler):
         bus: Any = None,
         notifier: Optional[Callable[[str, str], Any]] = None,
         clock: Optional[Callable[[], datetime]] = None,
+        max_delivery_attempts: int = DEFAULT_MAX_DELIVERY_ATTEMPTS,
+        retry_base_seconds: float = DEFAULT_RETRY_BASE_SECONDS,
     ) -> None:
         super().__init__(store, system, poll_interval=poll_interval, bus=bus)
         self._config = config
         self._gateway = gateway
         self._notifier = notifier
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._max_delivery_attempts = max(1, int(max_delivery_attempts))
+        self._retry_base = max(1.0, float(retry_base_seconds))
 
     # -- shared state --------------------------------------------------------
 
@@ -240,11 +255,19 @@ class NicoTaskScheduler(TaskScheduler):
         if not decision.allowed:
             raise NicoAutonomyError(decision.reason)
 
+        # A cron expression is wall-clock time: evaluate it in NICO's own
+        # timezone so "0 8-23 * * *" means 08:00–23:00 local, not UTC.
+        metadata = dict(kwargs.get("metadata") or {})
+        if kind == "cron" and not metadata.get("timezone"):
+            zone = str(getattr(getattr(self._config, "nico", None), "timezone", ""))
+            if zone.strip():
+                metadata["timezone"] = zone.strip()
+
         return super().create_task(
             text,
             kind,
             value,
-            **{**kwargs, "tools": ",".join(tools)},
+            **{**kwargs, "tools": ",".join(tools), "metadata": metadata},
         )
 
     # -- execution -----------------------------------------------------------
@@ -394,6 +417,22 @@ class NicoTaskScheduler(TaskScheduler):
 
     # -- notifications -------------------------------------------------------
 
+    def _delivery_route(self) -> Dict[str, str]:
+        """Describe where notifications go, for the stored row and diagnostics."""
+        describe = getattr(self._notifier, "describe", None)
+        if callable(describe):
+            try:
+                info = describe() or {}
+            except Exception:  # noqa: BLE001 - routing info is best effort
+                info = {}
+            return {
+                "channel": str(info.get("channel") or "custom"),
+                "recipient": str(info.get("recipient") or ""),
+                "account": str(info.get("account") or ""),
+            }
+        channel = str(getattr(self._notifier, "channel", "") or "custom")
+        return {"channel": channel, "recipient": "", "account": ""}
+
     def _announce(
         self,
         task: ScheduledTask,
@@ -402,7 +441,7 @@ class NicoTaskScheduler(TaskScheduler):
         result: str,
         error: str,
     ) -> Optional[int]:
-        """Record a notification, holding it during quiet hours."""
+        """Record a notification once per scheduled occurrence, then deliver."""
         metadata = task.metadata or {}
         if metadata.get("notify") is False:
             return None
@@ -415,6 +454,12 @@ class NicoTaskScheduler(TaskScheduler):
         now = self._clock()
         decision = notification_decision(self._config, now)
         deliver_after = decision.deliver_after or now
+        # One row per task *and* scheduled occurrence: a restart, a retried
+        # tick or two overlapping cycles cannot notify twice for the same run.
+        slot = str(task.next_run or "").strip()
+        if not slot:
+            slot = _utc_iso(now.replace(minute=0, second=0, microsecond=0))
+        route = self._delivery_route()
         with self._lock:
             record_id = self._store.add_notification(
                 task_id=task.id,
@@ -422,6 +467,10 @@ class NicoTaskScheduler(TaskScheduler):
                 body=body,
                 deliver_after=_utc_iso(deliver_after),
                 created_at=_utc_iso(now),
+                dedupe_key=f"{task.id}:{slot}",
+                channel=route["channel"],
+                recipient=route["recipient"],
+                account=route["account"],
             )
         if decision.deliver:
             self._deliver(record_id, title, body)
@@ -435,28 +484,107 @@ class NicoTaskScheduler(TaskScheduler):
         title: str,
         body: str,
         delivered_at: Optional[str] = None,
+        *,
+        force: bool = False,
+        moment: Optional[datetime] = None,
     ) -> bool:
-        if self._notifier is not None:
-            try:
-                self._notifier(title, body)
-            except Exception as exc:  # noqa: BLE001 - keep it pending for retry
-                logger.error(
-                    "Notification %s could not be delivered: %s",
+        """Attempt one delivery, recording exactly what happened.
+
+        The row is claimed atomically first, so overlapping cycles cannot both
+        send it. A provider *acceptance* is stored as ``sent``; only an explicit
+        receipt is stored as ``delivered``.
+        """
+        from openjarvis.nico.notifier import DELIVERED, _as_outcome
+
+        moment = moment or self._clock()
+        now_iso = _utc_iso(moment)
+
+        # No channel exists yet (WhatsApp off, no account or no allow-listed
+        # contact). Defer without claiming, so no delivery attempt is consumed
+        # and configuring the channel later still delivers the notification.
+        if getattr(self._notifier, "configured", None) is False:
+            with self._lock:
+                self._store.defer_notification(
                     notification_id,
-                    exc,
+                    _utc_iso(moment + timedelta(seconds=DEFERRED_RETRY_SECONDS)),
+                    "delivery channel is not configured",
                 )
-                return False
-        else:
-            logger.info("NICO notification: %s — %s", title, body)
+            return False
+
         with self._lock:
-            self._store.mark_notification_delivered(
-                notification_id,
-                delivered_at or _now_iso(),
+            claimed = self._store.claim_notification(
+                notification_id, now_iso, respect_backoff=not force
             )
-        return True
+            row = self._store.get_notification(notification_id) if claimed else None
+        if not claimed:
+            return False
+
+        attempts = int((row or {}).get("attempts") or 1)
+        if self._notifier is None:
+            outcome = _as_outcome(False)
+        else:
+            try:
+                outcome = _as_outcome(self._notifier(title, body))
+            except Exception as exc:  # noqa: BLE001 - a fault is retried, not lost
+                logger.error(
+                    "Notification %s notifier raised %s",
+                    notification_id,
+                    type(exc).__name__,
+                )
+                outcome = _as_outcome(False)
+
+        if outcome.ok:
+            with self._lock:
+                if outcome.status == DELIVERED:
+                    self._store.mark_notification_delivered(
+                        notification_id, delivered_at or now_iso
+                    )
+                else:
+                    self._store.mark_notification_sent(
+                        notification_id, now_iso, outcome.message_id
+                    )
+            logger.info(
+                "Notification %s %s via %s",
+                notification_id,
+                outcome.status,
+                self._delivery_route()["channel"],
+            )
+            return True
+
+        if outcome.deferred:
+            with self._lock:
+                self._store.defer_notification(
+                    notification_id,
+                    _utc_iso(moment + timedelta(seconds=DEFERRED_RETRY_SECONDS)),
+                    outcome.detail or "delivery channel is not configured",
+                )
+            logger.info("Notification %s deferred: %s", notification_id, outcome.status)
+            return False
+
+        retryable = bool(outcome.retryable) and attempts < self._max_delivery_attempts
+        next_attempt = None
+        if retryable:
+            delay = min(self._retry_base * (2 ** (attempts - 1)), MAX_RETRY_SECONDS)
+            next_attempt = _utc_iso(moment + timedelta(seconds=delay))
+        with self._lock:
+            self._store.mark_notification_failed(
+                notification_id,
+                outcome.detail or outcome.status,
+                next_attempt_at=next_attempt,
+                permanent=not retryable,
+            )
+        logger.warning(
+            "Notification %s not delivered (attempt %d/%d, %s): %s",
+            notification_id,
+            attempts,
+            self._max_delivery_attempts,
+            "retrying" if retryable else "giving up",
+            outcome.status,
+        )
+        return False
 
     def deliver_due(self, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
-        """Deliver every held notification whose quiet window has ended."""
+        """Deliver every notification whose quiet window and backoff ended."""
         moment = now or self._clock()
         delivered = []
         with self._lock:
@@ -467,17 +595,18 @@ class NicoTaskScheduler(TaskScheduler):
                 row["title"],
                 row["body"],
                 _utc_iso(moment),
+                moment=moment,
             ):
                 delivered.append(row)
         return delivered
 
     def flush(self) -> List[Dict[str, Any]]:
-        """Deliver every held notification now, ignoring quiet hours."""
+        """Deliver every held notification now, ignoring quiet hours and backoff."""
         delivered = []
         with self._lock:
             pending = self._store.list_deferred_notifications()
         for row in pending:
-            if self._deliver(row["id"], row["title"], row["body"]):
+            if self._deliver(row["id"], row["title"], row["body"], force=True):
                 delivered.append(row)
         return delivered
 
@@ -529,9 +658,28 @@ class NicoTaskScheduler(TaskScheduler):
             outcomes.append(self._execute_task(task))
         return outcomes
 
+    def start(self) -> None:
+        """Recover interrupted work, then start the NICO polling loop."""
+        try:
+            self.recover()
+        except Exception:  # noqa: BLE001 - a lock must not block startup
+            logger.exception("NICO scheduler recovery before start failed")
+        super().start()
+
+    def _poll_loop(self) -> None:
+        """Run due tasks and deliver held notifications until stopped."""
+        while not self._stop_event.is_set():
+            try:
+                self.tick()
+            except Exception:  # noqa: BLE001 - one bad cycle must not stop it
+                logger.exception("NICO scheduler cycle failed")
+            self._stop_event.wait(timeout=self._poll_interval)
+
     def recover(self, now: Optional[datetime] = None) -> List[str]:
         """Return crashed ``running`` tasks to the queue; idempotent."""
-        moment = _utc_iso(now or self._clock())
+        moment_dt = now or self._clock()
+        moment = _utc_iso(moment_dt)
+        stale_before = _utc_iso(moment_dt - timedelta(seconds=INFLIGHT_STALE_SECONDS))
         recovered: List[str] = []
         with self._lock:
             rows = self._store.list_tasks(status="running")
@@ -548,6 +696,10 @@ class NicoTaskScheduler(TaskScheduler):
                 recovered.append(task_id)
         if recovered:
             logger.warning("Recovered %d interrupted task(s)", len(recovered))
+        with self._lock:
+            stranded = self._store.recover_inflight_notifications(moment, stale_before)
+        if stranded:
+            logger.warning("Returned %d interrupted send(s) to retry", stranded)
         return recovered
 
     # -- reporting -----------------------------------------------------------
@@ -563,6 +715,8 @@ class NicoTaskScheduler(TaskScheduler):
             history = self._store.list_deferred_notifications(
                 include_delivered=True, limit=20
             )
+            delivery_counts = self._store.notification_status_counts()
+            last_error = self._store.last_delivery_error()
         blocked = [
             {
                 "task_id": row["id"],
@@ -590,6 +744,23 @@ class NicoTaskScheduler(TaskScheduler):
             "blocked_tasks": blocked,
             "pending_notifications": len(pending),
             "recent_notifications": len(history),
+            "delivery": {
+                "notifier": self._notifier_description(),
+                "statuses": delivery_counts,
+                "last_error": last_error,
+            },
+        }
+
+    def _notifier_description(self) -> Dict[str, Any]:
+        describe = getattr(self._notifier, "describe", None)
+        if callable(describe):
+            try:
+                return dict(describe() or {})
+            except Exception:  # noqa: BLE001 - diagnostics never raise
+                return {"configured": False, "reason": "unreadable notifier"}
+        return {
+            "channel": "custom" if self._notifier is not None else "",
+            "configured": self._notifier is not None,
         }
 
     # -- events and lifecycle ------------------------------------------------
@@ -631,7 +802,11 @@ def nico_scheduler(
     clock: Optional[Callable[[], datetime]] = None,
     poll_interval: Optional[int] = None,
 ) -> NicoTaskScheduler:
-    """Build a :class:`NicoTaskScheduler` from configuration."""
+    """Build a :class:`NicoTaskScheduler` from configuration.
+
+    Without an explicit *notifier* the real WhatsApp notifier is used, so a
+    scheduler that finds work due can actually deliver it.
+    """
     owns_store = store is None
     if store is None:
         store = SchedulerStore(scheduler_db_path(config))
@@ -640,6 +815,10 @@ def nico_scheduler(
         interval = int(
             getattr(getattr(config, "scheduler", None), "poll_interval", 60) or 60
         )
+    if notifier is None:
+        from openjarvis.nico.notifier import build_notifier
+
+        notifier = build_notifier(config)
     scheduler = NicoTaskScheduler(
         store,
         system,
@@ -655,7 +834,11 @@ def nico_scheduler(
 
 
 __all__ = [
+    "DEFAULT_MAX_DELIVERY_ATTEMPTS",
+    "DEFERRED_RETRY_SECONDS",
+    "DEFAULT_RETRY_BASE_SECONDS",
     "DEFAULT_TICK_LIMIT",
+    "MAX_RETRY_SECONDS",
     "NicoSchedulerError",
     "NicoTaskScheduler",
     "TaskOutcome",

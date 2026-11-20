@@ -566,6 +566,39 @@ def _check_nico_approvals() -> CheckResult:
         return CheckResult("Approval gateway", "fail", f"Could not check: {exc}")
 
 
+def _check_nico_notifications(
+    config: Any = None,
+    *,
+    facts: Any = None,
+    runtime: Optional[Dict[str, Any]] = None,
+) -> CheckResult:
+    """Report whether NICO can deliver its scheduled notifications.
+
+    Reported from ``nico.notifier.evaluate_delivery``, the same decision
+    ``jarvis health`` uses: a plain installation, where NICO is disabled or
+    never configured, skips this check instead of warning about a delivery
+    channel it does not need.
+    """
+    try:
+        from openjarvis.nico.notifier import evaluate_delivery
+
+        if config is None:
+            from openjarvis.core.config import load_config
+
+            config = load_config()
+        view = evaluate_delivery(config, facts=facts, runtime=runtime)
+        level = str(view.get("level") or "warn")
+        status = level if level in {"ok", "warn", "fail"} else "info"
+        return CheckResult(
+            "Notification delivery",
+            status,
+            str(view.get("message") or "Notification delivery state is unknown"),
+            details=str(view.get("details") or "") or None,
+        )
+    except Exception as exc:
+        return CheckResult("Notification delivery", "warn", f"Could not check: {exc}")
+
+
 def _check_nico_audit() -> CheckResult:
     """Verify the audit log is writable and its Merkle chain is intact."""
     try:
@@ -790,6 +823,7 @@ def _run_all_checks(*, probe_remote: bool = False) -> List[CheckResult]:
     checks.append(_check_nico_configuration())
     checks.extend(_check_nico_tool_security())
     checks.append(_check_nico_approvals())
+    checks.append(_check_nico_notifications())
     checks.append(_check_nico_audit())
     checks.append(_check_nico_installation())
     checks.append(_check_nico_logging())

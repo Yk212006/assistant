@@ -29,6 +29,28 @@ logger = logging.getLogger(__name__)
 _DEFAULT_TOOLS = frozenset({"think", "calculator", "web_search"})
 
 
+def _start_nico_runtime(config: object, system: object = None) -> object:
+    """Start NICO's notification scheduler when the profile is enabled.
+
+    Kept as a small helper so the serve lifecycle is testable without
+    booting an engine, and so a NICO scheduler failure can never abort the
+    server: it is logged and reported, not raised.
+    """
+    from openjarvis.nico.profile import nico_active
+    from openjarvis.nico.runtime import start_nico_runtime
+
+    if not nico_active(config):
+        return None
+    return start_nico_runtime(config, system=system, build_system=True)
+
+
+def _stop_nico_runtime() -> None:
+    """Stop the NICO scheduler during server shutdown."""
+    from openjarvis.nico.runtime import stop_nico_runtime
+
+    stop_nico_runtime()
+
+
 def _resolve_server_cors_origins(configured: object) -> list[str]:
     """Resolve server CORS origins with environment taking precedence."""
     raw = os.environ.get("OPENJARVIS_CORS_ORIGINS", "").strip()
@@ -655,6 +677,7 @@ def serve(
 
     # Set up agent scheduler for cron/interval agents
     agent_scheduler = None
+    nico_system = None
     if agent_manager is not None:
         try:
             from openjarvis.agents.executor import AgentExecutor
@@ -736,6 +759,9 @@ def serve(
                 _mcp_clients=mcp_clients,
             )
             executor.set_system(system)
+            # Reused by NICO's own scheduler below: due tasks and held
+            # notifications run through the same agent and tool executor.
+            nico_system = system
 
             agent_scheduler = AgentScheduler(
                 manager=agent_manager,
@@ -815,6 +841,30 @@ def serve(
         except Exception as exc:
             logger.debug("ChannelBridge init skipped: %s", exc)
 
+    # NICO's notification scheduler: due tasks, held notifications and real
+    # WhatsApp delivery. It owns a single instance per process; a startup
+    # failure is reported instead of pretending delivery is active.
+    nico_runtime = None
+    try:
+        from openjarvis.nico.profile import nico_active
+
+        nico_requested = nico_active(config)
+    except Exception:  # noqa: BLE001 - a profile read must not block serving
+        nico_requested = False
+    if nico_requested:
+        # Only an installation that runs NICO has a scheduler to report; a
+        # plain server must not advertise a NICO state it never starts.
+        try:
+            nico_runtime = _start_nico_runtime(config, nico_system)
+            if nico_runtime is not None:
+                console.print("  NICO:      [cyan]scheduler active[/cyan]")
+            else:
+                console.print(
+                    "  NICO:      [yellow]notification scheduler not running[/yellow]"
+                )
+        except Exception as exc:  # noqa: BLE001 - never block the HTTP server
+            logger.warning("NICO notification scheduler did not start: %s", exc)
+
     cors_origins = _resolve_server_cors_origins(config.server.cors_origins)
     app = create_app(
         engine,
@@ -866,10 +916,15 @@ def serve(
 
     from openjarvis.server.daemon import run_server
 
-    run_server(
-        app,
-        host=bind_host,
-        port=bind_port,
-        log_level="info",
-        disable_default_logging=bool(log_file),
-    )
+    try:
+        run_server(
+            app,
+            host=bind_host,
+            port=bind_port,
+            log_level="info",
+            disable_default_logging=bool(log_file),
+        )
+    finally:
+        # Uvicorn returns after its shutdown hooks, so this covers Ctrl+C and
+        # a programmatic stop: the scheduler thread is joined, not abandoned.
+        _stop_nico_runtime()

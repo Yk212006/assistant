@@ -585,7 +585,11 @@ def test_notification_is_immediate_outside_quiet_hours(store, gateway):
     assert store.list_deferred_notifications() == []
     history = store.list_deferred_notifications(include_delivered=True)
     assert len(history) == 1
-    assert history[0]["delivered_at"] is not None
+    # The notifier accepted the message. That is not a provider delivery
+    # receipt, so the row is `sent` and `delivered_at` stays unset.
+    assert history[0]["status"] == "sent"
+    assert history[0]["sent_at"] is not None
+    assert history[0]["delivered_at"] is None
 
 
 def test_notifications_can_be_opted_out_per_task(store, gateway):
@@ -916,11 +920,16 @@ def test_cli_inbox_lists_held_notifications_and_flush_delivers(
     assert "Held report" in inbox.output
     assert "held" in inbox.output
 
+    # No WhatsApp account is configured here, so the flush must report the
+    # delivery failure instead of the old "delivered" it merely logged.
     flush = CliRunner().invoke(autonomy, ["flush"])
-    assert flush.exit_code == 0, flush.output
-    assert "Delivered 1 held notification" in flush.output
+    assert flush.exit_code == 1, flush.output
+    assert "could not be delivered" in flush.output
 
     history = CliRunner().invoke(autonomy, ["inbox", "--all", "--json"])
     rows = json.loads(history.output)
     assert len(rows) == 1
-    assert rows[0]["delivered_at"] is not None
+    assert rows[0]["status"] == "pending"
+    assert rows[0]["attempts"] == 0
+    assert rows[0]["delivered_at"] is None
+    assert rows[0]["last_error"]

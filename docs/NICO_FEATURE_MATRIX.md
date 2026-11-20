@@ -11,7 +11,7 @@ NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 | 0 | Baseline audit | **Done** | `NICO_BASELINE_AUDIT.md`; unmodified-tree run: 61 failed / 2,790 passed / 188 skipped |
 | 1 | Foundation & NICO integration | **Done** | `nico` entry point, `[nico]` profile, persona, health checks, local-first enforcement; 72 NICO tests pass; regressions: 0 |
 | 2 | Universal permission gateway | **Done** (local surface) | Risk tiers, approvals, TTL, single use, revocation, audit, fail-closed; 33 gateway tests incl. 12 adversarial bypass tests |
-| 3 | Memory & personalisation | **Done** (local surface) | Scoped `NicoMemory` over the existing fact store: kinds, user/project isolation, ranked recall, summaries, correction, deletion, export/import, verified backup/restore, credential rejection on every write path; 48 memory tests |
+| 3 | Memory & personalisation | **Done** (local surface), semantic recall **LIVE VERIFIED** | Scoped `NicoMemory` over the existing fact store: kinds, user/project isolation, ranked recall, summaries, correction, deletion, export/import, verified backup/restore, credential rejection on every write path; 48 memory tests plus 31 for the local embedding backends |
 | 4 | Voice & audio | **Done** (local surface) | `nico/voice.py` (wake word, push-to-talk, local-only profile, device reporting) + `nico/voice_session.py` (hands-free loop) + `nico voice`; real mic capture, Kokoro synthesis, faster-whisper round-trip, spoken reply through the gateway and 42 tests on this machine |
 | 5 | Local AI orchestration | **Done** (local surface) | `nico/models.py` discovery/pull/switch/unload with gateway tiers and a RAM/VRAM fit guard; `orchestrator` and `native_react` refuse missing/oversized models before inference; 13 lifecycle tests; live gated switch/pull, live unload, and a real two-tool `qwen2.5:3b` orchestration (391 → 410) |
 | 6 | Windows automation | **Done** (Windows local surface) | `nico/desktop.py` + `tools/desktop.py` + `nico desktop {info,windows,screen,open}`; read-only inspection, gateway-gated screen/open actions, opt-in screen awareness, executable/sensitive-path refusals; 192 NICO tests and live capture/approval runs |
@@ -53,7 +53,7 @@ an external account or hardware.
 | Telephony/SMS fallback | **NOT IMPLEMENTED** | No compliant provider selected/authorized |
 | Cloud model providers | **PARTIAL** (existing, off by default) | `local_only=true`; untested here by design |
 
-Totals for this branch: `tests/nico` **823 passed, 3 skipped**; `ruff check`
+Totals for this branch: `tests/nico` **853 passed, 4 skipped**; `ruff check`
 and `ruff format --check` clean on the touched packages.
 
 ## Verified NICO capabilities
@@ -91,7 +91,7 @@ and `ruff format --check` clean on the touched packages.
 | Correction updates in place, kind preserved | `test_correction_updates_in_place`, `test_correction_keeps_preference_kind` |
 | Deletion by id / scope / everything | `test_forget_removes_only_the_target`, `test_forget_scope_removes_only_that_scope`, `test_purge_removes_everything` |
 | Credentials are refused by the memory API, the memory tool and the extractor | 6 secret kinds + 3 benign controls + `test_memory_manage_tool_refuses_secret_when_enforced` + `test_memory_service_drops_extracted_credentials` |
-| Ranked recall (lexical + recency + kind) and optional semantic scoring | `test_recall_ranks_the_relevant_memory_first`, `test_semantic_scorer_can_change_the_order` |
+| Ranked recall (lexical + recency + kind) plus local semantic scoring | `test_recall_ranks_the_relevant_memory_first`, `test_semantic_scorer_can_change_the_order`, `test_semantic_recall_finds_a_paraphrase_lexical_cannot`, live `TestLiveTransformersEmbeddings` |
 | Conversation summaries | `test_conversation_summary_is_stored` |
 | Export/import roundtrip with secret rejection | `test_export_roundtrip`, `test_import_rejects_secrets_and_duplicates` |
 | Backup/restore with hash verification and tamper refusal | `test_backup_and_restore_roundtrip`, `test_restore_rejects_a_tampered_backup` |

@@ -17,7 +17,7 @@ Measured proof:
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-823 passed, 3 skipped in 45.46s
+853 passed, 4 skipped in 115.54s
 ```
 
 `ruff check` and `ruff format --check` are clean across
@@ -36,6 +36,7 @@ deleted, weakened or skipped.
 | Provider repair, model selection and resource monitoring | **LIVE VERIFIED** | Repaired `llamacpp` → Ollama with a timestamped backup; status healthy; real `qwen2.5:3b` reply through `nico ask`; selection refused the 12B model on measured memory without switching |
 | Server daemon start/stop/status and crash recovery | **LIVE VERIFIED** | Server answered `/health` 200; a killed daemon was restarted by `nico watchdog` in 20 s (also on a non-default port); the detached watchdog registers its own PID, the logon task supervises instead of serving, and a spent restart stays spent across watchdog restarts; 37 tests |
 | RBAC roles, inheritance, revocation, lockdown, audit | **LIVE VERIFIED** (policy) / **PASS** (enforcement) | Real policy file read; 14 tests; gateway enforcement before approval |
+| Semantic (embedding) memory recall | **LIVE VERIFIED** (local vectors) / **PASS** (Ollama client, stub-tested) | Real 384-d MiniLM vectors on CPU: paraphrase 0.549 vs unrelated 0.275, where lexical ties both at 0.250; this Ollama build serves no embeddings (501), so that client is stub-tested only; 31 tests |
 | Browser downloads and uploads | **PASS** | 9 new tests; download denied by default, upload fail-closed |
 | Google writes (Gmail/Calendar/Drive/Tasks) | **ACCOUNT REQUIRED** | 13 new + 23 existing tests; OAuth consent missing |
 | GitHub repo/branch/commit/PR/review/delete | **ACCOUNT REQUIRED** | 7 new + 38 existing tests; token and throwaway repo missing |
@@ -73,7 +74,7 @@ boot and a multi-hour soak still need a reboot window.
 ## Acceptance criteria review
 
 - Original working functionality intact: **yes** — baseline 651 tests still pass
-  inside the 823.
+  inside the 853.
 - Partial features completed or given a real dependency: **yes** — Google,
   GitHub, WhatsApp, HA, shopping, desktop, browser, backups, TLS, RBAC.
 - Missing features implemented or bounded with a verified limitation: **yes** —

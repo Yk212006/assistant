@@ -8,7 +8,7 @@ Host: Windows 11, `.venv` Python 3.11.9
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-823 passed, 3 skipped in 45.46s
+853 passed, 4 skipped in 115.54s
 ```
 
 ```
@@ -22,7 +22,7 @@ All checks passed!
 
 | Metric | Baseline (pre-work) | Final |
 |---|---|---|
-| Passed | 651 | **823** |
+| Passed | 651 | **853** |
 | Failed | 0 | **0** |
 | Skipped | 3 | 3 |
 | Ruff errors in touched packages | clean | clean |
@@ -49,8 +49,9 @@ was deleted, weakened, skipped or xfailed in this session.
 | `tests/nico/test_home_assistant_automations.py` | 7 | Automation list/save/delete, shape validation, shell/restart refusal, risk tiers |
 | `tests/nico/test_price_watch.py` | 9 | Price capture, history, drops, target met, pause, cart plan totals, missing URLs, no-order guarantee |
 | `tests/nico/test_recovery.py` | 37 | Health probe, restart once, non-default port reuse, host/port parsing (default, https, IPv6), failed attempts consuming the budget, journal-backed budget across watchdog restarts (window, damaged lines, highest count), detached `start`/`stop`/`status` with self-registration and orphan cleanup, stop flag, URL validation, CLI surface |
+| `tests/nico/test_embeddings.py` | 31 | Cosine math, Ollama batch parsing and `/api/embeddings` fallback, 501 "does not serve embeddings" diagnosis, transport errors, cache/dedup ordering, capability probe, `auto`/`ollama`/`transformers` backend selection, transformers encoder injection and failure wrapping, HF cache probe, semantic ranking beating pure lexical, broken-embedder fallback, and two live classes (real Ollama when it serves embeddings; real cached MiniLM otherwise) |
 | `tests/nico/test_model_select.py` | 12 | Complexity/size/context/fit scoring, preference and loaded-model bias, concurrency, critical-resource refusal, monitor thresholds/thread |
-| **Total new** | **172** | 651 + 172 = 823 |
+| **Total new** | **202** | 651 + 202 = 853 |
 
 Existing suites that were extended rather than replaced:
 `test_github.py`, `test_home_assistant.py`, `test_shopping.py` — expectations
@@ -110,7 +111,16 @@ watchdog with its spent budget while an absent one stays `skipped`.
 ## What was not run
 
 - Full OpenJarvis suite outside `tests/nico`: unchanged by this work and still
-  environment-bound (optional extras, network/licence probes).
+  environment-bound (optional extras, network/licence probes). One run on this
+  host is recorded in the live-verification report; failures there are
+  pre-existing and unrelated to the NICO package.
+- Live Ollama embeddings: this machine's Ollama (0.40.16) answers HTTP 501 for
+  `/api/embed` and rejects `--embeddings` as an unknown flag, so the Ollama
+  embedding backend is unit-tested against a stub transport only. The real
+  vector path is live-verified through the local transformers backend.
+- HF model download inside the suite: the live transformers tests skip unless
+  the MiniLM snapshot is already cached, so a clean machine never downloads a
+  model as a side effect of running tests.
 - Live Google, GitHub, WhatsApp, Home Assistant and shopping calls: no account
   or instance was authorized in this session.
 - Native iPhone/Android device runs: no device was attached.

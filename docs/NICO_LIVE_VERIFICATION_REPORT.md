@@ -172,7 +172,7 @@ successfully against real state.
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-823 passed, 3 skipped in 45.46s
+853 passed, 4 skipped in 115.54s
 
 ## 9b. Mobile PWA backend — LIVE VERIFIED (web leg)
 
@@ -353,3 +353,53 @@ supervisor process and an empty journal, so this install's real state was
 never touched; `--json` carried `supervision` with `running`, `pid`, `url`,
 `interval`, `max_restarts`, `budget_window`, `restarts_in_window` and `journal`.
 Supervision stays opt-in: its absence is `skipped` and never flips `ready`.
+
+## 12. Semantic memory recall — LIVE VERIFIED (local vectors)
+
+Provider re-check on this host first, because every embedding decision depends
+on it:
+
+```
+nico provider status
+Engine:   ollama (local)
+Reachable: yes
+Model:    qwen2.5:3b
+Installed: qwen2.5:3b, gemma4:12b
+Status:   healthy
+```
+
+The same server refuses embeddings:
+
+```
+POST /api/embed -> 501 {"error": "This server does not support embeddings. Start it with `--embeddings`"}
+ollama serve --embeddings -> Error: unknown flag: --embeddings   (ollama 0.40.16)
+```
+
+So `nico.embedding_backend = "auto"` selects the local CPU model instead, and
+nothing leaves the machine:
+
+```
+embedder_for(config) -> TransformersEmbedder sentence-transformers/all-MiniLM-L6-v2
+vectors: 384 dimensions
+cos("what do i drink in the morning", "my usual breakfast beverage is a flat white") = 0.597
+cos("what do i drink in the morning", "the production server listens on port 8787") = 0.050
+```
+
+End-to-end through the real CLI, against a scratch `OPENJARVIS_HOME` (this
+install's own memory was not touched):
+
+```
+nico memory recall "what do i drink in the morning"
+[0.549] (fact) My usual breakfast beverage is a flat white
+[0.275] (fact) The production server listens on port 8787
+
+nico memory recall --lexical-only "what do i drink in the morning"
+[0.250] (fact) The production server listens on port 8787
+[0.250] (fact) My usual breakfast beverage is a flat white
+```
+
+With words alone the two memories tie (neither shares a token with the query);
+with local embeddings the paraphrase is ranked first by a wide margin. The
+Ollama embedding client itself (batching, `/api/embeddings` fallback, 501
+diagnosis, transport errors) is covered by stub-transport tests only, because
+this build cannot serve embeddings — reported here rather than implied.

@@ -1812,6 +1812,15 @@ class NicoConfig:
     # Refuse cloud inference unless the user sets this to false.
     local_only: bool = True
     default_model: str = ""
+    # Local backend used to embed memories for semantic recall: "auto" (an
+    # Ollama server that really serves embeddings, else the local Hugging Face
+    # model), "ollama" or "transformers". A cloud provider is never used, even
+    # when local_only is off, and an unusable backend leaves recall lexical.
+    embedding_backend: str = "auto"
+    # Model name for the chosen backend: an Ollama tag for "ollama", a Hugging
+    # Face repo for "transformers", and for "auto" a repo id is recognised by
+    # its slash. Empty uses default_model (Ollama) or all-MiniLM-L6-v2.
+    embedding_model: str = ""
     # Refuse to pull or select a model that does not fit in the detected
     # VRAM/unified memory or RAM. The estimate is conservative and is
     # reported by `nico model status` before anything is downloaded.

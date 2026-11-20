@@ -177,7 +177,7 @@ is a policy + operations layer over that store:
 |---|---|
 | Kinds | `fact`, `preference`, `project`, `summary` |
 | Isolation | `scope = user:<id>` or `project:<name>`; recall filters by visible scope before scoring |
-| Retrieval | lexical overlap (0.6) + recency half-life 30 days (0.25) + kind boost, plus an optional caller-supplied semantic scorer (0.5) |
+| Retrieval | lexical overlap (0.6) + recency half-life 30 days (0.25) + kind boost, plus a semantic scorer (0.5) supplied by `nico/embeddings.py` (local Ollama when it serves embeddings, else local `all-MiniLM-L6-v2` on CPU; no cloud provider, lexical-only when neither is available) |
 | Personalisation | `remember_preference`, `remember_project_note` |
 | Summaries | deterministic extractive summary (first/latest request + topic terms) — no model call, so it cannot invent content |
 | Correction | in-place text replacement preserving kind/scope/trust, with the privacy guard applied again |
@@ -185,6 +185,14 @@ is a policy + operations layer over that store:
 | Portability | JSON export/import with merge semantics and secret rejection on import |
 | Backup | file copy plus a sha256 manifest; restore refuses a missing or mismatched manifest |
 | Provenance | untrusted (quarantined) facts are never recalled |
+
+Embeddings (`openjarvis/nico/embeddings.py`) are local-only by construction: an
+Ollama `POST /api/embed` client (with the older `/api/embeddings` fallback and a
+501 "server does not serve embeddings" diagnosis) and a CPU transformers
+encoder (mean-pooled, L2-normalised, `local_files_only` once the snapshot is
+cached). Vectors are cached per process, cosine scores are clamped to `0..1`,
+and a failing backend degrades to lexical recall with the reason surfaced by
+`ReportingScorer` instead of silently ranking differently.
 
 Privacy (`openjarvis/security/memory_privacy.py`) is enforced on all three
 write paths: `NicoMemory`, the `memory_manage` agent tool and the automatic

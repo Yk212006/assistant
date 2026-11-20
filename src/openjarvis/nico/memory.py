@@ -46,6 +46,11 @@ EXPORT_VERSION = 1
 
 #: Ranking weights. Kept as constants so the tests assert on ordering rather
 #: than on magic numbers sprinkled through the code.
+#:
+#: This is a linear blend, so a memory that shares one query word can still
+#: outrank a paraphrase that embeds closer to the query; that is a bounded
+#: property of the ranking, not a hidden failure. With no embedder configured the
+#: semantic term is always zero and the order is purely lexical + recency.
 LEXICAL_WEIGHT = 0.6
 RECENCY_WEIGHT = 0.25
 SEMANTIC_WEIGHT = 0.5

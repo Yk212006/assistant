@@ -8,6 +8,7 @@ from pathlib import Path
 
 import click
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import track
 from rich.table import Table
 
@@ -331,10 +332,30 @@ def personal(kind: str | None) -> None:
 @memory.command(name="recall")
 @click.argument("query", nargs=-1, required=True)
 @click.option("--top-k", "-k", default=5, show_default=True)
-def recall(query: tuple[str, ...], top_k: int) -> None:
+@click.option(
+    "--lexical-only",
+    is_flag=True,
+    help="Skip local embeddings and rank on words and recency alone.",
+)
+def recall(query: tuple[str, ...], top_k: int, lexical_only: bool) -> None:
     """Recall the most relevant personal memories for a query."""
+    from openjarvis.nico.embeddings import ReportingScorer, default_semantic_scorer
+
     console = Console()
-    entries = _nico_memory().recall(" ".join(query), top_k=top_k)
+    config = load_config()
+    scorer = None if lexical_only else default_semantic_scorer(config)
+    semantic = ReportingScorer(scorer) if scorer is not None else None
+    if semantic is None and not lexical_only:
+        console.print(
+            "[dim]Lexical recall only: no local embedding model "
+            "(set nico.embedding_model or nico.default_model).[/dim]"
+        )
+    entries = _nico_memory().recall(" ".join(query), top_k=top_k, semantic=semantic)
+    if semantic is not None and semantic.error:
+        console.print(
+            f"[dim]Lexical recall only: local embeddings failed "
+            f"({escape(semantic.error)}).[/dim]"
+        )
     if not entries:
         console.print("[yellow]Nothing relevant recalled.[/yellow]")
         return

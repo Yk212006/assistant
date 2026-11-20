@@ -1,8 +1,8 @@
 # NICO Implementation Progress
 
-Date: 2026-11-19
+Date: 2026-11-20
 Branch: `feature/nico-complete-remediation`
-Commit: `2aafc99` (nothing pushed)
+Commit: `9664394` (nothing pushed)
 
 Status vocabulary is the one required by the assignment: **PASS**,
 **LIVE VERIFIED**, **ACCOUNT REQUIRED**, **HARDWARE REQUIRED**, **PARTIAL**,
@@ -14,7 +14,7 @@ Status vocabulary is the one required by the assignment: **PASS**,
 |---|---|---|---|
 | 0 | Baseline & repository validation | **PASS** | `NICO_BASELINE_REPORT.md`; 651 passed / 3 skipped pre-work |
 | 1 | Configuration, provider and model selection | **LIVE VERIFIED** | `nico/provider.py`, `nico/model_select.py`, `nico/resources.py`; live repair (`llamacpp` → Ollama), healthy status, real `qwen2.5:3b` inference, 7 + 12 tests |
-| 2 | Task planning / agents | **PASS** (existing engine preserved) | Existing orchestrator, native_react and autonomy engine untouched; new scheduler/briefing task path uses the same planner and gateway |
+| 2 | Task planning / agents | **PASS** / **LIVE VERIFIED** (decomposition) | `nico/planner.py`: validated plan JSON (ids, one target per step, known dependencies, no cycles, 12-step cap), Kahn dependency ordering, bounded retries, `${steps.<id>.output}` substitution, approval checkpoints that fail closed, cancellation, and dependents skipped when a dependency fails. Every step is dispatched through `ToolExecutor`, so the gateway/RBAC/taint checks still apply. `nico plan run` decomposes a goal with the local model or runs a plan file (`--dry-run`, `--json`) and refuses tools or agent steps it cannot run. Live: `12*12` then `+1` → `144.0` → `145.0`; 39 tests. Existing orchestrator, native_react and autonomy engine untouched |
 | 3 | Memory & semantic search | **PARTIAL** → **PASS** (semantic recall) / **LIVE VERIFIED** | `nico/embeddings.py` adds real local vectors: Ollama `/api/embed` with `/api/embeddings` fallback, or CPU `all-MiniLM-L6-v2` (384-d) when the local Ollama build does not serve embeddings — which is the case on this machine (HTTP 501). `nico memory recall` now ranks semantically (`--lexical-only` opts out); live paraphrase 0.549 vs unrelated 0.275 where lexical ties both at 0.250. 31 new tests; `test_memory.py` unchanged and still passing |
 | 4 | Voice experience | **PASS** / **LIVE VERIFIED** (global hotkey) | Unchanged faster-whisper/Kokoro stack (42 tests). New: `GlobalHotkeyWaiter` registers `ctrl+alt+n` with Windows `RegisterHotKey` so push-to-talk works from any window (`nico voice --push-to-talk --global-hotkey`); a chord already owned by another program is reported, never downgraded to the terminal. 12 new tests; live registration + real `WM_HOTKEY` round trip |
 | 5 | Windows desktop control | **LIVE VERIFIED** (input) / **PASS** (files) | New `nico/desktop_control.py`, 12 new tools, CLI, 18 tests; live Notepad typing, `Ctrl+A/C/S`, saved-file match, cursor move/scroll, clipboard, 276 processes, 4 windows, 142 apps |
@@ -37,6 +37,7 @@ Status vocabulary is the one required by the assignment: **PASS**,
 
 | File | Purpose |
 |---|---|
+| `src/openjarvis/nico/planner.py` | Plan validation, dependency ordering, execution, approvals, cancellation, goal decomposition |
 | `src/openjarvis/nico/desktop_control.py` | Keyboard/mouse via SendInput, clipboard, apps, processes, windows, file operations |
 | `src/openjarvis/nico/provider.py` | Provider/model diagnosis and non-destructive repair planning |
 | `src/openjarvis/nico/rbac.py` | Roles, inheritance, grants, revocation, lockdown, audit |

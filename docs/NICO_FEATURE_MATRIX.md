@@ -35,6 +35,7 @@ an external account or hardware.
 |---|---|---|
 | Windows desktop input, windows, processes, apps, files | **LIVE VERIFIED** (input) / **PASS** (files) | `nico/desktop_control.py`, 12 tools, 18 tests; live Notepad typing + `Ctrl+A/C/S` + save, cursor move, clipboard, 276 processes, 4 windows, 142 apps |
 | Provider repair, model selection, resource monitor | **LIVE VERIFIED** | `nico/provider.py`, `model_select.py`, `resources.py`; live repair with backup, healthy Ollama, real `qwen2.5:3b` reply, 19 tests |
+| Multi-step task planning, dependency order, approvals, cancellation | **LIVE VERIFIED** (decomposition) / **PASS** | `nico/planner.py`, `nico plan run`; steps run through `ToolExecutor` so the gateway still applies; live `12*12`→`144.0`→`+1`→`145.0`; plan naming an unavailable tool refused before dispatch; 39 tests |
 | Gmail/Calendar/Drive/Tasks writes | **ACCOUNT REQUIRED** | 13 new + 23 existing tests; no OAuth consent |
 | GitHub repo/branch/commit/PR/review/delete | **ACCOUNT REQUIRED** | 7 new + 38 existing tests; no token or throwaway repo |
 | WhatsApp voice notes and durable dedupe | **ACCOUNT REQUIRED** | 7 new tests; no linked phone |
@@ -53,7 +54,7 @@ an external account or hardware.
 | Telephony/SMS fallback | **NOT IMPLEMENTED** | No compliant provider selected/authorized |
 | Cloud model providers | **PARTIAL** (existing, off by default) | `local_only=true`; untested here by design |
 
-Totals for this branch: `tests/nico` **865 passed, 4 skipped**; `ruff check`
+Totals for this branch: `tests/nico` **904 passed, 4 skipped**; `ruff check`
 and `ruff format --check` clean on the touched packages.
 
 ## Verified NICO capabilities

@@ -1,6 +1,6 @@
 # NICO Test Report
 
-Date: 2026-11-19
+Date: 2026-11-20
 Branch: `feature/nico-complete-remediation`
 Host: Windows 11, `.venv` Python 3.11.9
 
@@ -8,7 +8,7 @@ Host: Windows 11, `.venv` Python 3.11.9
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-865 passed, 4 skipped in 67.44s
+904 passed, 4 skipped in 62.96s
 ```
 
 ```
@@ -17,12 +17,12 @@ Host: Windows 11, `.venv` Python 3.11.9
 All checks passed!
 
 ./.venv/Scripts/python.exe -m ruff format --check <same paths>
-798 files already formatted
+803 files already formatted
 ```
 
 | Metric | Baseline (pre-work) | Final |
 |---|---|---|
-| Passed | 651 | **865** |
+| Passed | 651 | **904** |
 | Failed | 0 | **0** |
 | Skipped | 3 | 3 |
 | Ruff errors in touched packages | clean | clean |
@@ -50,9 +50,10 @@ was deleted, weakened, skipped or xfailed in this session.
 | `tests/nico/test_price_watch.py` | 9 | Price capture, history, drops, target met, pause, cart plan totals, missing URLs, no-order guarantee |
 | `tests/nico/test_recovery.py` | 37 | Health probe, restart once, non-default port reuse, host/port parsing (default, https, IPv6), failed attempts consuming the budget, journal-backed budget across watchdog restarts (window, damaged lines, highest count), detached `start`/`stop`/`status` with self-registration and orphan cleanup, stop flag, URL validation, CLI surface |
 | `tests/nico/test_embeddings.py` | 31 | Cosine math, Ollama batch parsing and `/api/embeddings` fallback, 501 "does not serve embeddings" diagnosis, transport errors, cache/dedup ordering, capability probe, `auto`/`ollama`/`transformers` backend selection, transformers encoder injection and failure wrapping, HF cache probe, semantic ranking beating pure lexical, broken-embedder fallback, and two live classes (real Ollama when it serves embeddings; real cached MiniLM otherwise) |
-| `tests/nico/test_global_hotkey.py` | 12 | Windows `RegisterHotKey` flags and virtual key, idempotent registration, `ERROR_HOTKEY_ALREADY_REGISTERED` diagnosis, other error codes, no-API platform, wait/timeout, idempotent `close`, context manager, CLI guard and help, and a live registration + real `WM_HOTKEY` round trip on this Windows session |
+| `tests/nico/test_global_hotkey.py` | 12 | Windows `RegisterHotKey` flags and virtual key, idempotent registration, `ERROR_HOTKEY_ALREADY_REGISTERED` diagnosis, other error codes, no-API platform, wait/timeout, idempotent `close`, context manager, CLI guard and help, and a live registration + real `WM_HOTKEY` round trip on this Windows session (the fake is installed by patching the Windows API factory) |
+| `tests/nico/test_planner.py` | 39 | Plan validation (duplicate/bad ids, unknown and self dependencies, cycles, tool-xor-agent, `params` shape, step cap), declaration-order-independent ordering, failed step skipping dependents, dispatch exception, bounded retries, approval approved/declined/absent/erroring, cancellation before and during a run and between retries, agent steps with and without a runner, template substitution (including hyphenated ids and an unknown reference), decomposition with fenced/partial/non-JSON replies and unavailable tools, model-output repairs, and end-to-end runs through the real `ToolExecutor`, gateway and `calculator` tool plus the CLI `--file`, `--dry-run` and refusal paths |
 | `tests/nico/test_model_select.py` | 12 | Complexity/size/context/fit scoring, preference and loaded-model bias, concurrency, critical-resource refusal, monitor thresholds/thread |
-| **Total new** | **214** | 651 + 214 = 865 |
+| **Total new** | **253** | 651 + 253 = 904 |
 
 Existing suites that were extended rather than replaced:
 `test_github.py`, `test_home_assistant.py`, `test_shopping.py` — expectations

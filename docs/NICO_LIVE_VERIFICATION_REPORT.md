@@ -163,16 +163,16 @@ transport test.
 
 ## 8. CLI surface — LIVE VERIFIED
 
-`nico --help` lists the new groups: `briefing`, `desktop`, `power`, `provider`,
-`roles`, alongside the existing `backup`, `doctor`, `install`, `mobile`,
-`remote`, `scheduler`. `nico briefing status` and `nico roles list` execute
+`nico --help` lists the new groups: `briefing`, `desktop`, `plan`, `power`,
+`provider`, `roles`, alongside the existing `backup`, `doctor`, `install`,
+`mobile`, `remote`, `scheduler`. `nico briefing status` and `nico roles list` execute
 successfully against real state.
 
 ## 9. Automated verification — LIVE (real test process, real OS)
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-865 passed, 4 skipped in 67.44s
+904 passed, 4 skipped in 62.96s
 
 ## 9b. Mobile PWA backend — LIVE VERIFIED (web leg)
 
@@ -194,6 +194,34 @@ The first dashboard call exposed a real defect: `_health_section` called
 swallowed and the PWA received `"health": {}`. It now returns
 `report.to_dict()` and a regression test asserts at least one real health check.
 The WhatsApp half of Workflow A still needs a linked phone.
+
+## 9c. Task planning — LIVE VERIFIED (decomposition and execution)
+
+`nico plan run "calculate 12*12, then add 1 to the result" --yes` asked
+`qwen2.5:3b` to decompose the goal, then ran the resulting plan through the
+permission gateway on this machine:
+
+```
+    running step-1
+       done step-1
+    running step-2
+       done step-2
+[    done] step-1: Calculate 12*12
+           144.0
+[    done] step-2: Add 1 to the result of step-1
+           145.0
+completed: 2 done
+```
+
+A hand-written plan file (`--file`) produced the same two results, and
+`--dry-run` printed the dependency order without dispatching anything. The
+first live attempts exposed three model-output shapes the parser now repairs
+(a `steps.step-1` dependency, `calculator(expression)` copied into the tool
+name, and a bare `step-1.output` reference); a reference to a step that does
+not exist fails that step with a clear message instead of handing a literal
+`${…}` to a tool. Not live-verified: answering a checkpoint by hand (decline
+is covered by tests), a real Ctrl+C cancellation, and agent steps, which need
+the managed runtime rather than `nico plan`.
 
 ## Not live-verified, and why
 

@@ -430,6 +430,27 @@ gateway escalates to critical, and that call is denied as usual.
 Delivery is local by default (logger plus the persisted inbox). No phone or
 messaging channel receives scheduled notifications in this phase.
 
+### Task planning (`openjarvis/nico/planner.py`)
+
+A plan is validated data, never generated code. `Plan.from_dict` rejects
+missing or duplicate ids, a step with neither or both of `tool`/`agent`, a
+malformed id, a non-object `params`, a dependency on a step that does not
+exist or on itself, a cycle, and more than 12 steps. `TaskPlanner` then owns
+only sequencing: dependency order, retries, cancellation, propagating a failed
+step to its dependents, and approval checkpoints.
+
+| Concern | Implementation |
+|---|---|
+| Ordering | Kahn topological sort over `depends_on`; the result does not depend on declaration order |
+| Execution | An injected `dispatch(tool, params)`; production passes `ToolExecutor`, so the permission gateway, RBAC, taint and injection checks apply to every step exactly as they do to a single action |
+| Data passing | `${steps.<id>.output}` in a param is replaced with that step's clipped output; a reference to an unknown step fails that step rather than handing a literal `${…}` to a tool |
+| Approval | A step with `approval: true` runs only if the approver says yes; no approver, a declined answer or an approver that raises all skip the step and its dependents |
+| Failure | A failed step is retried up to `max_retries`, then its dependents are skipped with the reason; independent steps still run |
+| Cancellation | `cancel(reason)` before the run executes nothing, during it stops further steps and retries, and the report says `cancelled` |
+| Agents | `agent_runner(agent, title, params)` is injected; without one an agent step fails with a clear message instead of pretending to run |
+| Decomposition | `decompose(goal, ask, available_tools=…, tool_docs=…)` prompts the local model, extracts the first JSON object, validates it like any plan and refuses tools that are not on the allow-list. Repairs are limited to model output: a `steps.` prefix on a dependency, a copied `tool(param)` signature, and a bare `<id>.output` reference |
+| CLI | `nico plan run` (goal or `--file`, `--dry-run`, `--json`, `--yes`); it builds the tool list itself, installs the gateway, and refuses a plan naming a tool this install does not have or an agent step it cannot run |
+
 ## 15. Mobile access layer (`openjarvis/nico/mobile.py`, `mobile_web.py`)
 
 NICO has no native mobile client. A phone reaches the same assistant through
@@ -499,8 +520,9 @@ gmail|calendar|drive|tasks …` is the Google surface described in §10, and
 §12, and `nico home {setup,status,control,lock}` / `nico shop {search,show}`
 are the home and shopping surfaces described in §13. `nico autonomy
 {add,status,tick,inbox,flush,start}` is the scheduled-autonomy surface
-described in §14. `nico mobile {pair,status,web,whatsapp}` is the phone surface
-described in §15. `nico remote {status,check,devices}` and `nico backup
+described in §14. `nico plan run` (a goal, or `--file`, with `--dry-run` and `--json`) is the
+planning surface described in §14. `nico mobile {pair,status,web,whatsapp}` is
+the phone surface described in §15. `nico remote {status,check,devices}` and `nico backup
 {create,inspect,verify,restore}` are the remote-access and backup surfaces
 described in §16. `nico install {status,apply,uninstall,update}` is the
 provisioning surface described in §19.

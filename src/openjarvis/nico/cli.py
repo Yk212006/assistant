@@ -316,10 +316,282 @@ def main() -> None:
         raise SystemExit(f"NICO configuration error: {exc}") from exc
 
 
+# ---------------------------------------------------------------------------
+# Plan: decompose a goal and run multi-step work
+# ---------------------------------------------------------------------------
+
+#: Tools a plan may name, with the class that implements each. Deliberately a
+#: small, local, low-risk set: anything else has to be added here on purpose
+#: rather than being reachable because a model hallucinated its name. The class
+#: is named so this can re-register a tool instead of depending on the package
+#: import side effect having run in this process.
+PLAN_TOOL_CLASSES = {
+    "think": ("openjarvis.tools.think", "ThinkTool"),
+    "calculator": ("openjarvis.tools.calculator", "CalculatorTool"),
+    "file_read": ("openjarvis.tools.file_read", "FileReadTool"),
+    "memory_manage": ("openjarvis.tools.memory_manage", "MemoryManageTool"),
+    "web_search": ("openjarvis.tools.web_search", "WebSearchTool"),
+}
+PLAN_TOOLS = tuple(PLAN_TOOL_CLASSES)
+
+
+def _ensure_tool(name: str) -> bool:
+    """Return whether *name* is registered, registering it if it is known."""
+    import importlib
+
+    from openjarvis.core.registry import ToolRegistry
+
+    module_name, class_name = PLAN_TOOL_CLASSES[name]
+    try:
+        module = importlib.import_module(module_name)
+    except ImportError:
+        return False
+    if not ToolRegistry.contains(name):
+        ToolRegistry.register_value(name, getattr(module, class_name))
+    return True
+
+
+@click.group("plan")
+def plan() -> None:
+    """Decompose a goal into steps and run them in dependency order."""
+
+
+def _confirm_step(prompt: str) -> bool:
+    """Gateway confirmation prompt for a single tool call."""
+    return bool(click.confirm(prompt, default=False))
+
+
+def _plan_executor(config: Any) -> Any:
+    """A real ToolExecutor with the permission gateway installed."""
+    from openjarvis.core.registry import ToolRegistry
+    from openjarvis.nico.scheduler import resolve_gateway
+    from openjarvis.tools._paths import file_tool_kwargs
+    from openjarvis.tools._stubs import ToolExecutor
+
+    # The planner must not run ungated, so a missing gateway is an error here.
+    resolve_gateway(config)
+    tools = []
+    for name in PLAN_TOOLS:
+        if not _ensure_tool(name):
+            continue
+        kwargs = (
+            file_tool_kwargs(name, config)
+            if name in {"file_read", "file_write"}
+            else {}
+        )
+        try:
+            tools.append(ToolRegistry.create(name, **kwargs))
+        except Exception as exc:  # pragma: no cover - a broken tool install
+            raise click.ClickException(f"Could not build tool {name!r}: {exc}") from exc
+    if not tools:
+        raise click.ClickException("No plan tools are registered on this install.")
+    return ToolExecutor(tools, interactive=True, confirm_callback=_confirm_step)
+
+
+def _tool_dispatch(executor: Any) -> Any:
+    import json as json_module
+    import uuid
+
+    from openjarvis.core.types import ToolCall
+
+    def dispatch(tool_name: str, params: dict) -> Any:
+        call = ToolCall(
+            id=f"plan-{uuid.uuid4().hex[:8]}",
+            name=tool_name,
+            arguments=json_module.dumps(params),
+        )
+        return executor.execute(call)
+
+    return dispatch
+
+
+def _describe_tools(executor: Any) -> str:
+    """One line per tool with its parameter names, for the plan prompt.
+
+    Without this the model invents its own parameter names and every step
+    fails validation inside the tool.
+    """
+    lines = []
+    for spec in sorted(executor.available_tools(), key=lambda item: item.name):
+        if spec.name not in PLAN_TOOLS:
+            continue
+        properties = spec.parameters.get("properties") or {}
+        required = set(spec.parameters.get("required") or ())
+        params = ", ".join(
+            name if name in required else f"{name}?" for name in properties
+        )
+        lines.append(f"- {spec.name}({params})")
+    return "\n".join(lines)
+
+
+def _model_ask(config: Any) -> Any:
+    """A one-shot local-model call used to decompose a goal."""
+
+    def ask(prompt: str) -> str:
+        from openjarvis.core.types import Message, Role
+        from openjarvis.engine import get_engine
+        from openjarvis.intelligence import register_builtin_models
+
+        register_builtin_models()
+        resolved = get_engine(config, None)
+        if resolved is None:
+            raise click.ClickException(
+                "No local engine is available to decompose the goal; start "
+                "Ollama, or pass a plan with --file."
+            )
+        _, engine = resolved
+        # Ollama needs the model explicitly; the identity resolver is what
+        # every other NICO entry point uses, so decomposition agrees with them.
+        from openjarvis.nico.profile import describe_identity
+
+        model = describe_identity(config).get("model", "") or ""
+        if not model:
+            raise click.ClickException(
+                "No local model is configured, so the goal cannot be "
+                "decomposed; set [nico] default_model or pass --file."
+            )
+        result = engine.generate([Message(role=Role.USER, content=prompt)], model=model)
+        content = result.get("content", "") if isinstance(result, dict) else str(result)
+        if not str(content).strip():
+            raise click.ClickException("The local model returned an empty plan.")
+        return str(content)
+
+    return ask
+
+
+def _plan_approver() -> Any:
+    def approve(step: Any) -> bool:
+        click.echo(f"Approval needed: {step.describe()}")
+        for key, value in step.params.items():
+            click.echo(f"  {key}: {value}")
+        return bool(click.confirm("Run this step?", default=False))
+
+    return approve
+
+
+def _print_progress(run: Any, phase: str) -> None:
+    click.echo(f"  {phase:>9} {run.id}", err=True)
+
+
+@plan.command("run")
+@click.argument("goal", nargs=-1)
+@click.option(
+    "--file",
+    "plan_file",
+    type=click.Path(exists=True, dir_okay=False),
+    help="Run this JSON plan instead of decomposing a goal.",
+)
+@click.option("--json", "as_json", is_flag=True, help="Emit JSON instead of text.")
+@click.option(
+    "--dry-run", is_flag=True, help="Print the ordered plan without running it."
+)
+@click.option(
+    "--yes", is_flag=True, help="Approve the plan's own checkpoints without asking."
+)
+@click.pass_context
+def plan_run(
+    ctx: click.Context,
+    goal: tuple[str, ...],
+    plan_file: str,
+    as_json: bool,
+    dry_run: bool,
+    yes: bool,
+) -> None:
+    """Decompose GOAL with the local model, or run the plan in --file.
+
+    Every step is dispatched through the permission gateway, so a tool that
+    needs approval still asks even with ``--yes``; ``--yes`` only answers the
+    planner's own checkpoints.
+    """
+    import json as json_module
+    from pathlib import Path
+
+    from openjarvis.nico.planner import NicoPlanError, Plan, TaskPlanner, decompose
+
+    config = _active_config()
+    executor = _plan_executor(config)
+    available = tuple(sorted(spec.name for spec in executor.available_tools()))
+    try:
+        if plan_file:
+            payload = json_module.loads(Path(plan_file).read_text(encoding="utf-8"))
+            plan = Plan.from_dict(payload)
+        else:
+            text = " ".join(goal).strip()
+            if not text:
+                raise click.ClickException(
+                    "Give a goal to decompose, or pass a plan with --file."
+                )
+            plan = decompose(
+                text,
+                _model_ask(config),
+                available_tools=available,
+                tool_docs=_describe_tools(executor),
+            )
+    except (NicoPlanError, ValueError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    # Refuse a plan this command cannot actually run, instead of discovering it
+    # one failed step at a time.
+    unknown = sorted({step.tool for step in plan.steps if step.tool} - set(available))
+    if unknown:
+        raise click.ClickException(
+            "This install cannot run these tools: " + ", ".join(unknown)
+        )
+    agents = sorted({step.agent for step in plan.steps if step.agent})
+    if agents:
+        raise click.ClickException(
+            "Agent steps run through the managed runtime; `nico plan` runs tool "
+            "steps only: " + ", ".join(agents)
+        )
+
+    ordered = plan.order()
+    if dry_run:
+        if as_json:
+            click.echo(
+                json_module.dumps(
+                    {
+                        "goal": plan.goal,
+                        "steps": [step.describe() for step in ordered],
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            click.echo(f"Plan: {plan.goal}")
+            for index, step in enumerate(ordered, 1):
+                click.echo(f"  {index}. {step.describe()}")
+        return
+
+    planner = TaskPlanner(
+        dispatch=_tool_dispatch(executor),
+        approve=(lambda step: True) if yes else _plan_approver(),
+        # Keep --json machine-readable: progress would interleave with it.
+        on_progress=None if as_json else _print_progress,
+    )
+    try:
+        report = planner.run(plan)
+    except KeyboardInterrupt:  # pragma: no cover - interactive only
+        planner.cancel("interrupted")
+        raise click.ClickException(
+            "Plan interrupted; the remaining steps were not run."
+        ) from None
+
+    if as_json:
+        click.echo(json_module.dumps(report.to_dict(), indent=2))
+    else:
+        for run in report.steps:
+            click.echo(f"[{run.status:>8}] {run.id}: {run.title}")
+            if run.detail:
+                click.echo(f"           {run.detail.splitlines()[0][:200]}")
+        click.echo(report.summary())
+    ctx.exit(0 if report.ok else 1)
+
+
 __all__ = [
     "about",
     "health",
     "main",
     "permissions",
+    "plan",
     "voice",
 ]

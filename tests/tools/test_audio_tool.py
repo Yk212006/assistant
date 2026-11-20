@@ -16,7 +16,9 @@ class TestAudioTranscribeTool:
         assert tool.spec.category == "media"
         assert "file_path" in tool.spec.parameters["properties"]
         assert "file_path" in tool.spec.parameters["required"]
-        assert tool.spec.required_capabilities == ["file:read"]
+        # Canonical capabilities (audio_transcribe declares file:read and
+        # network:fetch in DEFAULT_TOOL_CAPABILITIES) are inherited by ToolSpec.
+        assert tool.spec.required_capabilities == ["file:read", "network:fetch"]
 
     def test_tool_id(self):
         tool = AudioTranscribeTool()

@@ -213,7 +213,9 @@ class TestToolExecutor:
     def test_default_deny_blocks_code_interpreter_without_declared_capability(self):
         policy = _RecordingPolicy()
         tool = CodeInterpreterTool()
-        assert tool.spec.required_capabilities == []
+        # code_interpreter inherits its canonical floor; default-deny must still
+        # reject the call even though the capability is now declared.
+        assert tool.spec.required_capabilities == ["code:execute"]
         executor = ToolExecutor([tool], capability_policy=policy, agent_id="deny-all")
 
         result = executor.execute(

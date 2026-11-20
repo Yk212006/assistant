@@ -211,7 +211,7 @@ def run_health_checks(
     report.checks.append(_check_model_lifecycle(config, model, probe_network, timeout))
     report.checks.append(_check_desktop(config))
 
-    gateway = _gateway_status(config)
+    gateway = _gateway_status(config, facts=facts)
     report.checks.append(gateway)
 
     security = getattr(config, "security", None)
@@ -298,11 +298,46 @@ def _config_dir(config: Any) -> Path:
         return Path.home() / ".openjarvis"
 
 
-def _gateway_status(config: Any) -> HealthCheck:
+def _gateway_status(config: Any, *, facts: Any = None) -> HealthCheck:
+    """Report the permission gateway against the shared NICO status model.
+
+    ``nico.gateway_enabled`` defaults to true, so reading that flag alone
+    reported a missing gateway as a failure even when NICO was disabled or not
+    configured: the gateway was never required in that state, and ``doctor``
+    (correctly) only warned. Whether the gateway is *required* now comes from
+    the same facts ``nico install status`` and ``nico doctor`` use. When it is
+    required, a missing or unreadable gateway still fails closed.
+    """
     from openjarvis.security.permission_gateway import get_default_gateway
 
+    if facts is None:
+        from openjarvis.nico.status import facts_for_config
+
+        facts = facts_for_config(config)
+
+    if not facts.effective_enabled:
+        # No entry point loads NICO for this configuration, so no tool call
+        # needs an approval boundary. Reporting a failure here was the
+        # contradiction the audit found.
+        from openjarvis.nico.status import NOT_CONFIGURED, evaluate_status
+
+        state = evaluate_status(facts).state
+        if state == NOT_CONFIGURED:
+            return HealthCheck(
+                "permission_gateway",
+                SKIPPED,
+                "Skipped: NICO is not configured, so no permission gateway is required",
+                required=False,
+            )
+        return HealthCheck(
+            "permission_gateway",
+            WARN,
+            f"NICO is not active (state: {state}); no permission gateway is required",
+            required=False,
+        )
+
     nico = getattr(config, "nico", None)
-    enabled = bool(getattr(nico, "gateway_enabled", True))
+    enabled = bool(getattr(nico, "gateway_enabled", facts.gateway_enabled))
     if not enabled:
         return HealthCheck(
             "permission_gateway",
@@ -310,19 +345,31 @@ def _gateway_status(config: Any) -> HealthCheck:
             "Permission gateway disabled in config (nico.gateway_enabled=false)",
             required=False,
         )
-    gateway = get_default_gateway()
-    if gateway is None:
+
+    try:
+        gateway = get_default_gateway()
+        if gateway is None:
+            return HealthCheck(
+                "permission_gateway",
+                FAIL,
+                "NICO is active but the permission gateway is not installed in"
+                " this process; tool calls would run without an approval check",
+            )
+        pending = len(gateway.pending())
+        max_risk = gateway.auto_approve_max_risk.label
+    except Exception as exc:
+        # An unreadable gateway is not a working gateway: never upgrade this
+        # to a warning, because enforcement cannot be proven.
         return HealthCheck(
             "permission_gateway",
             FAIL,
-            "Permission gateway is enabled but not installed in this process",
+            f"Permission gateway state could not be read; failing closed: {exc}",
         )
-    pending = len(gateway.pending())
     return HealthCheck(
         "permission_gateway",
         OK,
-        f"Gateway active; auto-approve through "
-        f"{gateway.auto_approve_max_risk.label} risk; {pending} pending approval(s)",
+        f"Gateway active; auto-approve through {max_risk} risk; "
+        f"{pending} pending approval(s)",
     )
 
 

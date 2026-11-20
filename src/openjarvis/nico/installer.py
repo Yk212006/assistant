@@ -333,7 +333,13 @@ class Installer:
 
     # -- checks ------------------------------------------------------------
 
-    def checks(self, *, model: str = "", service: bool = False) -> List[Check]:
+    def checks(
+        self,
+        *,
+        model: str = "",
+        service: bool = False,
+        supervision: Optional[Dict[str, Any]] = None,
+    ) -> List[Check]:
         paths = self._paths
         wanted = model.strip() or self._intelligence_model()
         check_list: List[Check] = []
@@ -469,6 +475,14 @@ class Installer:
             )
         )
 
+        # Registration is not survival: the task or startup entry can exist while
+        # the watchdog is gone or out of restarts, so report the live process.
+        check_list.append(
+            self._supervision_check(
+                self.supervision_status() if supervision is None else supervision
+            )
+        )
+
         if self._platform == "nt":
             check_list.append(self._service_check(required=service))
             check_list.append(
@@ -504,6 +518,70 @@ class Installer:
 
         return check_list
 
+    def supervision_status(self) -> Dict[str, Any]:
+        """Report the detached watchdog without starting or stopping anything."""
+        from openjarvis.nico.recovery import (
+            DEFAULT_BUDGET_WINDOW,
+            DEFAULT_JOURNAL,
+            DEFAULT_MAX_RESTARTS,
+            recent_restarts,
+            watchdog_state,
+        )
+
+        try:
+            state = watchdog_state()
+        except Exception:  # pragma: no cover - damaged state must not break status
+            logger.debug("Could not read the watchdog state", exc_info=True)
+            return {"running": False}
+        if state is None:
+            return {"running": False}
+        window = float(state.get("budget_window", DEFAULT_BUDGET_WINDOW) or 0.0)
+        maximum = int(state.get("max_restarts", DEFAULT_MAX_RESTARTS) or 0)
+        journal = Path(str(state.get("journal") or DEFAULT_JOURNAL))
+        spent = 0
+        if window > 0:
+            try:
+                spent = recent_restarts(journal, window_seconds=window)
+            except OSError:  # pragma: no cover - unreadable journal
+                logger.debug("Could not read the watchdog journal", exc_info=True)
+        return {
+            "running": True,
+            "pid": state.get("pid"),
+            "url": str(state.get("url") or ""),
+            "interval": state.get("interval"),
+            "max_restarts": maximum,
+            "budget_window": window,
+            "restarts_in_window": spent,
+            "journal": str(journal),
+        }
+
+    def _supervision_check(self, supervision: Dict[str, Any]) -> Check:
+        if not supervision.get("running"):
+            return Check(
+                "supervision",
+                "Crash recovery watchdog",
+                "skipped",
+                "not running",
+                "Optional: `nico watchdog start`, or `nico install apply "
+                "--startup` so it starts at logon.",
+            )
+        spent = int(supervision.get("restarts_in_window") or 0)
+        maximum = int(supervision.get("max_restarts") or 0)
+        if not supervision.get("budget_window"):
+            detail = "budget history disabled"
+        elif spent >= maximum:
+            detail = f"restart budget exhausted ({spent}/{maximum})"
+        else:
+            detail = f"{spent} of {maximum} restarts spent"
+        return Check(
+            "supervision",
+            "Crash recovery watchdog",
+            "ok",
+            f"PID {supervision.get('pid')} on "
+            f"{supervision.get('url') or 'unknown URL'}, {detail}",
+            "",
+        )
+
     def _service_check(self, *, required: bool = False) -> Check:
         result = self._run(
             ["schtasks", "/Query", "/TN", self._paths.task_name, "/FO", "LIST"],
@@ -523,7 +601,8 @@ class Installer:
     def status(self, *, model: str = "") -> Dict[str, Any]:
         import openjarvis
 
-        checks = self.checks(model=model)
+        supervision = self.supervision_status()
+        checks = self.checks(model=model, supervision=supervision)
         required = {"python", "uv", "ollama-service", "model", "config", "data"}
         ready = all(
             check.status in {"ok", "skipped"}
@@ -540,6 +619,7 @@ class Installer:
                 False,
             ),
             "startup_installed": self._paths.startup_entry.is_file(),
+            "supervision": supervision,
         }
 
     # -- provisioning ------------------------------------------------------

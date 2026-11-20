@@ -135,6 +135,57 @@ def test_disabled_profile_is_not_reported_as_ready(paths: InstallPaths) -> None:
     assert "[nico] disabled" in by_key["config"]["detail"]
 
 
+def test_status_reports_a_running_watchdog_and_its_spent_budget(
+    paths: InstallPaths, monkeypatch
+) -> None:
+    import openjarvis.nico.recovery as recovery
+
+    journal = paths.data_home / "watchdog.log"
+    monkeypatch.setattr(
+        recovery,
+        "watchdog_state",
+        lambda: {
+            "pid": 4242,
+            "url": "http://127.0.0.1:8787",
+            "interval": 15.0,
+            "max_restarts": 3,
+            "budget_window": 3600.0,
+            "journal": str(journal),
+        },
+    )
+    monkeypatch.setattr(recovery, "recent_restarts", lambda path, **kw: 3)
+
+    payload = make_installer(paths).status()
+
+    assert payload["supervision"]["running"] is True
+    assert payload["supervision"]["pid"] == 4242
+    assert payload["supervision"]["restarts_in_window"] == 3
+    by_key = {item["key"]: item for item in payload["checks"]}
+    assert by_key["supervision"]["status"] == "ok"
+    assert "budget exhausted (3/3)" in by_key["supervision"]["detail"]
+
+
+def test_status_reports_no_watchdog_without_failing_readiness(
+    paths: InstallPaths, monkeypatch
+) -> None:
+    import openjarvis.nico.recovery as recovery
+
+    monkeypatch.setattr(recovery, "watchdog_state", lambda: None)
+    paths.config_path.parent.mkdir(parents=True)
+    paths.config_path.write_text("[nico]\nenabled = true\n", encoding="utf-8")
+    paths.shim.parent.mkdir(parents=True)
+    paths.shim.write_text("shim", encoding="utf-8")
+
+    payload = make_installer(paths, config=enabled_config()).status()
+
+    assert payload["supervision"] == {"running": False}
+    by_key = {item["key"]: item for item in payload["checks"]}
+    assert by_key["supervision"]["status"] == "skipped"
+    assert "watchdog start" in by_key["supervision"]["remedy"]
+    # Supervision is opt-in, so its absence must not flip readiness.
+    assert payload["ready"] is True
+
+
 def test_status_never_runs_a_mutating_command(paths: InstallPaths) -> None:
     runner = FakeRunner()
     make_installer(paths, runner=runner, platform="nt").status()

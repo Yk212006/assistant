@@ -513,6 +513,11 @@ would run is asserted in tests without touching the machine.
   from `OPENJARVIS_HOME`. The shim lives in `<root>/bin`, the service wrapper
   and startup entry are generated from the same `nico watchdog` supervisor
   command so they cannot drift, and both get crash recovery.
+* **Registration is not survival.** `status` also reports the live watchdog
+  process and its spent restart budget (`nico.recovery.watchdog_state`), so a
+  supervisor that died or ran out of restarts is visible without remembering
+  `nico watchdog status`. Supervision is opt-in, so its absence is `skipped`
+  and never flips `ready`.
 * **Opt-in changes.** Writing config/shim is idempotent and refuses to replace
   without `force`. The logon task is a per-user `schtasks` `ONLOGON`/`LIMITED`
   registration (no administrator rights), and the startup entry is a

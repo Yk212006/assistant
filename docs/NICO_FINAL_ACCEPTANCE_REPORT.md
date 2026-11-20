@@ -17,7 +17,7 @@ Measured proof:
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-821 passed, 3 skipped in 72.68s
+823 passed, 3 skipped in 45.46s
 ```
 
 `ruff check` and `ruff format --check` are clean across
@@ -73,7 +73,7 @@ boot and a multi-hour soak still need a reboot window.
 ## Acceptance criteria review
 
 - Original working functionality intact: **yes** — baseline 651 tests still pass
-  inside the 821.
+  inside the 823.
 - Partial features completed or given a real dependency: **yes** — Google,
   GitHub, WhatsApp, HA, shopping, desktop, browser, backups, TLS, RBAC.
 - Missing features implemented or bounded with a verified limitation: **yes** —
@@ -100,7 +100,9 @@ boot and a multi-hour soak still need a reboot window.
   restarted in 20 s with the spent budget carried across watchdog restarts.
   The lighter `--startup` Startup-folder shortcut launches the same
   `nico watchdog` supervisor (Windows `start` wrapper and the posix .desktop
-  entry), so it heals too; cold boot and long soak still not run.
+  entry), so it heals too, and `nico install status` reports the live watchdog
+  with its spent restart budget, so a dead supervisor no longer looks like a
+  healthy install; cold boot and long soak still not run.
 - Dashboard controls real functionality: yes, it reads the same live objects
   and adds no write path.
 - Installer/update: existing tested installer/update paths; clean machine not

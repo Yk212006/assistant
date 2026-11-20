@@ -172,7 +172,7 @@ successfully against real state.
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q
-821 passed, 3 skipped in 72.68s
+823 passed, 3 skipped in 45.46s
 
 ## 9b. Mobile PWA backend — LIVE VERIFIED (web leg)
 
@@ -334,3 +334,22 @@ cover its contents. `install apply --startup` writes the same supervisor
 Windows and into the .desktop `Exec=` line on posix, asserted by
 `test_installer.py`; the entry itself was not executed here because it would
 change the user's logon behaviour.
+
+### Supervision is visible from `install status` — LIVE VERIFIED
+
+Registration is not survival: the task or Startup entry can exist while the
+watchdog is gone or out of restarts, so `install status` now reports the live
+process. Two real invocations on this host:
+
+```
+[skipped] Crash recovery watchdog: not running
+          -> Optional: `nico watchdog start`, or `nico install apply --startup`
+[     ok] Crash recovery watchdog: PID 20176 on http://127.0.0.1:8787,
+          0 of 6 restarts spent
+```
+
+The running case used a separate `OPENJARVIS_HOME` containing a placeholder
+supervisor process and an empty journal, so this install's real state was
+never touched; `--json` carried `supervision` with `running`, `pid`, `url`,
+`interval`, `max_restarts`, `budget_window`, `restarts_in_window` and `journal`.
+Supervision stays opt-in: its absence is `skipped` and never flips `ready`.

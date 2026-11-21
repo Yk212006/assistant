@@ -392,6 +392,7 @@ class TestSessionStateTransitions:
             "logged_out": False,
             "error": False,
             "qr_pending": False,
+            "process": "none",
         }
 
     def test_qr_pending_is_not_a_session_and_is_not_exposed(self):

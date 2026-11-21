@@ -391,6 +391,7 @@ class NicoWhatsApp:
                 "logged_out": False,
                 "error": False,
                 "qr_pending": False,
+                "process": "unknown",
                 "credentials": "unknown",
             }
 
@@ -427,6 +428,9 @@ class NicoWhatsApp:
             "logged_out": bool(detail.get("logged_out", False)),
             "error": bool(detail.get("error", False)),
             "qr_pending": bool(detail.get("qr_pending", False)),
+            # "running" | "exited" | "none" | "unknown": a channel that cannot
+            # report process state is unknown, never assumed to be running.
+            "process": str(detail.get("process") or "unknown"),
             "credentials": self._credentials_state(account),
         }
 

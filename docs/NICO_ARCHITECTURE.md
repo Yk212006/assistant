@@ -413,6 +413,36 @@ process that has actually exited is reaped, its reader thread joined, and only
 then replaced. `disconnect()` terminates the process, joins the reader and
 clears the transient error/QR flags, while an invalidated login stays
 `logged_out` until a real `connected` event clears it.
+
+### Session states and bridge health
+
+| Reading | Meaning | Next step |
+|---|---|---|
+| `connected` | the bridge confirmed an authenticated session | none |
+| `connecting` | the process is alive and the handshake is in progress | wait for the bridge |
+| `bridge-error` | the process is alive but WhatsApp reported an error | the bridge retries with bounded backoff; re-link only if it logged out |
+| `bridge-unavailable` | Node.js or the bridge entry point is missing | install Node.js 22+ |
+| `disconnected` | no bridge process is connected | start a bridge (a send does it) |
+| `auth-invalid` | the login was invalidated or expired | scan the QR code again |
+| `missing` | no login was ever stored | scan the QR code |
+| `unverified` | stored credentials, no observed session | start the bridge |
+| `unknown` | the state cannot be established | inspect the bridge manually |
+
+Status queries are read-only, and they also reconcile a bridge that exited
+without emitting an event: `status()` and `status_detail()` only observe
+`poll()` on the process they already recorded. They never start or restart a
+bridge, never join a thread, and never touch credentials or a QR login. A
+crashed bridge is therefore reported as `disconnected` with
+`"process": "exited"` instead of a stale `connected`, and health/doctor say the
+process exited rather than printing login or Node.js advice. A bridge process
+that is still alive and reported an error keeps `ERROR` plus
+`"process": "running"`: it is retrying on its own, so restarting it — or
+starting a second process — would be wrong.
+
+A late event from a generation that already exited is not a session either: a
+`connected` or `qr` line the dead bridge had already buffered is ignored,
+because no process is left to honour it. Events that explain the exit — an
+error, a logout — are still recorded.
 ## 13. Home and shopping layers
 
 ### Home Assistant (`openjarvis/nico/home_assistant.py`)

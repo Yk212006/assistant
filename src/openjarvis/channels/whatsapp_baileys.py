@@ -101,6 +101,11 @@ class WhatsAppBaileysChannel(BaseChannel):
         self._logged_out: bool = False
         self._bridge_error: bool = False
         self._qr_pending: bool = False
+        # Set when a recorded bridge process is observed to have exited, so a
+        # status snapshot can say "exited" instead of "not connected" after the
+        # reference has been reconciled. Reset by a spawn and by a clean
+        # shutdown, neither of which is a crash.
+        self._last_bridge_exit: bool = False
 
     # -- bridge lifecycle -------------------------------------------------------
 
@@ -214,6 +219,7 @@ class WhatsAppBaileysChannel(BaseChannel):
                 self._stop_event.clear()
                 self._bridge_error = False
                 self._qr_pending = False
+                self._last_bridge_exit = False
                 self._status = ChannelStatus.CONNECTING
 
             process = None
@@ -286,6 +292,7 @@ class WhatsAppBaileysChannel(BaseChannel):
                 self._reader_thread = None
                 self._bridge_error = False
                 self._qr_pending = False
+                self._last_bridge_exit = False
                 self._status = ChannelStatus.DISCONNECTED
 
     def _live_bridge(self) -> Optional[subprocess.Popen]:
@@ -306,24 +313,73 @@ class WhatsAppBaileysChannel(BaseChannel):
                     self._reader_thread = None
             return None
 
-        if process.poll() is None:
+        if self._exit_code(process) is None:
             return process
 
         logger.info(
             "WhatsApp Baileys bridge process exited (pid=%s)",
             getattr(process, "pid", "unknown"),
         )
+        self._mark_bridge_exited(process)
         self._join_reader(thread)
         with self._lock:
-            if self._process is process:
-                self._process = None
             if self._reader_thread is thread:
                 self._reader_thread = None
-            if self._status == ChannelStatus.CONNECTED:
-                # The bridge is gone, so a stale CONNECTED would be a claim
-                # nothing can honour. ERROR is kept: it names the reason.
-                self._status = ChannelStatus.DISCONNECTED
         return None
+
+    @staticmethod
+    def _exit_code(process: Any) -> Optional[int]:
+        """Return a recorded process's exit code, or ``None`` when unknown.
+
+        Only a real integer exit code is treated as evidence that the process
+        ended: a stand-in process that cannot report one is treated as running,
+        because starting a second bridge on an unproven exit is exactly the
+        duplicate this lifecycle guards against.
+        """
+        try:
+            code = process.poll()
+        except Exception:  # noqa: BLE001 - an unreadable process is not evidence
+            return None
+        return code if isinstance(code, int) else None
+
+    def _mark_bridge_exited(self, process: Optional[subprocess.Popen]) -> bool:
+        """Forget one exited bridge generation. Never starts or joins anything.
+
+        A dead process is not a connection: ``CONNECTED`` and ``CONNECTING``
+        are demoted, a pending QR scan stops being actionable, and the process
+        reference is cleared. ``ERROR`` is kept because it names *why* the
+        bridge stopped, and ``logged_out`` is kept because an invalidated login
+        outlives the process that reported it.
+        """
+        with self._lock:
+            if process is None or self._process is not process:
+                return False
+            self._process = None
+            self._last_bridge_exit = True
+            self._qr_pending = False
+            thread = self._reader_thread
+            if thread is not None and not thread.is_alive():
+                # Still running? Keep the reference so the lifecycle path can
+                # join it; dropping a live thread would lose track of it.
+                self._reader_thread = None
+            if self._status in (ChannelStatus.CONNECTED, ChannelStatus.CONNECTING):
+                self._status = ChannelStatus.DISCONNECTED
+            return True
+
+    def _reconcile_status(self) -> None:
+        """Demote a status whose bridge process has already exited.
+
+        Status queries are read-only: this only observes ``poll()`` on the
+        process already recorded -- outside the state lock, since it is a
+        syscall -- and never connects, restarts, joins, opens credentials or
+        starts a login. A live process, including one that reported an error,
+        is left exactly as the bridge described it.
+        """
+        with self._lock:
+            process = self._process
+        if process is None or self._exit_code(process) is None:
+            return
+        self._mark_bridge_exited(process)
 
     @staticmethod
     def _join_reader(thread: Optional[threading.Thread]) -> None:
@@ -368,7 +424,13 @@ class WhatsAppBaileysChannel(BaseChannel):
             return False
 
     def status(self) -> ChannelStatus:
-        """Return the current connection status."""
+        """Return the current connection status.
+
+        Read-only: a bridge process that exited without a ``disconnect`` event
+        is reconciled here, so a crashed bridge is never reported as
+        ``CONNECTED`` or ``CONNECTING``. Nothing is spawned or restarted.
+        """
+        self._reconcile_status()
         with self._lock:
             return self._status
 
@@ -378,17 +440,29 @@ class WhatsAppBaileysChannel(BaseChannel):
         ``connected`` in ``status()`` means the bridge reported an open,
         authenticated session. These extra booleans separate an expired login
         (``logged_out``) from a plain disconnection and from a pending QR
-        login. No message text, JID or credential is ever returned.
+        login. ``process`` separates the two ways a session can be unusable
+        while the status still says ``error``: ``running`` (the bridge is alive
+        and reported an error), ``exited`` (its process is gone) and ``none``
+        (no bridge was started in this process). No message text, JID or
+        credential is ever returned.
         """
+        self._reconcile_status()
         # One lock acquisition: a status read separately from its flags could
         # report a combination the bridge never entered (say ``connected`` with
         # the error flag still set from the previous event).
         with self._lock:
+            if self._process is not None:
+                bridge_process = "running"
+            elif self._last_bridge_exit:
+                bridge_process = "exited"
+            else:
+                bridge_process = "none"
             return {
                 "status": str(getattr(self._status, "value", self._status)),
                 "logged_out": self._logged_out,
                 "error": self._bridge_error,
                 "qr_pending": self._qr_pending,
+                "process": bridge_process,
             }
 
     def list_channels(self) -> List[str]:
@@ -463,6 +537,13 @@ class WhatsAppBaileysChannel(BaseChannel):
                 # ``status_detail()`` reads from others, so a reader must never
                 # observe CONNECTED together with an old logged-out flag.
                 with self._lock:
+                    if self._process is None and self._last_bridge_exit:
+                        # The reader can still drain lines the bridge wrote just
+                        # before it died. That generation is gone, so no process
+                        # is left to honour a session claim: keeping it would be
+                        # exactly the stale CONNECTED the status reconcile removes.
+                        logger.debug("Ignoring a connected event from an exited bridge")
+                        return
                     self._logged_out = False
                     self._bridge_error = False
                     self._qr_pending = False
@@ -474,6 +555,11 @@ class WhatsAppBaileysChannel(BaseChannel):
 
         elif event_type == "qr":
             with self._lock:
+                if self._process is None and self._last_bridge_exit:
+                    # A QR code from a dead generation cannot be scanned, and an
+                    # exited bridge clears ``qr_pending`` for the same reason.
+                    logger.debug("Ignoring a QR event from an exited bridge")
+                    return
                 self._last_qr = event.get("data", "")
                 self._qr_pending = True
             logger.info("WhatsApp QR code received -- scan to authenticate")

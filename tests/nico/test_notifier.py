@@ -48,12 +48,14 @@ class _FakeChannel:
         logged_out: bool = False,
         error: bool = False,
         qr_pending: bool = False,
+        process: str = "none",
     ) -> None:
         self.connected = connected
         self.accepts = accepts
         self.logged_out = logged_out
         self.error = error
         self.qr_pending = qr_pending
+        self.process = process
         self.sent: list[tuple[str, str, dict]] = []
 
     def status(self) -> ChannelStatus:
@@ -66,6 +68,7 @@ class _FakeChannel:
             "logged_out": self.logged_out,
             "error": self.error,
             "qr_pending": self.qr_pending,
+            "process": self.process,
         }
 
     def connect(self) -> None:
@@ -520,6 +523,60 @@ def test_a_missing_bridge_is_reported_as_unavailable(tmp_path, monkeypatch):
 
     assert description["session"] == "bridge-unavailable"
     assert "Node.js" in description["session_detail"]
+
+
+class _CrashedProcess:
+    """A bridge process that has already exited on its own."""
+
+    pid = 4242
+
+    def poll(self) -> int:
+        return 1
+
+
+def test_an_exited_bridge_process_is_reported_as_exited_not_connected(
+    tmp_path, monkeypatch
+):
+    from openjarvis.channels._stubs import ChannelStatus
+    from openjarvis.channels.whatsapp_baileys import WhatsAppBaileysChannel
+
+    _bridge_present(monkeypatch)
+    config = _assistant_config(tmp_path)
+    auth = tmp_path / "nico"
+    auth.mkdir()
+    (auth / "creds.json").write_text("{}", encoding="utf-8")
+    channel = WhatsAppBaileysChannel(auth_dir=str(auth))
+    # The bridge had reported a session, then its process died with no event.
+    channel._process = _CrashedProcess()
+    channel._status = ChannelStatus.CONNECTED
+    service = _real_service(config, channel)
+    service.channel_for("nico")
+
+    description = WhatsAppNotifier(config, service=service).describe()
+
+    assert description["session"] == "disconnected"
+    assert description["bridge_process"] == "exited"
+    assert "process exited" in description["session_detail"]
+    assert "connected" not in description["session_detail"]
+    assert CONTACT not in json.dumps(description)
+
+
+def test_a_live_bridge_error_is_not_reported_as_a_missing_runtime(
+    tmp_path, monkeypatch
+):
+    _bridge_present(monkeypatch)
+    config = _assistant_config(tmp_path)
+    channel = _FakeChannel(connected=False, error=True, process="running")
+    service = _real_service(config, channel)
+    service.channel_for("nico")
+
+    description = WhatsAppNotifier(config, service=service).describe()
+
+    assert description["session"] == "bridge-error"
+    assert description["bridge_process"] == "running"
+    assert "running" in description["session_detail"]
+    # A live bridge is not a missing runtime.
+    assert "Node.js" not in description["session_detail"]
 
 
 def test_an_uninspectable_session_is_unknown_not_connected():

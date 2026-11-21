@@ -922,3 +922,128 @@ def test_scheduler_status_exposes_delivery_state(store, gateway):
     assert report["delivery"]["statuses"]["retrying"] == 1
     assert "bridge offline" in report["delivery"]["last_error"]["last_error"]
     assert report["pending_notifications"] == 1
+
+
+# ---------------------------------------------------------------------------
+# A dead bridge process is not a live error and not a pending login
+# ---------------------------------------------------------------------------
+
+
+class _CrashedBridge:
+    """A dead bridge process: ``poll()`` already reports an exit code."""
+
+    pid = 5151
+
+    def poll(self) -> int:
+        return 1
+
+
+class _LiveBridge:
+    """A running bridge process."""
+
+    pid = 5152
+
+    def poll(self) -> None:
+        return None
+
+
+def _bridge_config(tmp_path, *, process, status):
+    from openjarvis.channels.whatsapp_baileys import WhatsAppBaileysChannel
+    from openjarvis.nico.whatsapp import NicoWhatsApp
+
+    config = _config(whatsapp_enabled=True, whatsapp_allowlist="15551234567")
+    config.nico.enabled = True
+    config.security.audit_log_path = str(tmp_path / "audit.db")
+    auth = tmp_path / "auth"
+    auth.mkdir(exist_ok=True)
+    (auth / "creds.json").write_text("{}", encoding="utf-8")
+    config.nico.whatsapp_accounts = [
+        {"id": "nico", "auth_dir": str(auth), "role": "assistant"}
+    ]
+    channel = WhatsAppBaileysChannel(auth_dir=str(auth))
+    channel._process = process
+    channel._status = status
+    service = NicoWhatsApp(
+        config.nico,
+        config.channel.whatsapp_baileys,
+        channel_factory=lambda account: channel,
+    )
+    service.channel_for("nico")
+    return config, channel, service
+
+
+def _use_service(monkeypatch, service) -> None:
+    from openjarvis.nico import notifier as notifier_module
+
+    monkeypatch.setattr(
+        "openjarvis.nico.notifier.notifier_status",
+        lambda cfg: notifier_module.WhatsAppNotifier(cfg, service=service).describe(),
+    )
+    monkeypatch.setattr(
+        "openjarvis.nico.runtime.runtime_status",
+        lambda: {
+            "active": False,
+            "scheduler_running": False,
+            "error": "",
+            "notifier": {},
+        },
+    )
+
+
+def test_health_and_doctor_report_an_exited_bridge_as_a_crash(tmp_path, monkeypatch):
+    from openjarvis.cli import doctor_cmd
+    from openjarvis.nico.notifier import (
+        DELIVERY_SESSION_DISCONNECTED,
+        evaluate_delivery,
+    )
+
+    monkeypatch.setattr("openjarvis.nico.identity.is_nico_identity", lambda: False)
+    monkeypatch.setattr("openjarvis.nico.notifier._bridge_installed", lambda: True)
+    config, channel, service = _bridge_config(
+        tmp_path, process=_CrashedBridge(), status=ChannelStatus.CONNECTED
+    )
+    _use_service(monkeypatch, service)
+
+    health = _notifications_check(config)
+    doctor = doctor_cmd._check_nico_notifications(config)
+
+    # The stale CONNECTED is reconciled by the status query itself.
+    assert channel.status_detail()["process"] == "exited"
+    assert health.status == WARN
+    assert doctor.status == "warn"
+    assert doctor.message == health.detail
+    assert "process exited" in health.detail
+
+    view = evaluate_delivery(config)
+    assert view["state"] == DELIVERY_SESSION_DISCONNECTED
+    assert "process exited" in view["message"]
+    # A crash is neither a missing runtime nor a login that needs a QR scan.
+    assert "Node.js" not in view["message"]
+    assert "never restarts a bridge" in view["details"]
+
+
+def test_health_reports_a_live_bridge_error_without_node_advice(tmp_path, monkeypatch):
+    from openjarvis.cli import doctor_cmd
+    from openjarvis.nico.notifier import DELIVERY_BRIDGE_ERROR, evaluate_delivery
+
+    monkeypatch.setattr("openjarvis.nico.identity.is_nico_identity", lambda: False)
+    monkeypatch.setattr("openjarvis.nico.notifier._bridge_installed", lambda: True)
+    config, channel, service = _bridge_config(
+        tmp_path, process=_LiveBridge(), status=ChannelStatus.CONNECTED
+    )
+    channel._handle_bridge_event({"type": "error", "message": "Send failed"})
+    _use_service(monkeypatch, service)
+
+    health = _notifications_check(config)
+    doctor = doctor_cmd._check_nico_notifications(config)
+
+    assert channel.status_detail()["process"] == "running"
+    assert channel.status_detail()["status"] == "error"
+    assert doctor.message == health.detail
+
+    view = evaluate_delivery(config)
+    assert view["state"] == DELIVERY_BRIDGE_ERROR
+    assert "running" in view["message"]
+    assert "Node.js" not in view["message"]
+    assert "Node.js" not in view["details"]
+    assert "retries" in view["details"]

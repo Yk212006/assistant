@@ -140,7 +140,7 @@ def _bridge_installed() -> bool:
     return shutil.which("node") is not None
 
 
-def _session_state(service: Any, account: Any) -> Tuple[str, str]:
+def _session_state(service: Any, account: Any) -> Tuple[str, str, str]:
     """Return ``(state, detail)`` for one account's WhatsApp session.
 
     Only read-only evidence is used, in order of strength:
@@ -153,54 +153,94 @@ def _session_state(service: Any, account: Any) -> Tuple[str, str]:
       That is reported as ``unverified`` — never as authenticated, because a
       file on disk proves nothing about a live session.
 
-    ``detail`` is a short, log-safe sentence. No credential content, QR data or
+    ``detail`` is a short, log-safe sentence. The third value is the bridge
+    process fact (``running``, ``exited``, ``none`` or empty when the channel
+    cannot report it), which separates a live bridge that reported an error
+    from a bridge whose process is gone. No credential content, QR data or
     phone number is ever included.
     """
     account_id = str(getattr(account, "id", "") or "")
     inspect = getattr(service, "account_session", None)
     if not callable(inspect):
-        return SESSION_UNKNOWN, "the WhatsApp service exposes no session state"
+        return SESSION_UNKNOWN, "the WhatsApp service exposes no session state", ""
     try:
         info = dict(inspect(account_id) or {})
     except Exception:  # noqa: BLE001 - unreadable is unknown, never "working"
         info = {}
     if not info.get("known"):
-        return SESSION_UNKNOWN, "that WhatsApp account could not be inspected"
+        return SESSION_UNKNOWN, "that WhatsApp account could not be inspected", ""
 
+    process = str(info.get("process") or "")
     if not _bridge_installed():
         return (
             SESSION_BRIDGE_UNAVAILABLE,
             "the WhatsApp bridge is not installed (Node.js was not found)",
+            process,
         )
 
     if info.get("logged_out"):
         return (
             SESSION_AUTH_INVALID,
             "that account's WhatsApp login was invalidated or has expired",
+            process,
         )
 
     status = str(info.get("status") or "")
     if status == _CHANNEL_CONNECTED:
-        return SESSION_CONNECTED, "the WhatsApp bridge reports an open session"
+        return (
+            SESSION_CONNECTED,
+            "the WhatsApp bridge reports an open session",
+            process,
+        )
     if info.get("error") or status == _CHANNEL_ERROR:
-        return SESSION_BRIDGE_ERROR, "the WhatsApp bridge reported an error"
+        # A reported error says the WhatsApp connection failed. Whether the
+        # bridge process is still alive is a separate fact: one is retrying on
+        # its own, the other has to be started again.
+        if process == "exited":
+            return (
+                SESSION_BRIDGE_ERROR,
+                "the WhatsApp bridge reported an error and its process has exited",
+                process,
+            )
+        return (
+            SESSION_BRIDGE_ERROR,
+            "the bridge process is running but WhatsApp reported an error",
+            process,
+        )
     if status == _CHANNEL_CONNECTING:
-        return SESSION_CONNECTING, "the WhatsApp bridge is still starting"
+        return SESSION_CONNECTING, "the WhatsApp bridge is still starting", process
 
     credentials = str(info.get("credentials") or "unknown")
     if credentials == "missing":
         # A channel object exists as soon as one is requested, and it starts
         # disconnected: an account that never stored a login is "missing",
         # not a dropped connection, so the QR step is the actionable one.
-        return SESSION_NO_CREDENTIALS, "that account has no stored WhatsApp login"
+        return (
+            SESSION_NO_CREDENTIALS,
+            "that account has no stored WhatsApp login",
+            process,
+        )
     if status == _CHANNEL_DISCONNECTED:
-        return SESSION_DISCONNECTED, "the WhatsApp bridge is not connected"
+        if process == "exited":
+            # A crash, not a pending login: the stored login is still valid and
+            # starting the bridge again is what recovers it.
+            return (
+                SESSION_DISCONNECTED,
+                "the WhatsApp bridge process exited without a verified connection",
+                process,
+            )
+        return SESSION_DISCONNECTED, "the WhatsApp bridge is not connected", process
     if credentials == "present":
         return (
             SESSION_UNVERIFIED,
             "credentials are present but the connection is unverified",
+            process,
         )
-    return SESSION_UNKNOWN, "the WhatsApp session state could not be determined"
+    return (
+        SESSION_UNKNOWN,
+        "the WhatsApp session state could not be determined",
+        process,
+    )
 
 
 class WhatsAppNotifier:
@@ -348,6 +388,7 @@ class WhatsAppNotifier:
             "recipient": "",
             "session": SESSION_UNKNOWN,
             "session_detail": "",
+            "bridge_process": "",
             "reason": "",
             "supports_receipts": self.supports_receipts,
         }
@@ -356,7 +397,7 @@ class WhatsAppNotifier:
         except Exception as exc:
             description["reason"] = str(exc) or type(exc).__name__
             return description
-        session, session_detail = _session_state(self.service, account)
+        session, session_detail, bridge_process = _session_state(self.service, account)
         description.update(
             {
                 "configured": True,
@@ -365,6 +406,7 @@ class WhatsAppNotifier:
                 "recipient": _mask(digits),
                 "session": session,
                 "session_detail": session_detail,
+                "bridge_process": bridge_process,
             }
         )
         return description
@@ -488,6 +530,7 @@ DELIVERY_SESSION_DISCONNECTED = "session-disconnected"
 DELIVERY_SESSION_UNKNOWN = "session-unknown"
 DELIVERY_AUTH_INVALID = "auth-invalid"
 DELIVERY_BRIDGE_UNAVAILABLE = "bridge-unavailable"
+DELIVERY_BRIDGE_ERROR = "bridge-error"
 
 #: What the operator can do about a session that cannot deliver. NICO never
 #: starts a login itself, so the remedy always names the human step.
@@ -499,6 +542,22 @@ _REMEDY_LOGIN = (
 _REMEDY_BRIDGE = (
     "Install Node.js 22+ so the WhatsApp bridge can run; notifications stay"
     " queued until a session exists."
+)
+#: A live bridge that reported an error is not a missing runtime, so it gets
+#: its own remedy instead of "install Node.js".
+_REMEDY_BRIDGE_ERROR = (
+    "The bridge process is running but its WhatsApp connection failed; the"
+    " bridge retries on its own with bounded backoff. If it logged the account"
+    " out, re-link that account by running a send through it and scanning the"
+    " QR code it prints; held notifications stay queued."
+)
+#: A bridge whose process exited is not a pending login: the stored login is
+#: still valid, and NICO never restarts a bridge from a health check.
+_REMEDY_BRIDGE_EXITED = (
+    "The bridge process exited. NICO never restarts a bridge from a health or"
+    " status check; the next send (or an explicit bridge start) starts a new"
+    " process and reuses the account's stored login. Held notifications stay"
+    " queued."
 )
 
 
@@ -518,17 +577,25 @@ def _unusable_session(
             f"Unavailable: {route} has an invalid or expired WhatsApp login",
             _REMEDY_LOGIN,
         )
-    if session in {SESSION_BRIDGE_UNAVAILABLE, SESSION_BRIDGE_ERROR}:
+    if session == SESSION_BRIDGE_ERROR:
+        reason = detail or "the WhatsApp bridge reported an error"
+        return (
+            DELIVERY_BRIDGE_ERROR,
+            f"Unavailable: {route}; {reason}",
+            _REMEDY_BRIDGE_ERROR,
+        )
+    if session == SESSION_BRIDGE_UNAVAILABLE:
         return (
             DELIVERY_BRIDGE_UNAVAILABLE,
             f"Unavailable: {route}; {detail or 'the WhatsApp bridge is unavailable'}",
             _REMEDY_BRIDGE,
         )
     if session in {SESSION_DISCONNECTED, SESSION_CONNECTING}:
+        exited = str(info.get("bridge_process") or "") == "exited"
         return (
             DELIVERY_SESSION_DISCONNECTED,
             f"Unavailable: {route}; {detail or 'the WhatsApp bridge is not connected'}",
-            _REMEDY_LOGIN,
+            _REMEDY_BRIDGE_EXITED if exited else _REMEDY_LOGIN,
         )
     if session == SESSION_NO_CREDENTIALS:
         return (
@@ -689,6 +756,7 @@ def evaluate_delivery(
 __all__ = [
     "DELIVERED",
     "DELIVERY_AUTH_INVALID",
+    "DELIVERY_BRIDGE_ERROR",
     "DELIVERY_BRIDGE_UNAVAILABLE",
     "DELIVERY_NO_SESSION",
     "DELIVERY_SESSION_DISCONNECTED",

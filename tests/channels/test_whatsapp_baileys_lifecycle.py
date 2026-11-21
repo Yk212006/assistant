@@ -325,6 +325,7 @@ def test_a_clean_shutdown_terminates_the_process_and_clears_transient_state(brid
         "logged_out": False,
         "error": False,
         "qr_pending": False,
+        "process": "none",
     }
 
 
@@ -435,6 +436,154 @@ def test_an_unknown_status_from_the_snapshot_keeps_account_session_consistent(
 
     assert session["status"] == "connected"
     assert session["logged_out"] is False
+
+
+# ---------------------------------------------------------------------------
+# Status accuracy after an unexpected bridge exit
+# ---------------------------------------------------------------------------
+
+
+def test_a_process_that_exits_without_an_event_is_not_reported_connected(bridge):
+    channel, spawned = bridge
+    channel.connect()
+    channel._handle_bridge_event(CONNECTED)
+
+    # The bridge dies: no `disconnect` event, no error, nothing on stdout.
+    spawned[0].crash()
+
+    # A status query -- not a reconnect -- has to notice.
+    assert channel.status() == ChannelStatus.DISCONNECTED
+    detail = channel.status_detail()
+    assert detail["status"] == "disconnected"
+    assert detail["process"] == "exited"
+    assert detail["error"] is False
+    assert channel._process is None
+
+
+def test_a_buffered_event_from_an_exited_generation_cannot_reinstate_connected(
+    bridge,
+):
+    """A line the bridge wrote before dying is not a session after it died."""
+    channel, spawned = bridge
+    channel.connect()
+    spawned[0].crash()
+    # Confirming the exit demotes the status and clears the process reference.
+    assert channel.status_detail()["process"] == "exited"
+
+    # The reader thread can still drain whatever the dead bridge buffered.
+    channel._handle_bridge_event(CONNECTED)
+    channel._handle_bridge_event({"type": "qr", "data": "2@stale"})
+
+    detail = channel.status_detail()
+    assert detail["status"] == "disconnected"
+    assert detail["process"] == "exited"
+    assert detail["qr_pending"] is False
+    assert channel.status() == ChannelStatus.DISCONNECTED
+
+    # Why the generation ended is still recorded: a logout outlives its process.
+    channel._handle_bridge_event(LOGGED_OUT)
+    assert channel.status_detail()["logged_out"] is True
+
+    # A new generation may claim a session again.
+    channel.connect()
+    channel._handle_bridge_event(CONNECTED)
+    assert channel.status() == ChannelStatus.CONNECTED
+    assert channel.status_detail()["process"] == "running"
+
+
+def test_an_exiting_bridge_is_no_longer_reported_connecting(bridge):
+    channel, spawned = bridge
+    channel.connect()
+    assert channel.status() == ChannelStatus.CONNECTING
+
+    spawned[0].crash()
+
+    assert channel.status_detail()["status"] == "disconnected"
+    assert channel.status_detail()["process"] == "exited"
+
+
+def test_a_process_that_exits_while_never_connected_reports_none(bridge):
+    channel, _ = bridge
+
+    # No bridge was ever started: nothing is claimed about a process.
+    assert channel.status_detail()["process"] == "none"
+
+
+def test_status_queries_never_restart_the_bridge(bridge):
+    channel, spawned = bridge
+    channel.connect()
+    spawned[0].crash()
+
+    for _ in range(5):
+        assert channel.status() == ChannelStatus.DISCONNECTED
+        assert channel.status_detail()["process"] == "exited"
+
+    # Inspecting status is read-only: only an explicit connect() restarts.
+    assert len(spawned) == 1
+    channel.connect()
+    assert len(spawned) == 2
+    assert channel.status() == ChannelStatus.CONNECTING
+
+
+def test_a_live_bridge_reporting_an_error_is_not_a_dead_process(bridge):
+    channel, spawned = bridge
+    channel.connect()
+    channel._handle_bridge_event(CONNECTED)
+    channel._handle_bridge_event(ERROR)
+
+    detail = channel.status_detail()
+    assert detail["status"] == "error"
+    assert detail["process"] == "running"
+    assert detail["error"] is True
+    # A reported error is a bridge fact, never evidence that the process died.
+    assert spawned[0].poll() is None
+    assert channel._process is spawned[0]
+
+    # When that same process later exits, the error is still named but the
+    # process is no longer claimed to be running.
+    spawned[0].crash()
+    detail = channel.status_detail()
+    assert detail["status"] == "error"
+    assert detail["process"] == "exited"
+    assert channel._process is None
+
+
+def test_a_logout_survives_status_queries_after_the_process_exited(bridge):
+    channel, spawned = bridge
+    channel.connect()
+    channel._handle_bridge_event(DISCONNECTED)
+    channel._handle_bridge_event(LOGGED_OUT)
+    spawned[0].crash()
+
+    detail = channel.status_detail()
+    assert detail["logged_out"] is True
+    assert detail["process"] == "exited"
+
+    # A restart does not re-authenticate the account.
+    channel.connect()
+    assert channel.status_detail()["logged_out"] is True
+    channel._handle_bridge_event(CONNECTED)
+    assert channel.status_detail()["logged_out"] is False
+
+
+def test_reconciling_an_exited_bridge_keeps_reader_cleanup_safe(bridge):
+    channel, spawned = bridge
+    channel.connect()
+    channel._handle_bridge_event(CONNECTED)
+    reader = _reader(channel)
+    spawned[0].crash()
+
+    # The query reconciles without blocking on the reader thread.
+    assert channel.status_detail()["process"] == "exited"
+    assert channel._process is None
+    assert channel._reader_thread in (None, reader)
+
+    # The next connect() joins that generation and starts exactly one bridge.
+    channel.connect()
+    assert not reader.is_alive()
+    assert len(spawned) == 2
+    assert _reader(channel).is_alive()
+    assert _reader(channel) is not reader
 
 
 class _NicoConfig:

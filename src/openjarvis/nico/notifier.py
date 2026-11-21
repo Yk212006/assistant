@@ -22,10 +22,16 @@ an authenticated session comes from ``jarvis whatsapp`` (QR login) only.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import shutil
+import sqlite3
 from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, Optional, Tuple
+
+from openjarvis.channels.whatsapp_safety import mask_contact, sanitize
 
 logger = logging.getLogger("openjarvis.nico.notifier")
 
@@ -33,7 +39,7 @@ logger = logging.getLogger("openjarvis.nico.notifier")
 #: final guard so a long title plus body cannot exceed the channel limit.
 MAX_NOTIFICATION_CHARS = 2000
 
-#: A send the bridge accepted. It is not proof that the recipient received it.
+#: A send the bridge acknowledged. It is not proof that the recipient read it.
 SENT = "sent"
 #: Delivery the provider explicitly confirmed (only when a receipt is exposed).
 DELIVERED = "delivered"
@@ -41,6 +47,21 @@ DELIVERED = "delivered"
 UNAVAILABLE = "unavailable"
 #: A permanent refusal (contact not allow-listed, invalid content): do not retry.
 FAILED = "failed"
+#: The message may or may not have been delivered: the bridge never answered.
+#: Retrying blindly can duplicate it, so it is held for a human decision.
+UNCERTAIN = "uncertain"
+#: The permission gateway requires an operator decision before this is sent.
+APPROVAL_REQUIRED = "approval-required"
+
+#: The gateway agent id used for scheduled outbound notifications. It is part
+#: of the approval fingerprint, so it must be stable across retries.
+NICO_NOTIFIER_AGENT = "nico.notifier"
+
+#: The capability the scheduled path declares to the gateway. It is the same
+#: capability the manual `whatsapp_send` tool declares, so both paths classify
+#: identically (`channel:send` is high risk) instead of one silently running
+#: under a weaker tier.
+_WHATSAPP_SEND_SPEC = SimpleNamespace(required_capabilities=["channel:send"])
 
 _OK_STATUSES = frozenset({SENT, DELIVERED})
 
@@ -72,6 +93,8 @@ class DeliveryOutcome:
     detail: str = ""
     message_id: str = ""
     retryable: bool = False
+    #: Set when the action needs an operator decision before it can run.
+    approval_id: str = ""
     #: No channel exists yet (not enabled, no account, no allow-listed
     #: contact, no gateway): the notification stays pending without consuming
     #: a delivery attempt, so configuring the channel later still delivers it.
@@ -89,6 +112,7 @@ class DeliveryOutcome:
             "message_id": self.message_id,
             "retryable": self.retryable,
             "deferred": self.deferred,
+            "approval_id": self.approval_id,
         }
 
 
@@ -192,6 +216,19 @@ def _session_state(service: Any, account: Any) -> Tuple[str, str, str]:
             "the WhatsApp bridge reports an open session",
             process,
         )
+    if info.get("shared_state") == _CHANNEL_CONNECTED and not info.get(
+        "shared_logged_out"
+    ):
+        # A bridge owned by *another* process (normally `jarvis serve`)
+        # publishes its coarse state next to the auth directory. That file is
+        # only readable while its owner is alive and heart-beating, so trusting
+        # it is what lets a separate `jarvis health` answer honestly about a
+        # server it does not own without starting a bridge of its own.
+        return (
+            SESSION_CONNECTED,
+            "the serving process's WhatsApp bridge reports an open session",
+            process or "external",
+        )
     if info.get("error") or status == _CHANNEL_ERROR:
         # A reported error says the WhatsApp connection failed. Whether the
         # bridge process is still alive is a separate fact: one is retrying on
@@ -249,6 +286,8 @@ class WhatsAppNotifier:
     channel = "whatsapp"
     #: The Baileys bridge acknowledges a send; it does not expose receipts.
     supports_receipts = False
+    #: The scheduler passes the notification's idempotency key through.
+    supports_client_id = True
 
     def __init__(
         self,
@@ -413,21 +452,77 @@ class WhatsAppNotifier:
 
     # -- delivery ------------------------------------------------------------
 
-    def __call__(self, title: Any, body: Any) -> DeliveryOutcome:
+    def __call__(
+        self,
+        title: Any,
+        body: Any,
+        *,
+        client_id: str = "",
+    ) -> DeliveryOutcome:
         """Deliver one scheduler notification (the scheduler interface)."""
-        return self.send_text(compose(title, body))
+        return self.send_text(compose(title, body), client_id=client_id)
 
-    def send_text(self, text: str) -> DeliveryOutcome:
+    @staticmethod
+    def _authorization_params(
+        account_id: str, digits: str, text: str
+    ) -> Dict[str, Any]:
+        """Return the audited, identifier-free view of one outbound action.
+
+        The gateway persists this preview in its approval request and in the
+        audit log, so it must contain neither the recipient's number nor the
+        message body. A digest keeps the approval fingerprint bound to the
+        exact message without copying the message into either record.
+        """
+        return {
+            "account": account_id,
+            "recipient": mask_contact(digits),
+            "message_digest": hashlib.sha256(text.encode("utf-8")).hexdigest()[:32],
+            "chars": len(text),
+        }
+
+    def _service_send(
+        self, account_id: str, digits: str, text: str, client_id: str
+    ) -> Any:
+        """Call the WhatsApp service, passing the idempotency key when supported."""
+        if client_id and getattr(self.service, "supports_client_id", False):
+            return self.service.send(account_id, digits, text, client_id=client_id)
+        return self.service.send(account_id, digits, text)
+
+    @staticmethod
+    def _record(
+        gateway: Any,
+        params: Dict[str, Any],
+        *,
+        success: bool,
+        detail: str,
+    ) -> None:
+        """Audit what the authorized send actually did. Never raises."""
+        record = getattr(gateway, "record_outcome", None)
+        if not callable(record):
+            return
+        try:
+            record(
+                "whatsapp_send",
+                params,
+                agent_id=NICO_NOTIFIER_AGENT,
+                success=success,
+                detail=detail,
+            )
+        except Exception:  # noqa: BLE001 - audit failure must not lose a send
+            logger.debug("Could not record the delivery outcome", exc_info=True)
+
+    def send_text(self, text: str, *, client_id: str = "") -> DeliveryOutcome:
         """Send one message to the routed contact; never raises."""
         from openjarvis.nico.whatsapp import (
             NicoWhatsAppError,
             WhatsAppNotAllowedError,
             WhatsAppNotConfiguredError,
             WhatsAppUnavailableError,
+            WhatsAppUncertainError,
         )
 
         try:
-            account_id, digits, _account = self._route()
+            account_id, digits, account = self._route()
         except WhatsAppNotConfiguredError as exc:
             return DeliveryOutcome(UNAVAILABLE, str(exc), retryable=True, deferred=True)
         except WhatsAppNotAllowedError as exc:
@@ -455,13 +550,75 @@ class WhatsAppNotifier:
                 deferred=True,
             )
 
+        # A session that is *known* broken cannot deliver, so asking the
+        # operator to approve it would be pointless noise. Only observed
+        # negative signals short-circuit here; an unverified session still goes
+        # through authorization and the send attempt, where the bridge decides.
+        session, session_detail, _bridge_process = _session_state(self.service, account)
+        if session in {SESSION_AUTH_INVALID, SESSION_BRIDGE_ERROR}:
+            return DeliveryOutcome(
+                UNAVAILABLE,
+                f"WhatsApp is not connected: {session_detail or session}",
+                retryable=True,
+            )
+
+        # An unattended scheduled send is a real outbound action, so it goes
+        # through the same per-action authorization as the manual
+        # `whatsapp_send` tool. A gateway object merely existing is not enough:
+        # without this call the scheduled path would bypass capability risk,
+        # RBAC, approval and audit entirely.
+        params = self._authorization_params(account_id, digits, text)
+        decision = None
         try:
-            result = self.service.send(account_id, digits, text)
+            decision = gateway.authorize_tool_call(
+                "whatsapp_send",
+                params,
+                agent_id=NICO_NOTIFIER_AGENT,
+                spec=_WHATSAPP_SEND_SPEC,
+            )
+        except Exception as exc:  # noqa: BLE001 - an unreadable decision is a denial
+            logger.error("Notification authorization failed: %s", type(exc).__name__)
+        if decision is None or not bool(getattr(decision, "allowed", False)):
+            approval_id = str(getattr(decision, "approval_id", "") or "")
+            if bool(getattr(decision, "requires_approval", False)):
+                logger.info(
+                    "WhatsApp notification to %s is waiting for approval %s",
+                    mask_contact(digits),
+                    approval_id or "?",
+                )
+                return DeliveryOutcome(
+                    APPROVAL_REQUIRED,
+                    "the permission gateway requires an operator decision",
+                    retryable=True,
+                    approval_id=approval_id,
+                )
+            reason = str(getattr(decision, "reason", "") or "authorization denied")
+            logger.warning(
+                "WhatsApp notification to %s was not authorized: %s",
+                mask_contact(digits),
+                sanitize(reason),
+            )
+            return DeliveryOutcome(
+                FAILED,
+                f"the permission gateway denied the notification: {sanitize(reason)}",
+                retryable=False,
+            )
+
+        try:
+            result = self._service_send(account_id, digits, text, client_id)
+        except WhatsAppUncertainError as exc:
+            # The bridge never answered. The message may already have been
+            # delivered, so this is not a failure to retry blindly.
+            self._record(gateway, params, success=False, detail="uncertain")
+            return DeliveryOutcome(UNCERTAIN, sanitize(exc), retryable=False)
         except WhatsAppUnavailableError as exc:
-            return DeliveryOutcome(UNAVAILABLE, str(exc), retryable=True)
+            self._record(gateway, params, success=False, detail="unavailable")
+            return DeliveryOutcome(UNAVAILABLE, sanitize(exc), retryable=True)
         except WhatsAppNotAllowedError as exc:
+            self._record(gateway, params, success=False, detail="not-allowed")
             return DeliveryOutcome(FAILED, str(exc), retryable=False)
         except NicoWhatsAppError as exc:
+            self._record(gateway, params, success=False, detail="refused")
             return DeliveryOutcome(FAILED, str(exc), retryable=False)
         except Exception as exc:  # noqa: BLE001 - a provider fault is retryable
             logger.warning(
@@ -469,6 +626,7 @@ class WhatsAppNotifier:
                 type(exc).__name__,
                 account_id,
             )
+            self._record(gateway, params, success=False, detail="provider-fault")
             return DeliveryOutcome(
                 UNAVAILABLE, f"unexpected {type(exc).__name__}", retryable=True
             )
@@ -478,19 +636,28 @@ class WhatsAppNotifier:
         if isinstance(result, dict):
             message_id = str(result.get("message_id") or result.get("id") or "")
             confirmed = bool(result.get("delivered"))
+            if str(result.get("status") or "") == UNCERTAIN:
+                self._record(gateway, params, success=False, detail="uncertain")
+                return DeliveryOutcome(
+                    UNCERTAIN,
+                    "the WhatsApp bridge did not acknowledge the message",
+                    retryable=False,
+                )
         if confirmed:
             logger.info(
                 "WhatsApp notification confirmed delivered to %s via %s",
                 _mask(digits),
                 account_id,
             )
+            self._record(gateway, params, success=True, detail="delivered")
             return DeliveryOutcome(DELIVERED, "provider confirmed delivery", message_id)
         logger.info(
-            "WhatsApp notification accepted by the bridge for %s via %s",
+            "WhatsApp notification acknowledged by the bridge for %s via %s",
             _mask(digits),
             account_id,
         )
-        return DeliveryOutcome(SENT, "accepted by the WhatsApp bridge", message_id)
+        self._record(gateway, params, success=True, detail="sent")
+        return DeliveryOutcome(SENT, "acknowledged by the WhatsApp bridge", message_id)
 
 
 def build_notifier(config: Any) -> Optional[Any]:
@@ -502,6 +669,79 @@ def build_notifier(config: Any) -> Optional[Any]:
     if config is None:
         return None
     return WhatsAppNotifier(config)
+
+
+def notification_queue_summary(
+    config: Any,
+    *,
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Return a read-only summary of the notification queue.
+
+    Coefficients only: counts per state, the earliest next retry and a
+    sanitized error classification. Message text, recipients and JIDs are never
+    read, so this is safe for ``jarvis health --json`` and ``jarvis doctor``.
+
+    The database is opened with ``mode=ro`` and only when the file already
+    exists: a diagnostic must not create state, and an installation that never
+    scheduled anything has no queue to report.
+    """
+    path = db_path
+    if not path:
+        try:
+            from openjarvis.nico.scheduler import scheduler_db_path
+
+            path = scheduler_db_path(config)
+        except Exception:  # noqa: BLE001 - diagnostics never raise
+            return {}
+    candidate = Path(str(path)).expanduser()
+    if not candidate.is_file():
+        return {}
+    query = (
+        "SELECT status, COUNT(*) AS total, MIN(next_attempt_at) AS next_retry"
+        " FROM deferred_notifications GROUP BY status"
+    )
+    connection = None
+    try:
+        connection = sqlite3.connect(
+            f"file:{candidate.as_posix()}?mode=ro", uri=True, timeout=1.0
+        )
+        rows = connection.execute(query).fetchall()
+        last = connection.execute(
+            "SELECT last_error FROM deferred_notifications"
+            " WHERE last_error != '' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    except Exception:  # noqa: BLE001 - an unreadable queue is simply unreported
+        return {}
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:  # pragma: no cover - closing is best effort
+                pass
+
+    counts: Dict[str, int] = {}
+    next_retry: Optional[str] = None
+    for status, total, retry in rows:
+        counts[str(status)] = int(total)
+        if status in {"pending", "retrying", "pending_approval"} and retry:
+            text = str(retry)
+            if next_retry is None or text < next_retry:
+                next_retry = text
+    attention = sum(counts.get(key, 0) for key in ("uncertain", "failed"))
+    return {
+        "counts": counts,
+        "pending": counts.get("pending", 0),
+        "awaiting_approval": counts.get("pending_approval", 0),
+        "retrying": counts.get("retrying", 0),
+        "uncertain": counts.get("uncertain", 0),
+        "failed": counts.get("failed", 0),
+        "sent": counts.get("sent", 0),
+        "delivered": counts.get("delivered", 0),
+        "needs_attention": attention,
+        "next_retry_at": next_retry,
+        "last_error": sanitize(last[0]) if last and last[0] else "",
+    }
 
 
 def notifier_status(config: Any) -> Dict[str, Any]:
@@ -663,7 +903,12 @@ def evaluate_delivery(
         "details": "",
         "notifier": info,
         "runtime": live,
+        "queue": {},
     }
+    if facts.effective_enabled:
+        # Only read the queue when delivery is actually required: a plain
+        # installation has no scheduler and nothing to report.
+        view["queue"] = notification_queue_summary(config)
 
     if not facts.effective_enabled:
         state = evaluate_status(facts).state
@@ -754,6 +999,7 @@ def evaluate_delivery(
 
 
 __all__ = [
+    "APPROVAL_REQUIRED",
     "DELIVERED",
     "DELIVERY_AUTH_INVALID",
     "DELIVERY_BRIDGE_ERROR",
@@ -770,6 +1016,7 @@ __all__ = [
     "DeliveryOutcome",
     "FAILED",
     "MAX_NOTIFICATION_CHARS",
+    "NICO_NOTIFIER_AGENT",
     "SENT",
     "SESSION_AUTH_INVALID",
     "SESSION_BRIDGE_ERROR",
@@ -781,10 +1028,12 @@ __all__ = [
     "SESSION_UNKNOWN",
     "SESSION_UNVERIFIED",
     "UNAVAILABLE",
+    "UNCERTAIN",
     "WhatsAppNotifier",
     "_as_outcome",
     "build_notifier",
     "compose",
     "evaluate_delivery",
+    "notification_queue_summary",
     "notifier_status",
 ]

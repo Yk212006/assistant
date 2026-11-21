@@ -87,6 +87,23 @@ jobs:
       - name: Build Rust extension
         run: uv run maturin develop --manifest-path rust/crates/openjarvis-python/Cargo.toml
 
+      - name: Set up Node for the WhatsApp bridge
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: src/openjarvis/channels/whatsapp_baileys_bridge/package-lock.json
+
+      # The registry/protocol tests load the compiled dist/ modules. Building
+      # here keeps them from skipping silently in the pytest run below.
+      - name: Build the WhatsApp bridge
+        working-directory: src/openjarvis/channels/whatsapp_baileys_bridge
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          test -f dist/send_registry.js
+          test -f dist/protocol_input.js
+
       - name: Run tests
         # COVERAGE_CORE=sysmon uses CPython 3.12's sys.monitoring backend,
         # which is dramatically cheaper than the default C trace function.

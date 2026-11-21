@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import queue
 import threading
 from io import StringIO
+from types import SimpleNamespace
+from typing import Any, Dict
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -97,7 +100,11 @@ class TestConnectDisconnect:
 
         with (
             patch("shutil.which", return_value="/usr/bin/node"),
-            patch("subprocess.run"),  # npm install
+            # npm install succeeds; the bridge still has to be spawned.
+            patch(
+                "subprocess.run",
+                return_value=SimpleNamespace(returncode=0, stderr="", stdout=""),
+            ),
             patch("subprocess.Popen", return_value=mock_proc) as mock_popen,
         ):
             # Pretend node_modules already exists to skip npm install.
@@ -143,39 +150,151 @@ class TestConnectDisconnect:
 # ---------------------------------------------------------------------------
 
 
+class _BridgeLineSource:
+    """A queue-backed stdout: lines arrive on demand, EOF ends the reader."""
+
+    def __init__(self) -> None:
+        self._lines: "queue.Queue[Any]" = queue.Queue()
+        self._closed = threading.Event()
+
+    def push(self, event: Dict[str, Any]) -> None:
+        self._lines.put(json.dumps(event) + "\n")
+
+    def close(self) -> None:
+        self._closed.set()
+        self._lines.put(None)
+
+    def __iter__(self) -> "_BridgeLineSource":
+        return self
+
+    def __next__(self) -> str:
+        while True:
+            try:
+                item = self._lines.get(timeout=0.02)
+            except queue.Empty:
+                if self._closed.is_set():
+                    raise StopIteration
+                continue
+            if item is None:
+                raise StopIteration
+            return item
+
+
+class _AnsweringStdin:
+    """stdin stand-in that answers a send with its correlated acknowledgement."""
+
+    def __init__(self, source: _BridgeLineSource, *, ack: bool = True) -> None:
+        self._source = source
+        self._ack = ack
+        self.writes: list[str] = []
+
+    def write(self, line: str) -> None:
+        self.writes.append(line)
+        payload = json.loads(line)
+        if payload.get("type") != "send":
+            return
+        if self._ack:
+            self._source.push(
+                {
+                    "type": "send_ack",
+                    "client_id": payload["client_id"],
+                    "message_id": "wamid.test",
+                }
+            )
+        else:
+            self._source.push(
+                {
+                    "type": "send_nack",
+                    "client_id": payload["client_id"],
+                    "code": "not-connected",
+                    "message": "socket closed",
+                }
+            )
+
+    def flush(self) -> None:
+        return None
+
+
+class _AnsweringProcess:
+    """A fake bridge that is alive and answers only what it is told to."""
+
+    def __init__(self, *, ack: bool = True) -> None:
+        self.pid = 4321
+        self.stdout = _BridgeLineSource()
+        self.stdin = _AnsweringStdin(self.stdout, ack=ack)
+        self.stderr = StringIO()
+        self.returncode: int | None = None
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def terminate(self) -> None:
+        self.returncode = 0
+        self.stdout.close()
+
+    def wait(self, timeout: float | None = None) -> int | None:
+        return self.returncode
+
+
+def _answering_channel(bus: EventBus | None = None, *, ack: bool = True):
+    """A connected channel with a running reader over an answering bridge."""
+    channel = WhatsAppBaileysChannel(bus=bus)
+    process = _AnsweringProcess(ack=ack)
+    channel._process = process
+    channel._status = ChannelStatus.CONNECTED
+    channel._generation = 1
+    reader = threading.Thread(
+        target=channel._reader_loop, args=(1,), name="test-reader", daemon=True
+    )
+    channel._reader_thread = reader
+    reader.start()
+    return channel, process
+
+
 class TestSend:
-    def test_send_writes_json_to_stdin(self):
-        ch = WhatsAppBaileysChannel()
-        mock_proc = MagicMock()
-        mock_proc.stdin = MagicMock()
-        ch._process = mock_proc
-        ch._status = ChannelStatus.CONNECTED
+    def test_send_writes_a_correlated_command(self):
+        ch, process = _answering_channel()
+        try:
+            result = ch.send("123456@s.whatsapp.net", "Hello!")
+            assert result is True
 
-        result = ch.send("123456@s.whatsapp.net", "Hello!")
-        assert result is True
-
-        written = mock_proc.stdin.write.call_args[0][0]
-        payload = json.loads(written.strip())
-        assert payload["type"] == "send"
-        assert payload["jid"] == "123456@s.whatsapp.net"
-        assert payload["text"] == "Hello!"
+            payload = json.loads(process.stdin.writes[0].strip())
+            assert payload["type"] == "send"
+            assert payload["jid"] == "123456@s.whatsapp.net"
+            assert payload["text"] == "Hello!"
+            # The correlation id is what makes an acknowledgement unambiguous.
+            assert payload["client_id"]
+        finally:
+            ch.disconnect()
 
     def test_send_fails_when_not_connected(self):
         ch = WhatsAppBaileysChannel()
         result = ch.send("123456@s.whatsapp.net", "Hello!")
         assert result is False
 
-    def test_send_publishes_event(self):
+    def test_send_publishes_event_only_after_an_acknowledgement(self):
         bus = EventBus(record_history=True)
-        ch = WhatsAppBaileysChannel(bus=bus)
-        mock_proc = MagicMock()
-        mock_proc.stdin = MagicMock()
-        ch._process = mock_proc
-        ch._status = ChannelStatus.CONNECTED
-
-        ch.send("123@s.whatsapp.net", "Hi!")
+        ch, _ = _answering_channel(bus)
+        try:
+            ch.send("123@s.whatsapp.net", "Hi!")
+        finally:
+            ch.disconnect()
         event_types = [e.event_type for e in bus.history]
         assert EventType.CHANNEL_MESSAGE_SENT in event_types
+
+    def test_a_negative_acknowledgement_is_not_a_send(self):
+        bus = EventBus(record_history=True)
+        ch, _ = _answering_channel(bus, ack=False)
+        try:
+            result = ch.send_detailed("123@s.whatsapp.net", "Hi!")
+        finally:
+            ch.disconnect()
+        assert result.ok is False
+        assert result.status == "failed"
+        assert result.code == "not-connected"
+        assert EventType.CHANNEL_MESSAGE_SENT not in [
+            event.event_type for event in bus.history
+        ]
 
 
 # ---------------------------------------------------------------------------

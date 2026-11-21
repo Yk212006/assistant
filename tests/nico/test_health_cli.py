@@ -234,8 +234,11 @@ def test_health_json_is_stable(tmp_path):
     assert payload["ok"] is True, payload["checks"]
     assert payload["state"] == "not-configured"
     assert isinstance(payload["checks"], list)
-    # Configuration facts are shared with `nico install status` (D1).
-    assert {"ok", "state", "config", "summary", "checks"} == set(payload)
+    # Configuration facts are shared with `nico install status` (D1); `queue`
+    # carries the counts-only notification summary added with approval and
+    # uncertain delivery states.
+    assert {"ok", "state", "config", "summary", "queue", "checks"} == set(payload)
+    assert payload["queue"] == {}
     # `_local_config` never applied the profile, so the object says disabled.
     assert payload["config"]["profile_enabled"] is False
     assert {c["name"]: c["status"] for c in payload["checks"]}[

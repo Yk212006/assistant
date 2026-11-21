@@ -43,6 +43,9 @@ class HealthReport:
     config: Dict[str, Any] = field(default_factory=dict)
     #: The configuration-derived state (not-configured/disabled/failed/ready).
     state: str = ""
+    #: Counts-only summary of the held notification queue, when NICO is active.
+    #: Never contains message text, recipients or JIDs.
+    queue: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def failed(self) -> List[HealthCheck]:
@@ -64,6 +67,7 @@ class HealthReport:
             "state": self.state,
             "config": dict(self.config),
             "summary": self.summary(),
+            "queue": dict(self.queue),
             "checks": [check.to_dict() for check in self.checks],
         }
 
@@ -125,6 +129,15 @@ def run_health_checks(
     facts = facts_for_config(config)
     report.config = facts.to_dict()
     report.state = evaluate_status(facts).state
+    if facts.effective_enabled:
+        # Counts only, and only when delivery is actually required. Reading the
+        # queue is a diagnostics query: it never creates the database.
+        from openjarvis.nico.notifier import notification_queue_summary
+
+        try:
+            report.queue = notification_queue_summary(config)
+        except Exception:  # noqa: BLE001 - diagnostics never fail the report
+            report.queue = {}
 
     report.checks.append(_config_status(facts))
 

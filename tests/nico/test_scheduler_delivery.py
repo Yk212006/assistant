@@ -400,6 +400,47 @@ def test_a_recoverable_failure_never_loses_the_notification(store, gateway):
     assert len(recorder.calls) == 2
 
 
+class _ClientIdRecorder:
+    """Notifier double that records the idempotency key of every attempt."""
+
+    channel = "whatsapp"
+    supports_client_id = True
+
+    def __init__(self, outcomes=()):
+        self.outcomes = list(outcomes)
+        self.client_ids: list[str] = []
+
+    def __call__(self, title, body, *, client_id=""):
+        self.client_ids.append(client_id)
+        return self.outcomes.pop(0)
+
+
+def test_a_retryable_nack_is_retried_with_the_persisted_client_id(store, gateway):
+    """A failed attempt must not make the key unusable for the retry."""
+    recorder = _ClientIdRecorder(
+        [
+            DeliveryOutcome(UNAVAILABLE, "not-connected", retryable=True),
+            DeliveryOutcome(SENT, message_id="wamid.2"),
+        ]
+    )
+    scheduler = _scheduler(store, recorder, gateway=gateway, retry_base_seconds=1)
+    _insert(store)
+
+    scheduler.tick()
+    row = store.get_notification(1)
+    assert row["status"] == "retrying"
+    key = row["client_id"]
+    assert key
+
+    assert len(scheduler.deliver_due(now=NOW + timedelta(seconds=2))) == 1
+    row = store.get_notification(1)
+    assert row["status"] == "sent"
+    assert row["attempts"] == 2
+    # The same key on both attempts: the bridge can dedupe the success and
+    # treat the failure as an attempt, not as a permanent answer.
+    assert recorder.client_ids == [key, key]
+
+
 def test_an_unconfigured_channel_defers_without_consuming_attempts(store, gateway):
     class _Unconfigured:
         channel = "whatsapp"
@@ -783,6 +824,65 @@ def test_health_is_ok_when_the_bridge_reports_a_connected_session(
     assert check.status == OK
     assert "session verified" in check.detail
     assert "scheduler running" in check.detail
+
+
+def test_health_says_when_the_scheduler_is_not_running_here(tmp_path, monkeypatch):
+    from openjarvis.channels._stubs import ChannelStatus
+    from openjarvis.nico import notifier as notifier_module
+    from openjarvis.nico.notifier import DELIVERY_SCHEDULER_STOPPED, evaluate_delivery
+    from openjarvis.nico.whatsapp import NicoWhatsApp
+
+    monkeypatch.setattr("openjarvis.nico.notifier._bridge_installed", lambda: True)
+    config = _config(whatsapp_enabled=True, whatsapp_allowlist="15551234567")
+    config.nico.enabled = True
+    config.security.audit_log_path = str(tmp_path / "audit.db")
+    config.nico.whatsapp_accounts = [
+        {"id": "nico", "auth_dir": str(tmp_path / "auth"), "role": "assistant"}
+    ]
+
+    class _ConnectedChannel:
+        def status(self) -> ChannelStatus:
+            return ChannelStatus.CONNECTED
+
+        def status_detail(self) -> dict:
+            return {
+                "status": "connected",
+                "logged_out": False,
+                "error": False,
+                "qr_pending": False,
+            }
+
+    channel = _ConnectedChannel()
+    service = NicoWhatsApp(
+        config.nico,
+        config.channel.whatsapp_baileys,
+        channel_factory=lambda account: channel,
+    )
+    service.channel_for("nico")
+    monkeypatch.setattr(
+        "openjarvis.nico.notifier.notifier_status",
+        lambda cfg: notifier_module.WhatsAppNotifier(cfg, service=service).describe(),
+    )
+    monkeypatch.setattr(
+        "openjarvis.nico.runtime.runtime_status",
+        lambda: {
+            "active": True,
+            "scheduler_running": False,
+            "error": "",
+            "notifier": {},
+        },
+    )
+
+    check = _notifications_check(config)
+    view = evaluate_delivery(config)
+
+    # The session is real but nothing delivers it: say exactly that rather than
+    # claiming delivery works in a process that has no scheduler.
+    assert check.status == WARN
+    assert "not running in this process" in check.detail
+    assert "scheduler running" not in check.detail
+    assert view["state"] == DELIVERY_SCHEDULER_STOPPED
+    assert "jarvis serve" in view["details"]
 
 
 def test_health_and_doctor_report_a_personal_account_identically(tmp_path, monkeypatch):

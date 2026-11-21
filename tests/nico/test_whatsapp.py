@@ -292,6 +292,10 @@ def test_send_connects_once_and_reports_the_target() -> None:
         "contact": "15551234567",
         "jid": "15551234567@s.whatsapp.net",
         "chars": 5,
+        # A send is reported as sent only after the bridge acknowledged it, and
+        # the provider id is empty when the bridge reported none.
+        "status": "sent",
+        "message_id": "",
     }
 
 

@@ -111,3 +111,42 @@ on this Windows host. No third-party penetration test was performed.
    the reviewed diff and the listed tests.
 6. Live account compromise scenarios (revoked Google token mid-flight,
    WhatsApp session hijack) could not be exercised without accounts.
+
+## 8. WhatsApp notification delivery boundary
+
+Scheduled NICO notifications used to check only that a permission gateway
+*object* existed and then called the send service directly. That skipped the
+per-action capability mapping, RBAC, approval and audit that the manual
+`whatsapp_send` tool goes through — a HIGH-risk outbound action running outside
+the boundary.
+
+Delivery now calls `gateway.authorize_tool_call("whatsapp_send", …)` with the
+canonical `channel:send` capability before any bridge work, under a stable agent
+id (`nico.notifier`) so an approval fingerprint survives a retry.
+
+| Property | Control |
+|---|---|
+| Risk classification | `TOOL_RISK["whatsapp_send"] = high`, plus the declared `channel:send` capability |
+| Pre-authorized context | `auto_approve_max_risk >= high`; every decision is still audited |
+| Otherwise | an approval request is persisted, the notification waits in `pending_approval`, and no bridge call happens |
+| Retry budget | waiting for approval does not consume an attempt |
+| Denials | revoked scope, RBAC refusal, expired approval and a missing gateway all fail closed; no send |
+| Audit | the decision (`allow` / `deny` / `approval-required`) and the outcome (`tool-result-success` / `-failure`) are recorded in the Merkle-chained log |
+| Identifier safety | authorization parameters carry the account, a masked recipient (`***67`) and a message digest — never the number or the text |
+
+Account-role isolation is unchanged and still enforced twice: the notifier
+resolves only an enabled `role="assistant"` account (never falling back to a
+personal one), and a `role="user"` account is refused even when named
+explicitly.
+
+Log and record safety: every channel log line passes through
+`whatsapp_safety.sanitize`, which strips JIDs, phone-number runs and long
+tokens while keeping the diagnostic shape of provider errors. The bridge
+sanitizes its own error text before emitting it. Recipients are reported as
+`***NN`. Tests assert that `15551234567@s.whatsapp.net` never appears in a log,
+a status payload, an approval preview or a queue summary.
+
+Cross-process ownership adds one more control: a second process cannot bridge
+the same auth directory, so a CLI invocation cannot invalidate the serving
+session. Ownership records contain a pid, a start-time token and a random
+token — never credentials, a QR payload or message data.

@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 from openjarvis.channels._stubs import ChannelStatus
+from openjarvis.channels.bridge_ownership import describe_owner, read_bridge_status
+from openjarvis.channels.whatsapp_safety import mask_contact, sanitize
 from openjarvis.core.paths import get_config_dir
 
 logger = logging.getLogger("openjarvis.nico.whatsapp")
@@ -50,6 +52,16 @@ class WhatsAppNotAllowedError(NicoWhatsAppError):
 
 class WhatsAppUnavailableError(NicoWhatsAppError):
     """Raised when the bridge is not connected or refuses a send."""
+
+
+class WhatsAppUncertainError(WhatsAppUnavailableError):
+    """Raised when a send may or may not have reached the recipient.
+
+    The bridge accepted the command but its acknowledgement never arrived. The
+    message may already be delivered, so this is *not* a plain failure: retrying
+    it blindly can duplicate a notification, and treating it as success claims
+    delivery nobody observed. Callers must record it as uncertain.
+    """
 
 
 def _field(item: Any, name: str, default: Any = None) -> Any:
@@ -168,6 +180,9 @@ class InboundWhatsAppMessage:
 
 class NicoWhatsApp:
     """Dual-account WhatsApp routing with allow-list enforcement."""
+
+    #: ``send`` accepts the caller's idempotency key for one logical message.
+    supports_client_id = True
 
     def __init__(
         self,
@@ -335,6 +350,9 @@ class NicoWhatsApp:
         for account in self._accounts:
             channel = self._channels.get(account.id)
             status = channel.status() if channel is not None else None
+            # Read-only session facts, including a bridge owned by another
+            # process (normally `jarvis serve`). Nothing here starts a bridge.
+            session = self.account_session(account.id)
             accounts.append(
                 {
                     "id": account.id,
@@ -342,6 +360,10 @@ class NicoWhatsApp:
                     "display_name": account.display_name,
                     "enabled": account.enabled,
                     "connected": status == ChannelStatus.CONNECTED,
+                    "session": session.get("status", ""),
+                    "process": session.get("process", "unknown"),
+                    "bridge_owner": session.get("owner", {}),
+                    "shared_state": session.get("shared_state", ""),
                 }
             )
         return {
@@ -419,6 +441,14 @@ class NicoWhatsApp:
                 value = None
             status = str(getattr(value, "value", value) or "")
 
+        # A bridge owned by a *different* process (normally `jarvis serve`)
+        # publishes coarse state next to the auth directory. Reading it is what
+        # lets a health check answer for the serving process without starting a
+        # bridge of its own. It is fail-closed: a stale, corrupt or dead-owner
+        # file reads as nothing at all.
+        shared = read_bridge_status(account.auth_dir)
+        owner = describe_owner(account.auth_dir)
+
         return {
             "account": account.id,
             "known": True,
@@ -432,6 +462,10 @@ class NicoWhatsApp:
             # report process state is unknown, never assumed to be running.
             "process": str(detail.get("process") or "unknown"),
             "credentials": self._credentials_state(account),
+            "owner": owner,
+            "shared_state": str(shared.get("state") or ""),
+            "shared_age_seconds": shared.get("age_seconds"),
+            "shared_logged_out": bool(shared.get("logged_out")),
         }
 
     # -- outbound ----------------------------------------------------------
@@ -441,14 +475,24 @@ class NicoWhatsApp:
         account_id: Any,
         contact: Any,
         message: Any,
+        *,
+        client_id: str = "",
     ) -> Dict[str, Any]:
-        """Send one message to an allow-listed contact through one account."""
+        """Send one message to an allow-listed contact through one account.
+
+        Success means the bridge *acknowledged* the send. An unanswered send
+        raises :class:`WhatsAppUncertainError` instead of either claiming
+        success nobody observed or asserting a failure that may not have
+        happened. ``client_id`` is the caller's idempotency key for this logical
+        message; the bridge deduplicates a repeated id within its lifetime.
+        """
         self._ensure_enabled()
         account = self._account(account_id)
         digits = normalize_contact(contact)
         if digits not in self._allowlist:
             raise WhatsAppNotAllowedError(
-                f"WhatsApp contact {digits} is not in nico.whatsapp_allowlist."
+                f"WhatsApp contact {mask_contact(digits)} is not in"
+                " nico.whatsapp_allowlist."
             )
         text = _clean_message(message)
 
@@ -466,21 +510,55 @@ class NicoWhatsApp:
                 f"WhatsApp account {account.id!r} is not connected. Complete the "
                 "WhatsApp bridge login for that account first."
             )
-        if not channel.send(
+
+        metadata: Dict[str, Any] = {"account": account.id, "source": "nico"}
+        if client_id:
+            metadata["client_id"] = str(client_id)
+
+        message_id = ""
+        detailed = getattr(channel, "send_detailed", None)
+        if callable(detailed):
+            outcome = detailed(
+                contact_jid(digits),
+                text,
+                conversation_id="",
+                metadata=metadata,
+            )
+            if not outcome.ok:
+                code = str(outcome.code or "send-failed")
+                if str(outcome.status) == "uncertain":
+                    raise WhatsAppUncertainError(
+                        f"WhatsApp account {account.id!r} did not acknowledge"
+                        f" the message ({code}); it may or may not have been"
+                        " delivered, so it is not retried automatically."
+                    )
+                raise WhatsAppUnavailableError(
+                    f"WhatsApp account {account.id!r} refused the message"
+                    f" ({code}: {sanitize(outcome.detail) or 'no detail'})."
+                )
+            message_id = str(outcome.message_id or "")
+        elif not channel.send(
             contact_jid(digits),
             text,
             conversation_id="",
-            metadata={"account": account.id, "source": "nico"},
+            metadata=metadata,
         ):
             raise WhatsAppUnavailableError(
                 f"WhatsApp account {account.id!r} refused the message."
             )
-        logger.info("WhatsApp message sent from %s to %s", account.id, digits)
+
+        logger.info(
+            "WhatsApp message sent from %s to %s",
+            account.id,
+            mask_contact(digits),
+        )
         return {
             "account": account.id,
             "contact": digits,
             "jid": contact_jid(digits),
             "chars": len(text),
+            "status": "sent",
+            "message_id": message_id,
         }
 
     # -- inbound -----------------------------------------------------------
@@ -625,6 +703,7 @@ __all__ = [
     "WhatsAppAccount",
     "WhatsAppNotAllowedError",
     "WhatsAppNotConfiguredError",
+    "WhatsAppUncertainError",
     "WhatsAppUnavailableError",
     "contact_jid",
     "is_group_jid",

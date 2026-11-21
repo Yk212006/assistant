@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
@@ -494,7 +495,12 @@ class NicoTaskScheduler(TaskScheduler):
         send it. A provider *acceptance* is stored as ``sent``; only an explicit
         receipt is stored as ``delivered``.
         """
-        from openjarvis.nico.notifier import DELIVERED, _as_outcome
+        from openjarvis.nico.notifier import (
+            APPROVAL_REQUIRED,
+            DELIVERED,
+            UNCERTAIN,
+            _as_outcome,
+        )
 
         moment = moment or self._clock()
         now_iso = _utc_iso(moment)
@@ -513,18 +519,36 @@ class NicoTaskScheduler(TaskScheduler):
 
         with self._lock:
             claimed = self._store.claim_notification(
-                notification_id, now_iso, respect_backoff=not force
+                notification_id,
+                now_iso,
+                respect_backoff=not force,
+                allow_uncertain=force,
             )
             row = self._store.get_notification(notification_id) if claimed else None
         if not claimed:
             return False
 
         attempts = int((row or {}).get("attempts") or 1)
+        # The idempotency key is persisted *before* transmission. A retry of the
+        # same notification (after a crash, a restart or an ambiguous timeout)
+        # then reuses it, so the bridge can recognise the repeat instead of
+        # delivering a duplicate.
+        client_id = str((row or {}).get("client_id") or "").strip()
+        if not client_id:
+            client_id = f"nico-{notification_id}-{uuid.uuid4().hex[:16]}"
+            with self._lock:
+                self._store.set_notification_client_id(notification_id, client_id)
+
         if self._notifier is None:
             outcome = _as_outcome(False)
         else:
             try:
-                outcome = _as_outcome(self._notifier(title, body))
+                if getattr(self._notifier, "supports_client_id", False):
+                    outcome = _as_outcome(
+                        self._notifier(title, body, client_id=client_id)
+                    )
+                else:
+                    outcome = _as_outcome(self._notifier(title, body))
             except Exception as exc:  # noqa: BLE001 - a fault is retried, not lost
                 logger.error(
                     "Notification %s notifier raised %s",
@@ -541,7 +565,10 @@ class NicoTaskScheduler(TaskScheduler):
                     )
                 else:
                     self._store.mark_notification_sent(
-                        notification_id, now_iso, outcome.message_id
+                        notification_id,
+                        now_iso,
+                        outcome.message_id,
+                        ack_at=now_iso,
                     )
             logger.info(
                 "Notification %s %s via %s",
@@ -550,6 +577,41 @@ class NicoTaskScheduler(TaskScheduler):
                 self._delivery_route()["channel"],
             )
             return True
+
+        if outcome.status == APPROVAL_REQUIRED:
+            # A high-risk send needs an operator decision. Keep the notification
+            # and stop here: it is not a delivery attempt, so waiting must not
+            # consume the retry budget.
+            with self._lock:
+                self._store.mark_notification_awaiting_approval(
+                    notification_id,
+                    outcome.approval_id,
+                    outcome.detail or "waiting for approval",
+                    next_attempt_at=_utc_iso(
+                        moment + timedelta(seconds=DEFERRED_RETRY_SECONDS)
+                    ),
+                )
+            logger.info(
+                "Notification %s is waiting for approval %s",
+                notification_id,
+                outcome.approval_id or "?",
+            )
+            return False
+
+        if outcome.status == UNCERTAIN:
+            # The bridge never acknowledged. The message may already have been
+            # delivered, so it is held for inspection rather than retried.
+            with self._lock:
+                self._store.mark_notification_uncertain(
+                    notification_id,
+                    outcome.detail or "the send was not acknowledged",
+                    at=now_iso,
+                )
+            logger.warning(
+                "Notification %s has an uncertain outcome and is held, not retried",
+                notification_id,
+            )
+            return False
 
         if outcome.deferred:
             with self._lock:

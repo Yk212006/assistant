@@ -62,6 +62,15 @@ _NOTIFICATION_COLUMNS: Dict[str, str] = {
     "last_error": "TEXT NOT NULL DEFAULT ''",
     "provider_message_id": "TEXT NOT NULL DEFAULT ''",
     "sent_at": "TEXT",
+    # Idempotency key persisted *before* transmission, so a retry of the same
+    # notification occurrence reuses it and the bridge can recognise the repeat.
+    "client_id": "TEXT NOT NULL DEFAULT ''",
+    # The gateway approval that gated this send, when one was required.
+    "approval_id": "TEXT NOT NULL DEFAULT ''",
+    "auth_decision": "TEXT NOT NULL DEFAULT ''",
+    # When the bridge acknowledged the send (distinct from provider delivery).
+    "ack_at": "TEXT",
+    "uncertain_at": "TEXT",
 }
 
 _CREATE_NOTIFICATION_DEDUPE_INDEX = """\
@@ -70,13 +79,21 @@ CREATE UNIQUE INDEX IF NOT EXISTS deferred_notifications_dedupe
     WHERE dedupe_key IS NOT NULL;
 """
 
-#: Delivery states that still need the scheduler's attention.
+#: Delivery states that still need the scheduler's attention. ``uncertain``
+#: is included deliberately: a send whose acknowledgement was lost may or may
+#: not have arrived, so the row must stay visible instead of disappearing into
+#: an assumed success or an assumed failure.
 PENDING_NOTIFICATION_STATUSES = (
     "pending",
     "sending",
     "retrying",
     "pending_approval",
+    "uncertain",
 )
+
+#: States a send may be claimed from. ``pending_approval`` is claimable once its
+#: backoff elapses so a granted approval can release the held notification.
+_CLAIMABLE_NOTIFICATION_STATUSES = ("pending", "retrying", "pending_approval")
 
 _INSERT_TASK = """\
 INSERT OR REPLACE INTO scheduled_tasks
@@ -271,7 +288,8 @@ class SchedulerStore:
         """Return notifications whose release time and backoff have elapsed."""
         rows = self._conn.execute(
             "SELECT * FROM deferred_notifications "
-            "WHERE delivered_at IS NULL AND status IN ('pending', 'retrying') "
+            "WHERE delivered_at IS NULL "
+            "AND status IN ('pending', 'retrying', 'pending_approval') "
             "AND deliver_after <= ? "
             "AND (next_attempt_at IS NULL OR next_attempt_at <= ?) "
             "ORDER BY id ASC",
@@ -285,19 +303,29 @@ class SchedulerStore:
         now_iso: str,
         *,
         respect_backoff: bool = True,
+        allow_uncertain: bool = False,
     ) -> bool:
         """Atomically take ownership of one send; ``False`` if already owned.
 
         Two scheduler cycles (or two processes) can observe the same due row;
         only the one whose conditional UPDATE matches may send it.
+
+        ``allow_uncertain`` is the explicit operator override used by ``flush``:
+        an uncertain send is never retried automatically, because a message that
+        may already have arrived would then be duplicated. A human asking for a
+        retry is a decision the scheduler can honour.
         """
+        statuses = list(_CLAIMABLE_NOTIFICATION_STATUSES)
+        if allow_uncertain:
+            statuses.append("uncertain")
+        placeholders = ", ".join("?" for _ in statuses)
         query = (
             "UPDATE deferred_notifications "
             "SET status = 'sending', attempts = attempts + 1, last_attempt_at = ? "
             "WHERE id = ? AND delivered_at IS NULL "
-            "AND status IN ('pending', 'retrying')"
+            f"AND status IN ({placeholders})"
         )
-        params: List[Any] = [now_iso, notification_id]
+        params: List[Any] = [now_iso, notification_id, *statuses]
         if respect_backoff:
             query += " AND (next_attempt_at IS NULL OR next_attempt_at <= ?)"
             params.append(now_iso)
@@ -310,14 +338,95 @@ class SchedulerStore:
         notification_id: int,
         sent_at: str,
         provider_message_id: str = "",
+        *,
+        ack_at: Optional[str] = None,
     ) -> None:
-        """Record that the provider *accepted* the message (not delivery)."""
+        """Record that the provider *acknowledged* the message (not delivery).
+
+        ``ack_at`` is the moment the bridge confirmed the send; it is not a
+        delivery receipt and must never be reported as one.
+        """
         self._conn.execute(
             "UPDATE deferred_notifications "
             "SET status = 'sent', sent_at = ?, provider_message_id = ?, "
-            "last_error = '' "
+            "ack_at = COALESCE(?, ?), last_error = '', uncertain_at = NULL "
             "WHERE id = ? AND delivered_at IS NULL",
-            (sent_at, provider_message_id, notification_id),
+            (sent_at, provider_message_id, ack_at, sent_at, notification_id),
+        )
+        self._conn.commit()
+
+    def set_notification_client_id(self, notification_id: int, client_id: str) -> None:
+        """Persist the idempotency key before the message is transmitted.
+
+        Recording it first is what makes a retry after a crash reuse the same
+        key: the bridge can then recognise the repeat instead of delivering a
+        duplicate.
+        """
+        self._conn.execute(
+            "UPDATE deferred_notifications SET client_id = ? "
+            "WHERE id = ? AND (client_id = '' OR client_id IS NULL)",
+            (str(client_id or ""), notification_id),
+        )
+        self._conn.commit()
+
+    def mark_notification_awaiting_approval(
+        self,
+        notification_id: int,
+        approval_id: str,
+        reason: str,
+        *,
+        next_attempt_at: Optional[str] = None,
+    ) -> None:
+        """Hold a notification until an operator decides on its approval.
+
+        Waiting is not a delivery attempt, so the incremented attempt counter is
+        given back: five nights of waiting must not exhaust the retry budget.
+        """
+        self._conn.execute(
+            "UPDATE deferred_notifications "
+            "SET status = 'pending_approval', approval_id = ?, "
+            "auth_decision = 'approval-required', last_error = ?, "
+            "next_attempt_at = ?, "
+            "attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END "
+            "WHERE id = ? AND delivered_at IS NULL",
+            (
+                str(approval_id or ""),
+                str(reason or "")[:500],
+                next_attempt_at,
+                notification_id,
+            ),
+        )
+        self._conn.commit()
+
+    def mark_notification_uncertain(
+        self,
+        notification_id: int,
+        reason: str,
+        *,
+        at: str,
+    ) -> None:
+        """Record a send whose outcome nobody observed.
+
+        The row is kept and surfaced, never retried automatically: a blind retry
+        of a message that may already have arrived is a duplicate, and marking
+        it failed would hide a notification that may have been delivered.
+        """
+        self._conn.execute(
+            "UPDATE deferred_notifications "
+            "SET status = 'uncertain', last_error = ?, uncertain_at = ?, "
+            "next_attempt_at = NULL "
+            "WHERE id = ? AND delivered_at IS NULL",
+            (str(reason or "")[:500], at, notification_id),
+        )
+        self._conn.commit()
+
+    def set_notification_auth_decision(
+        self, notification_id: int, decision: str
+    ) -> None:
+        """Record the gateway's verdict for this notification."""
+        self._conn.execute(
+            "UPDATE deferred_notifications SET auth_decision = ? WHERE id = ?",
+            (str(decision or "")[:64], notification_id),
         )
         self._conn.commit()
 
@@ -370,7 +479,7 @@ class SchedulerStore:
             "UPDATE deferred_notifications "
             "SET status = 'pending', last_error = ?, next_attempt_at = ? "
             "WHERE id = ? AND delivered_at IS NULL "
-            "AND status IN ('pending', 'retrying', 'sending')",
+            "AND status IN ('pending', 'retrying', 'sending', 'pending_approval')",
             (str(reason or "")[:500], next_attempt_at, notification_id),
         )
         self._conn.commit()

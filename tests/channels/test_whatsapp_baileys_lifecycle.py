@@ -396,6 +396,7 @@ def test_status_snapshots_never_combine_connected_with_a_stale_flag():
                     "logged_out": False,
                     "error": False,
                     "qr_pending": False,
+                    "process": "none",
                 }
             if detail["logged_out"] or detail["qr_pending"]:
                 assert detail["status"] != "connected"

@@ -169,8 +169,31 @@ def _bridge_present(monkeypatch) -> None:
 
 
 @pytest.fixture
-def authorized(gateway):
-    """Install a real permission gateway for the delivery boundary."""
+def authorized(tmp_path, audit_logger):
+    """Install a gateway that pre-authorizes scheduled outbound sends.
+
+    Autonomous delivery is a *pre-authorized* execution context: the
+    operator's ``auto_approve_max_risk`` covers ``channel:send``, and every
+    decision is still audited. A LOW-ceiling installation instead requires an
+    explicit approval per notification; :func:`approval_gateway` covers that.
+    """
+    from openjarvis.security.permission_gateway import PermissionGateway, RiskLevel
+
+    instance = PermissionGateway(
+        db_path=str(tmp_path / "delivery-approvals.db"),
+        auto_approve_max_risk=RiskLevel.HIGH,
+        approval_ttl_seconds=60,
+        audit_logger=audit_logger,
+    )
+    install_default_gateway(instance)
+    yield instance
+    reset_default_gateway()
+    instance.close()
+
+
+@pytest.fixture
+def approval_gateway(gateway):
+    """A LOW-ceiling gateway: a scheduled send needs explicit approval."""
     install_default_gateway(gateway)
     yield gateway
     reset_default_gateway()

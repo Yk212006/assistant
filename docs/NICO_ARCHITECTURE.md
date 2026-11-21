@@ -366,9 +366,13 @@ and even then the sender must be allow-listed. Inbound text is bounded; outbound
 sends pass through `whatsapp_send`, so the gateway's high-risk approval is
 required. `nico whatsapp status|contacts|send` uses the same executor path.
 
-The bridge was exercised live: it compiles, emits `{"type":"qr"}` on a clean
-stdout (Baileys logging is silenced), reconnects with bounded backoff, and the
-Python channel receives the QR. Linking an account remains a user step.
+The bridge compiles with `tsc` and speaks a documented JSON-line protocol (see
+§12.1). It emits `{"type":"qr"}` on a clean stdout with Baileys' logging
+silenced, and reconnects its socket with bounded backoff. **No live WhatsApp
+linking, send or acknowledgement has been exercised on this host**: every
+verification in this repository uses a fake bridge process. Linking an account,
+and confirming a real acknowledgement, remains a user step documented in
+`docs/NICO_WHATSAPP_LIVE_ACCEPTANCE.md`.
 
 ### Automated notification accounts
 
@@ -403,16 +407,137 @@ has connected yet, and a credentials file is not a session. Health and doctor
 checks stay read-only — they do not start the bridge or trigger a QR login to
 clear it — and the warning is deliberately not suppressed.
 
+### 12.1 Delivery protocol
+
+Both directions are JSON lines: commands on stdin, events on stdout. Anything
+with an outcome carries a correlation id and is answered with that id, so a
+result can never be attributed to the wrong request.
+
+| Command | Answer | Meaning |
+|---|---|---|
+| `{"type":"send","client_id","jid","text"}` | `send_ack` | Baileys' `sendMessage` resolved; `message_id` is the provider id when it returned one |
+| `{"type":"send","client_id","jid","text"}` | `send_nack` | the send did not happen: `code` classifies it (`not-connected`, `auth-failed`, `invalid-recipient`, `transient`, `send-failed`) |
+| `{"type":"status","request_id"}` | `status_result` | the real socket state: `connected` only with an authenticated socket, else `connecting`/`disconnected`/`error` |
+| `{"type":"disconnect"}` | none | the bridge closes its socket and exits |
+
+A bridge with no usable socket answers `send_nack` with `not-connected`; it
+never drops a send silently. Only **positive** acknowledgements are remembered:
+a repeated `client_id` whose earlier send was acknowledged is answered from the
+result recorded in **that process's** lifetime instead of being sent again, so
+an ambiguous retry cannot duplicate a message while the bridge is alive. A
+`send_nack` is never recorded, so the scheduler's persisted key is free to
+attempt delivery again after a reconnect or a transient provider failure; a
+concurrent duplicate of a send still in flight joins that attempt rather than
+starting a second one.
+
+The cache is deliberately small and in-memory:
+
+* only successful acknowledgements are stored, never a `send_nack`;
+* it holds the 500 most recent acknowledged ids; the oldest is evicted first,
+  so an id older than that many acknowledged sends is no longer recognised and
+  could be sent again;
+* it lives in the bridge process and is lost when the bridge exits;
+* **exactly-once delivery is not guaranteed.** The cache turns a short-window
+  ambiguous retry into a replay; it cannot prove a message was sent once.
+
+A send that never settles keeps its in-flight entry for the life of the process:
+a duplicate waits for the same attempt rather than starting a second one, and no
+acknowledgement is cached. That is intentional — starting a fresh send because a
+timeout elapsed could duplicate a message — and only a bridge restart clears it.
+An unreadable stdin line (`null`, a primitive, an array or malformed JSON) is
+answered with a fixed `error` event and never terminates the reader; the line
+itself is not echoed, because it may carry a recipient.
+
+`WhatsAppBaileysChannel.send()` returns `True` only after a positive
+acknowledgement (`send_detailed()` returns the richer `SendResult`). A missing
+acknowledgement is reported as **`uncertain`**, never as success and never as a
+plain failure: the message may already be on its way. `status_result` is the
+only thing that may clear an error state, and a timeout never becomes
+`connected`.
+
 ### Bridge process lifecycle
 
 `WhatsAppBaileysChannel` owns exactly one bridge process and one reader thread.
-`connect()` starts a bridge only when none is running: a bridge that reported
-`{"type":"error"}` keeps its live process (it retries its own WhatsApp socket),
-so a later `connect()` reuses it instead of spawning a second Node process. A
-process that has actually exited is reaped, its reader thread joined, and only
-then replaced. `disconnect()` terminates the process, joins the reader and
-clears the transient error/QR flags, while an invalidated login stays
-`logged_out` until a real `connected` event clears it.
+`connect()` starts a bridge only when none is running. For a live bridge that
+reported an error, `connect()` asks it for `status_result`: `connected` clears
+the error, `connecting` keeps the handshake state, `disconnected` lets the
+bridge's own reconnect loop run, and `error` or no answer keeps an accurate
+error. No path starts a second bridge to "recover" a live one. A process that
+has actually exited is reaped, its reader thread joined, and only then
+replaced. `disconnect()` terminates the process, joins the reader and clears
+the transient error/QR flags, while an invalidated login stays `logged_out`
+until a real `connected` event clears it.
+
+### Generations
+
+Every spawned bridge is one generation, and every reader belongs to exactly
+one. `disconnect()` invalidates the generation *before* it terminates anything,
+so a line the old reader drains afterwards cannot reinstate `connected`, a QR
+payload or an error in the state a new generation owns. A bridge that exited on
+its own also stops honouring buffered `connected`/`qr` lines, because no process
+is left to keep that session alive; events that explain the exit (an error, a
+logout) are still recorded.
+
+### Setup and distribution
+
+`_ensure_bridge()` copies only files that changed, installs dependencies with
+`npm ci --omit=dev` when the lockfile is newer than the installed tree (falling
+back to `npm install --production` when no lockfile shipped), and skips both when
+they are already current. A source distribution that carries no `dist/` is
+compiled with the already-installed TypeScript compiler. Failures are classified:
+`node-missing`, `npm-missing`, `install-failed`, `copy-failed`, `build-failed`,
+`entry-point-missing` and `owned-elsewhere`. Each one becomes an accurate
+channel `ERROR` instead of a leak; setup runs outside the lifecycle lock so a
+slow install never blocks `disconnect()` or a status query.
+
+Note that `dist/` is git-ignored in this repository: the bridge artifact is a
+build output, produced by `npm run build` (or `tsc`) from
+`whatsapp_baileys_bridge/src/bridge.ts`.
+
+### 12.2 Cross-process ownership
+
+Each auth directory has one owner. `AuthDirLock` creates a lock file with
+`O_CREAT | O_EXCL` (atomic on every supported platform), records the owner's
+pid, start-time token and a random token, and is written owner-only where the
+platform supports it. Another live owner is refused — the CLI fails clearly
+instead of starting a competing bridge and invalidating the login.
+
+A lock is reclaimed only when its owner is gone, or when the recorded start
+token no longer matches the pid (pid reuse). Reclaiming renames the stale file
+aside after verifying its content, so two processes cannot both claim it.
+`jarvis serve` is the normal long-running owner; status, health and doctor are
+read-only and never take the lock.
+
+The owner also publishes `.openjarvis-bridge-status.json` next to the auth
+directory: a versioned, atomically written, heartbeat-carrying record of coarse
+state (`connected`/`connecting`/`disconnected`/`error`), `logged_out`, the
+bridge pid, `last_connected_at` and the account id. It never contains
+credentials, QR payloads, message text or full numbers. A reader treats a
+missing, corrupt, future-dated, stale (> 90 s) or dead-owner file as *unknown*,
+never as connected, so a second process can report on the serving process
+honestly without starting a bridge of its own.
+
+### 12.3 QR lifetime
+
+A QR payload is kept only while it could still be scanned (`QR_TTL_SECONDS`,
+60 s). It is cleared on a successful connection, on logout, on disconnect, on
+process exit and on bridge replacement, and it is never written to disk or to
+the status file. `status_detail()` exposes only the boolean `qr_pending`.
+
+### 12.4 Scheduled notifications
+
+Scheduled delivery goes through the same security boundary as the manual tool:
+`scheduler → WhatsAppNotifier → gateway.authorize_tool_call("whatsapp_send") →
+NicoWhatsApp.send → channel → bridge`. The authorization parameters carry the
+account id, a masked recipient, and a digest of the message — never the number
+or the text — so approval previews and audit rows stay identifier-free.
+
+Every outcome is recorded: `sent` (bridge acknowledged), `delivered` (provider
+receipt, which this bridge does not expose), `pending_approval` (an operator
+decision is required; the row keeps its place and does not consume an attempt),
+`uncertain` (no acknowledgement; held, never retried automatically), `retrying`
+and `failed`. The idempotency key (`client_id`) is persisted *before* the
+attempt, so a retry of the same notification reuses it.
 
 ### Session states and bridge health
 
@@ -421,7 +546,8 @@ clears the transient error/QR flags, while an invalidated login stays
 | `connected` | the bridge confirmed an authenticated session | none |
 | `connecting` | the process is alive and the handshake is in progress | wait for the bridge |
 | `bridge-error` | the process is alive but WhatsApp reported an error | the bridge retries with bounded backoff; re-link only if it logged out |
-| `bridge-unavailable` | Node.js or the bridge entry point is missing | install Node.js 22+ |
+| `bridge-unavailable` | Node.js is not installed (the only condition this check can establish without side effects) | install Node.js 22+ |
+| `bridge-entry-missing` (channel setup error) | Node.js exists but `dist/bridge.js` is absent and cannot be built | reinstall the package |
 | `disconnected` | no bridge process is connected | start a bridge (a send does it) |
 | `auth-invalid` | the login was invalidated or expired | scan the QR code again |
 | `missing` | no login was ever stored | scan the QR code |
@@ -439,10 +565,11 @@ that is still alive and reported an error keeps `ERROR` plus
 `"process": "running"`: it is retrying on its own, so restarting it — or
 starting a second process — would be wrong.
 
-A late event from a generation that already exited is not a session either: a
-`connected` or `qr` line the dead bridge had already buffered is ignored,
-because no process is left to honour it. Events that explain the exit — an
-error, a logout — are still recorded.
+A separate process (normally `jarvis health` against a running `jarvis serve`)
+reads the shared status file described in §12.2 and reports the serving
+process's session when that record is fresh and its owner is alive. Anything
+older, corrupt or ownerless reads as `unknown` — never as connected.
+
 ## 13. Home and shopping layers
 
 ### Home Assistant (`openjarvis/nico/home_assistant.py`)

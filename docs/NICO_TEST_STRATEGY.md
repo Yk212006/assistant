@@ -265,8 +265,74 @@ uv run nico shop show B000TEST --provider amazon
 | One approval authorizes exactly one send | `test_approved_send_executes_once` |
 | Unlisted contacts and oversized messages never reach the bridge | `test_send_rejects_unlisted_contact_before_creating_a_channel`, `test_send_bounds_message_text` |
 | Accounts parse from `[[nico.whatsapp_accounts]]` | `test_whatsapp_accounts_are_parsed_from_toml` |
-| The bridge compiles, speaks the JSON protocol and produces a QR | `tsc --noEmit`, `npm run build`, live QR event + Python channel receipt |
+| The bridge compiles and its build matches the TypeScript source | `node node_modules/typescript/bin/tsc` (from `whatsapp_baileys_bridge/`) |
 | The CLI exposes status/contacts/send | `test_whatsapp_cli_group_is_registered`; live `nico whatsapp --help` |
+
+### Delivery protocol (`tests/channels/test_whatsapp_protocol.py`)
+
+All of these use a fake bridge process: no Node runtime, no WhatsApp account,
+no network and no real message.
+
+| Requirement | Test |
+|---|---|
+| A positive acknowledgement reports the provider message id | `test_a_positive_acknowledgement_reports_the_provider_message_id` |
+| A negative acknowledgement is a failure and emits no sent event | `test_a_negative_acknowledgement_is_a_failure_not_a_send` |
+| A missing acknowledgement is *uncertain*, not failed | `test_a_missing_acknowledgement_is_uncertain_not_failed` |
+| A delayed acknowledgement still completes | `test_a_delayed_acknowledgement_still_completes_the_send` |
+| A duplicate acknowledgement is ignored | `test_a_duplicate_acknowledgement_is_ignored_safely` |
+| An acknowledgement for another request never resolves this one | `test_an_acknowledgement_for_another_request_never_resolves_this_one` |
+| Simultaneous sends each get their own answer | `test_simultaneous_sends_receive_their_own_acknowledgements` |
+| A bridge that exits mid-wait resolves the send as uncertain | `test_a_bridge_that_exits_while_waiting_resolves_the_send_as_uncertain` |
+| The caller's idempotency key reaches the bridge unchanged | `test_a_reused_client_id_is_sent_once_and_reported_once` |
+| A connected status clears an error; a timeout never becomes connected | `test_a_connected_status_clears_a_reported_error`, `test_an_unanswered_status_query_keeps_the_error_and_spawns_nothing` |
+| Stale generations cannot reinstate connected, QR or error | `test_a_late_connected_event_from_a_previous_generation_is_ignored`, `test_a_late_qr_event_from_a_previous_generation_is_ignored`, `test_a_late_error_from_a_previous_generation_cannot_fail_a_new_one` |
+| QR payloads expire and are cleared on every transition | `test_a_qr_payload_expires_and_is_cleared`, `test_a_connected_event_clears_the_qr_payload`, `test_a_clean_shutdown_clears_the_qr_payload` |
+| A JID in a provider error never reaches a log | `test_a_bridge_error_never_logs_the_recipient` |
+
+### Bridge deduplication and stdin validation
+
+`tests/channels/test_whatsapp_bridge_registry.cjs` and
+`tests/channels/test_whatsapp_bridge_protocol_input.cjs` run the compiled
+`dist/` modules under `node --test`. `tests/channels/test_whatsapp_bridge_registry.py`
+wraps them for pytest and skips only when Node or the build is absent; CI builds
+the bridge before running pytest, so both suites execute there.
+
+| Requirement | Test |
+|---|---|
+| A retry after a `not-connected` or transient nack reaches `sendMessage` again | `A: a not-connected nack does not poison the client id`, `B: a transient send failure allows a second attempt with the same id` |
+| An acknowledged id replays without a second send | `C: an acknowledged id replays its result without sending again` |
+| Distinct ids stay independent | `D: different client ids keep separate acknowledgements` |
+| Concurrent duplicates share one in-flight attempt | `E: concurrent requests for one id share a single send`, `E2: a failed in-flight attempt is not left poisoning the id` |
+| A thrown attempt releases the id | `E3: a thrown attempt releases the id instead of leaking the entry` |
+| A hung send stays uncertain and is never turned into a nack | `F: a hung send stays uncertain instead of becoming a nack` |
+| The acknowledgement cache is bounded | `the acknowledged cache is bounded` |
+| `null`, primitives, arrays and malformed JSON are rejected without echoing input | `a null JSON value is rejected instead of crashing the reader`, `primitive JSON values are rejected where an object is required`, `JSON arrays are rejected`, `malformed JSON is reported without echoing the input` |
+
+### Cross-process ownership (`tests/channels/test_whatsapp_bridge_owner.py`)
+
+| Requirement | Test |
+|---|---|
+| A second owner (another process or channel) is refused | `test_a_second_owner_is_refused`, `test_a_second_owner_in_the_same_process_is_refused`, `test_the_channel_refuses_to_bridge_a_directory_owned_elsewhere` |
+| A lock is released on a clean shutdown | `test_the_lock_is_released_on_normal_shutdown`, `test_the_channel_publishes_state_and_releases_its_lock` |
+| A dead owner is reclaimed; an unreadable lock is not a blocker | `test_a_dead_owner_is_reclaimed`, `test_an_unreadable_lock_file_does_not_block_forever` |
+| A recycled pid is not mistaken for the owner | `test_a_recycled_pid_is_not_mistaken_for_the_owner`, `test_a_live_owner_with_a_matching_start_token_is_never_stolen` |
+| The lock carries no credentials | `test_the_owner_record_never_contains_credentials` |
+| Shared status round-trips coarse data only and fails closed | `test_a_status_file_round_trips_coarse_state_only`, `test_a_stale_status_is_not_reported_as_connected`, `test_a_corrupt_status_file_is_not_trusted`, `test_a_status_from_a_dead_owner_is_not_trusted`, `test_an_unknown_schema_version_is_refused` |
+
+### Notification authorization and states
+
+| Requirement | Test |
+|---|---|
+| A pre-authorized notification is delivered | `test_a_pre_authorized_notification_is_delivered` |
+| The decision and the outcome are audited | `test_the_authorization_decision_and_outcome_are_audited` |
+| A LOW ceiling requires approval and sends nothing | `test_a_low_tier_installation_requires_an_approval_and_does_not_send` |
+| The approval preview hides the recipient and the message | `test_the_approval_preview_hides_the_recipient_and_the_message` |
+| One approval authorizes one occurrence | `test_an_approved_notification_is_delivered_on_the_next_attempt`, `test_an_approval_for_one_message_does_not_authorize_another` |
+| A denial or revocation never sends | `test_a_denied_approval_never_sends`, `test_a_revoked_tool_is_denied_without_sending` |
+| Waiting for approval does not consume retry attempts | `test_an_approval_waiting_notification_is_kept_and_not_retried_as_a_failure` |
+| An uncertain outcome is held, not retried automatically | `test_an_uncertain_send_is_held_and_never_retried_automatically` |
+| The idempotency key survives a retry | `test_the_client_id_is_persisted_before_transmission_and_reused` |
+| A legacy queue is migrated in place | `test_a_legacy_queue_is_migrated_with_the_new_delivery_columns` |
 
 ## Home and shopping test checklist (Phase 11)
 
@@ -284,6 +350,18 @@ uv run nico shop show B000TEST --provider amazon
 | Both CLI groups exist | `test_home_cli_group_is_registered`, `test_cli_groups_are_registered`; live `--help` |
 
 ## Known testing limitations on this host
+
+- **Module-reload interaction (pre-existing, not caused by the WhatsApp
+  work).** `openjarvis.agents.tool_resolver.ensure_registries_populated()`
+  reloads every `openjarvis.channels.*` and `openjarvis.tools.*` module when a
+  test has cleared the registries. A reload creates new class objects, so a
+  monkeypatch applied to the previous class stops applying. Consequence:
+  `tests/nico/test_research.py` passes alone but two of its tests fail when
+  `tests/channels` runs first, and class-identity assertions in unrelated
+  suites become order-dependent. Reproduced at `b5bfb85` and still present.
+  Fixing it means changing how agents resolve tools after a registry clear,
+  which is outside this remediation; the new WhatsApp tests avoid
+  class-identity assertions so they are unaffected.
 
 - No Rust toolchain → PyO3 capability backend and Tauri desktop cannot be built
   or tested; the Python fallback path is what runs.

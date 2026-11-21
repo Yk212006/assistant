@@ -589,11 +589,27 @@ def _check_nico_notifications(
         view = evaluate_delivery(config, facts=facts, runtime=runtime)
         level = str(view.get("level") or "warn")
         status = level if level in {"ok", "warn", "fail"} else "info"
+        details = str(view.get("details") or "") or None
+        queue = dict(view.get("queue") or {})
+        if queue.get("counts"):
+            # Counts only: never the message text, recipient or JID.
+            summary = (
+                f"Queue: {queue.get('pending', 0)} pending,"
+                f" {queue.get('awaiting_approval', 0)} awaiting approval,"
+                f" {queue.get('retrying', 0)} retrying,"
+                f" {queue.get('uncertain', 0)} uncertain,"
+                f" {queue.get('failed', 0)} failed"
+            )
+            if queue.get("next_retry_at"):
+                summary += f"; next retry {queue['next_retry_at']}"
+            if queue.get("last_error"):
+                summary += f"; last error {queue['last_error']}"
+            details = f"{details}\n{summary}" if details else summary
         return CheckResult(
             "Notification delivery",
             status,
             str(view.get("message") or "Notification delivery state is unknown"),
-            details=str(view.get("details") or "") or None,
+            details=details,
         )
     except Exception as exc:
         return CheckResult("Notification delivery", "warn", f"Could not check: {exc}")

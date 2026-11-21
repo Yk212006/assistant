@@ -53,6 +53,15 @@ UNCERTAIN = "uncertain"
 #: The permission gateway requires an operator decision before this is sent.
 APPROVAL_REQUIRED = "approval-required"
 
+# Authorization verdicts persisted with a notification. They are the gateway's
+# vocabulary, not a delivery state: a notification can be authorized and still
+# fail to send, and that distinction must survive a restart.
+DECISION_ALLOWED = "allowed"
+DECISION_DENIED = "denied"
+DECISION_APPROVAL_REQUIRED = "approval-required"
+DECISION_EXPIRED = "expired"
+DECISION_REVOKED = "revoked"
+
 #: The gateway agent id used for scheduled outbound notifications. It is part
 #: of the approval fingerprint, so it must be stable across retries.
 NICO_NOTIFIER_AGENT = "nico.notifier"
@@ -99,6 +108,12 @@ class DeliveryOutcome:
     #: contact, no gateway): the notification stays pending without consuming
     #: a delivery attempt, so configuring the channel later still delivers it.
     deferred: bool = False
+    #: The gateway's verdict and the context needed to audit it. Empty when
+    #: authorization was never reached (for example, no channel configured).
+    auth_decision: str = ""
+    auth_actor: str = ""
+    auth_reason: str = ""
+    correlation_id: str = ""
 
     @property
     def ok(self) -> bool:
@@ -113,6 +128,10 @@ class DeliveryOutcome:
             "retryable": self.retryable,
             "deferred": self.deferred,
             "approval_id": self.approval_id,
+            "auth_decision": self.auth_decision,
+            "auth_actor": self.auth_actor,
+            "auth_reason": self.auth_reason,
+            "correlation_id": self.correlation_id,
         }
 
 
@@ -133,6 +152,35 @@ def compose(title: Any, body: Any, *, limit: int = MAX_NOTIFICATION_CHARS) -> st
     else:
         message = head or text
     return message[:limit]
+
+
+def _authorization_verdict(decision: Any, *, allowed: bool) -> Dict[str, str]:
+    """Translate a gateway decision into the persisted authorization context.
+
+    The gateway distinguishes an approval request from a denial by
+    ``requires_approval``, and names an expired or revoked standing rule in its
+    reason. Mapping that explicitly keeps the stored verdict auditable instead
+    of collapsing every refusal into ``denied``.
+    """
+    requires_approval = bool(getattr(decision, "requires_approval", False))
+    reason = str(getattr(decision, "reason", "") or "")
+    lowered = reason.lower()
+    if allowed:
+        verdict = DECISION_ALLOWED
+    elif requires_approval:
+        verdict = DECISION_APPROVAL_REQUIRED
+    elif "revoked" in lowered:
+        verdict = DECISION_REVOKED
+    elif "expire" in lowered:
+        verdict = DECISION_EXPIRED
+    else:
+        verdict = DECISION_DENIED
+    return {
+        "auth_decision": verdict,
+        "auth_actor": NICO_NOTIFIER_AGENT,
+        "auth_reason": sanitize(reason)[:200],
+        "correlation_id": str(getattr(decision, "approval_id", "") or ""),
+    }
 
 
 def _as_outcome(result: Any) -> DeliveryOutcome:
@@ -591,6 +639,7 @@ class WhatsAppNotifier:
                     "the permission gateway requires an operator decision",
                     retryable=True,
                     approval_id=approval_id,
+                    **_authorization_verdict(decision, allowed=False),
                 )
             reason = str(getattr(decision, "reason", "") or "authorization denied")
             logger.warning(
@@ -602,7 +651,13 @@ class WhatsAppNotifier:
                 FAILED,
                 f"the permission gateway denied the notification: {sanitize(reason)}",
                 retryable=False,
+                **_authorization_verdict(decision, allowed=False),
             )
+
+        # The verdict is carried with every outcome from here on: the send may
+        # fail, time out or be uncertain, but the decision that allowed it to be
+        # attempted is still an auditable fact and must be persisted.
+        verdict = _authorization_verdict(decision, allowed=True)
 
         try:
             result = self._service_send(account_id, digits, text, client_id)
@@ -610,16 +665,18 @@ class WhatsAppNotifier:
             # The bridge never answered. The message may already have been
             # delivered, so this is not a failure to retry blindly.
             self._record(gateway, params, success=False, detail="uncertain")
-            return DeliveryOutcome(UNCERTAIN, sanitize(exc), retryable=False)
+            return DeliveryOutcome(UNCERTAIN, sanitize(exc), retryable=False, **verdict)
         except WhatsAppUnavailableError as exc:
             self._record(gateway, params, success=False, detail="unavailable")
-            return DeliveryOutcome(UNAVAILABLE, sanitize(exc), retryable=True)
+            return DeliveryOutcome(
+                UNAVAILABLE, sanitize(exc), retryable=True, **verdict
+            )
         except WhatsAppNotAllowedError as exc:
             self._record(gateway, params, success=False, detail="not-allowed")
-            return DeliveryOutcome(FAILED, str(exc), retryable=False)
+            return DeliveryOutcome(FAILED, str(exc), retryable=False, **verdict)
         except NicoWhatsAppError as exc:
             self._record(gateway, params, success=False, detail="refused")
-            return DeliveryOutcome(FAILED, str(exc), retryable=False)
+            return DeliveryOutcome(FAILED, str(exc), retryable=False, **verdict)
         except Exception as exc:  # noqa: BLE001 - a provider fault is retryable
             logger.warning(
                 "WhatsApp delivery raised %s for account %s",
@@ -628,7 +685,10 @@ class WhatsAppNotifier:
             )
             self._record(gateway, params, success=False, detail="provider-fault")
             return DeliveryOutcome(
-                UNAVAILABLE, f"unexpected {type(exc).__name__}", retryable=True
+                UNAVAILABLE,
+                f"unexpected {type(exc).__name__}",
+                retryable=True,
+                **verdict,
             )
 
         message_id = ""
@@ -642,6 +702,7 @@ class WhatsAppNotifier:
                     UNCERTAIN,
                     "the WhatsApp bridge did not acknowledge the message",
                     retryable=False,
+                    **verdict,
                 )
         if confirmed:
             logger.info(
@@ -650,14 +711,18 @@ class WhatsAppNotifier:
                 account_id,
             )
             self._record(gateway, params, success=True, detail="delivered")
-            return DeliveryOutcome(DELIVERED, "provider confirmed delivery", message_id)
+            return DeliveryOutcome(
+                DELIVERED, "provider confirmed delivery", message_id, **verdict
+            )
         logger.info(
             "WhatsApp notification acknowledged by the bridge for %s via %s",
             _mask(digits),
             account_id,
         )
         self._record(gateway, params, success=True, detail="sent")
-        return DeliveryOutcome(SENT, "acknowledged by the WhatsApp bridge", message_id)
+        return DeliveryOutcome(
+            SENT, "acknowledged by the WhatsApp bridge", message_id, **verdict
+        )
 
 
 def build_notifier(config: Any) -> Optional[Any]:

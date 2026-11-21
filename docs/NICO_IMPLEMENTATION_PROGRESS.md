@@ -2,7 +2,7 @@
 
 Date: 2026-11-20
 Branch: `feature/nico-complete-remediation`
-Commit: `9664394` (nothing pushed)
+Commit: `06a727c` plus the uncommitted completion pass (nothing pushed)
 
 Status vocabulary is the one required by the assignment: **PASS**,
 **LIVE VERIFIED**, **ACCOUNT REQUIRED**, **HARDWARE REQUIRED**, **PARTIAL**,
@@ -10,28 +10,66 @@ Status vocabulary is the one required by the assignment: **PASS**,
 
 ## Phase summary
 
-| Phase | Area | Status | Evidence |
-|---|---|---|---|
-| 0 | Baseline & repository validation | **PASS** | `NICO_BASELINE_REPORT.md`; 651 passed / 3 skipped pre-work |
-| 1 | Configuration, provider and model selection | **LIVE VERIFIED** | `nico/provider.py`, `nico/model_select.py`, `nico/resources.py`; live repair (`llamacpp` → Ollama), healthy status, real `qwen2.5:3b` inference, 7 + 12 tests |
-| 2 | Task planning / agents | **PASS** / **LIVE VERIFIED** (decomposition) | `nico/planner.py`: validated plan JSON (ids, one target per step, known dependencies, no cycles, 12-step cap), Kahn dependency ordering, bounded retries, `${steps.<id>.output}` substitution, approval checkpoints that fail closed, cancellation, and dependents skipped when a dependency fails. Every step is dispatched through `ToolExecutor`, so the gateway/RBAC/taint checks still apply. `nico plan run` decomposes a goal with the local model or runs a plan file (`--dry-run`, `--json`) and refuses tools or agent steps it cannot run. Live: `12*12` then `+1` → `144.0` → `145.0`; 39 tests. Existing orchestrator, native_react and autonomy engine untouched |
-| 3 | Memory & semantic search | **PARTIAL** → **PASS** (semantic recall) / **LIVE VERIFIED** | `nico/embeddings.py` adds real local vectors: Ollama `/api/embed` with `/api/embeddings` fallback, or CPU `all-MiniLM-L6-v2` (384-d) when the local Ollama build does not serve embeddings — which is the case on this machine (HTTP 501). `nico memory recall` now ranks semantically (`--lexical-only` opts out); live paraphrase 0.549 vs unrelated 0.275 where lexical ties both at 0.250. 31 new tests; `test_memory.py` unchanged and still passing |
-| 4 | Voice experience | **PASS** / **LIVE VERIFIED** (global hotkey) | Unchanged faster-whisper/Kokoro stack (42 tests). New: `GlobalHotkeyWaiter` registers `ctrl+alt+n` with Windows `RegisterHotKey` so push-to-talk works from any window (`nico voice --push-to-talk --global-hotkey`); a chord already owned by another program is reported, never downgraded to the terminal. 12 new tests; live registration + real `WM_HOTKEY` round trip |
-| 5 | Windows desktop control | **LIVE VERIFIED** (input) / **PASS** (files) | New `nico/desktop_control.py`, 12 new tools, CLI, 18 tests; live Notepad typing, `Ctrl+A/C/S`, saved-file match, cursor move/scroll, clipboard, 276 processes, 4 windows, 142 apps |
-| 6 | Browser automation & transfers | **PASS** | Download gate + `browser_download`/`browser_upload`, 9 new tests, 27 with the guard suite |
-| 7 | Google writes | **ACCOUNT REQUIRED** | Gmail send/draft/reply/forward/labels, Calendar create/update/delete/availability, Drive upload/move/trash/folder/rename, Tasks CRUD; 36 Google tests pass offline |
-| 8 | WhatsApp | **PASS** (voice notes) / **ACCOUNT REQUIRED** (live link) | Voice-note download/transcription, 25 MB cap, durable dedupe file, 7 new tests |
-| 9 | GitHub automation | **ACCOUNT REQUIRED** | Repository/branch/file/commit/PR/review/branch-delete operations, 7 new tests plus 38 existing |
-| 10 | Amazon/Flipkart | **PARTIAL** (by provider limitation) | Wishlist, price history, target alerts, cart preparation that stops before checkout, 9 tests; no order tool exists because no provider exposes one |
-| 11 | Home Assistant | **HARDWARE REQUIRED** (authorized instance) | Entity control plus automation list/create/delete with shell/restart refusal, 7 new tests plus 29 existing |
-| 12 | Autonomy, scheduler, briefings | **PASS** (scheduler) / **PARTIAL** (voice delivery) | Hourly briefing builder, window/quiet-hours logic, cron registration, WhatsApp delivery path; 10 tests |
-| 13 | Mobile PWA | **LIVE VERIFIED** (web leg) | Real server on this machine: 401 unauthenticated, dashboard with 11 health checks, `qwen2.5:3b` chat reply, persisted history; 3 tests plus the mobile suite; same backend as WhatsApp |
-| 14 | Remote transport security | **PASS** (TLS) / **HARDWARE REQUIRED** (Tailscale client) | Self-signed certificate with SANs, TLS 1.2+, HTTPS server, real HTTPS `/healthz` round-trip in tests |
-| 15 | Security & RBAC | **PASS** | Six roles, inheritance, allow/deny globs, integration grants, revocation, lockdown, audit, gateway enforcement; 14 tests |
-| 16 | Backup, SSD, power | **PASS** (schedule/simulation) / **HARDWARE REQUIRED** (UPS, SSD) | Scheduled backups with verify/rotate, power monitoring with dry-run shutdown and SQLite checkpoint; 11 tests |
-| 17 | Windows service & reliability | **LIVE VERIFIED** (recovery) / **HARDWARE REQUIRED** (cold boot, soak) | Server extra installed additively; `start/status/stop` live on `/health` 200; killed daemon restarted by `nico watchdog` in 20 s; restarts reuse the watched host/port; `watchdog start/stop/status` detached with self-registered PID; logon task runs the watchdog, not `serve`; journal-backed budget survives a watchdog restart; `install status` reports the live watchdog and its spent budget, not only the registration; 37 recovery tests |
-| 18 | Dashboard & management UI | **PASS** | Dashboard endpoint returns live model/system/health/approvals/scheduler/backup/integration/security data; every exposed control maps to an existing CLI/API action |
-| 19 | Installer & deployment | **PASS** (existing) / **HARDWARE REQUIRED** (clean machine) | `nico install status/apply/uninstall/update`, `nico doctor`, daemon `start/stop/status`, `nico backup` restore already implemented and tested; `install status` now includes the crash-recovery watchdog's live state; no clean-machine rehearsal |
+| ID | Phase | Area | Status | Evidence |
+|---|---|---|---|---|
+| S00 | 0 | Baseline & repository validation | **PASS** | `NICO_BASELINE_REPORT.md`; 651 passed / 3 skipped pre-work |
+| S01 | 1 | Configuration, provider and model selection | **LIVE VERIFIED** | `nico/provider.py`, `nico/model_select.py`, `nico/resources.py`; live repair (`llamacpp` → Ollama), healthy status, real `qwen2.5:3b` inference, 7 + 12 tests |
+| S02 | 2 | Task planning / agents | **PASS** / **LIVE VERIFIED** (decomposition) | `nico/planner.py`: validated plan JSON (ids, one target per step, known dependencies, no cycles, 12-step cap), Kahn dependency ordering, bounded retries, `${steps.<id>.output}` substitution, approval checkpoints that fail closed, cancellation, and dependents skipped when a dependency fails. Every step is dispatched through `ToolExecutor`, so the gateway/RBAC/taint checks still apply. `nico plan run` decomposes a goal with the local model or runs a plan file (`--dry-run`, `--json`) and refuses tools or agent steps it cannot run. Live: `12*12` then `+1` → `144.0` → `145.0`; 39 tests. Existing orchestrator, native_react and autonomy engine untouched |
+| S03 | 3 | Memory & semantic search | **PARTIAL** → **PASS** (semantic recall) / **LIVE VERIFIED** | `nico/embeddings.py` adds real local vectors: Ollama `/api/embed` with `/api/embeddings` fallback, or CPU `all-MiniLM-L6-v2` (384-d) when the local Ollama build does not serve embeddings — which is the case on this machine (HTTP 501). `nico memory recall` now ranks semantically (`--lexical-only` opts out); live paraphrase 0.549 vs unrelated 0.275 where lexical ties both at 0.250. 31 new tests; `test_memory.py` unchanged and still passing |
+| S04 | 4 | Voice experience | **PASS** / **LIVE VERIFIED** (global hotkey) | Unchanged faster-whisper/Kokoro stack (42 tests). New: `GlobalHotkeyWaiter` registers `ctrl+alt+n` with Windows `RegisterHotKey` so push-to-talk works from any window (`nico voice --push-to-talk --global-hotkey`); a chord already owned by another program is reported, never downgraded to the terminal. 12 new tests; live registration + real `WM_HOTKEY` round trip |
+| S05 | 5 | Windows desktop control | **LIVE VERIFIED** (input) / **PASS** (files) | New `nico/desktop_control.py`, 12 new tools, CLI, 18 tests; live Notepad typing, `Ctrl+A/C/S`, saved-file match, cursor move/scroll, clipboard, 276 processes, 4 windows, 142 apps |
+| S06 | 6 | Browser automation & transfers | **PASS** | Download gate + `browser_download`/`browser_upload`, 9 new tests, 27 with the guard suite |
+| S07 | 7 | Google writes | **ACCOUNT REQUIRED** | Gmail send/draft/reply/forward/labels, Calendar create/update/delete/availability, Drive upload/move/trash/folder/rename, Tasks CRUD; 36 Google tests pass offline |
+| S08 | 8 | WhatsApp | **PASS** (voice notes) / **ACCOUNT REQUIRED** (live link) | Voice-note download/transcription, 25 MB cap, durable dedupe file, 7 new tests |
+| S09 | 9 | GitHub automation | **ACCOUNT REQUIRED** | Repository/branch/file/commit/PR/review/branch-delete operations, 7 new tests plus 38 existing |
+| S10 | 10 | Amazon/Flipkart | **PARTIAL** (by provider limitation) | Wishlist, price history, target alerts, cart preparation that stops before checkout, 9 tests; no order tool exists because no provider exposes one |
+| S11 | 11 | Home Assistant | **HARDWARE REQUIRED** (authorized instance) | Entity control plus automation list/create/delete with shell/restart refusal, 7 new tests plus 29 existing |
+| S12 | 12 | Autonomy, scheduler, briefings | **PASS** (scheduler) / **PARTIAL** (voice delivery) | Hourly briefing builder, window/quiet-hours logic, cron registration, WhatsApp delivery path; 10 tests |
+| S13 | 13 | Mobile PWA | **LIVE VERIFIED** (web leg) | Real server on this machine: 401 unauthenticated, dashboard with 11 health checks, `qwen2.5:3b` chat reply, persisted history; 3 tests plus the mobile suite; same backend as WhatsApp |
+| S14 | 14 | Remote transport security | **PASS** (TLS) / **HARDWARE REQUIRED** (Tailscale client) | Self-signed certificate with SANs, TLS 1.2+, HTTPS server, real HTTPS `/healthz` round-trip in tests |
+| S15 | 15 | Security & RBAC | **PASS** | Six roles, inheritance, allow/deny globs, integration grants, revocation, lockdown, audit, gateway enforcement; 14 tests |
+| S16 | 16 | Backup, SSD, power | **PASS** (schedule/simulation) / **HARDWARE REQUIRED** (UPS, SSD) | Scheduled backups with verify/rotate, power monitoring with dry-run shutdown and SQLite checkpoint; 11 tests |
+| S17 | 17 | Windows service & reliability | **LIVE VERIFIED** (recovery) / **HARDWARE REQUIRED** (cold boot, soak) | Server extra installed additively; `start/status/stop` live on `/health` 200; killed daemon restarted by `nico watchdog` in 20 s; restarts reuse the watched host/port; `watchdog start/stop/status` detached with self-registered PID; logon task runs the watchdog, not `serve`; journal-backed budget survives a watchdog restart; `install status` reports the live watchdog and its spent budget, not only the registration; 37 recovery tests |
+| S18 | 18 | Dashboard & management UI | **PASS** | Dashboard endpoint returns live model/system/health/approvals/scheduler/backup/integration/security data; every exposed control maps to an existing CLI/API action |
+| S19 | 19 | Installer & deployment | **PASS** (existing) / **HARDWARE REQUIRED** (clean machine) | `nico install status/apply/uninstall/update`, `nico doctor`, daemon `start/stop/status`, `nico backup` restore already implemented and tested; `install status` now includes the crash-recovery watchdog's live state; no clean-machine rehearsal |
+
+## Phase cross-reference (D11)
+
+The roadmap (`NICO_IMPLEMENTATION_ROADMAP.md`) numbers 16 delivery phases
+`P00`–`P15`; this table numbers 20 status rows `S00`–`S19`. They measure
+different things — delivery phases versus delivered surfaces — so neither is
+renumbered. This table is the join between them.
+
+| Roadmap phase | Roadmap title | Status rows here |
+|---|---|---|
+| P00 | Baseline audit | S00 |
+| P01 | Foundation and NICO integration | S01, S02 |
+| P02 | Universal permission and action gateway | S15 |
+| P03 | Memory and personalisation | S03 |
+| P04 | Voice and audio | S04 |
+| P05 | Local AI orchestration | S01 |
+| P06 | Windows desktop automation | S05 |
+| P07 | Browser automation and research | S06 |
+| P08 | Google productivity | S07 |
+| P09 | GitHub integration | S09 |
+| P10 | WhatsApp | S08 |
+| P11 | Shopping and Home Assistant | S10, S11 |
+| P12 | Scheduler and autonomy | S02, S12 |
+| P13 | Mobile access | S13 |
+| P14 | Remote access, backup, reliability | S14, S16, S17 |
+| P15 | Deployment and release | S18, S19 |
+
+Two rows have no roadmap phase of their own and are **not** new phases: **S18**
+(dashboard) is a surface over the deployment/reliability work, and **S02**
+(task planning/agents) is cross-cutting. The canonical capability IDs
+(`NICO-C01`–`NICO-C23`) and the full mapping are in
+`NICO_REQUIREMENTS_TRACEABILITY.md`.
+
+Status words in this document mean: **PASS** = implemented and tested here;
+**LIVE VERIFIED** = a real command/provider/OS run was recorded (this includes
+prior sessions, where marked); **ACCOUNT/HARDWARE REQUIRED** = acceptance is
+blocked on an external dependency; **PARTIAL** = a bounded surface only. None of
+these words means launch-ready.
 
 ## Files added in this session
 
@@ -83,3 +121,40 @@ Status vocabulary is the one required by the assignment: **PASS**,
 - Telephony/SMS fallback: not implemented, because no compliant provider was
   selected or authorized. WhatsApp voice notes are implemented and distinct.
 - Self-training or uncontrolled self-modification: deliberately not built.
+
+## Completion pass (2026-11-21)
+
+Re-verified every finding from `NICO_FULL_AUDIT.md` against the current tree and
+fixed the ones that were real and locally provable.
+
+| Finding | Result | Evidence |
+|---|---|---|
+| Ruff formatting in four connector test files | **Fixed** | `ruff format --check src/ tests/` → 1576 files already formatted |
+| Apple Calendar `%-d` / `%-I` on Windows | **Fixed** | portable label helpers; dedicated portability test |
+| WhatsApp status only on transitions | **Fixed** | 30 s heartbeat thread with start/stop/exit lifecycle; 3 tests |
+| Notification authorization not persisted | **Fixed** | append-only `notification_auth_events`, actor/reason/correlation id, verdict returned by the notifier; 5 tests |
+| POSIX assumptions in security tests | **Fixed** | real Windows ACL checks; Windows process-group sandbox; POSIX skips only for privileged operations |
+| CLI `KeyError: 'start_ticks'` on Windows | **Fixed** | procfs parsing normalised and guarded; 809 CLI tests pass |
+| Installer `file:///C:/...` clone | **Fixed** | URI-to-local-path conversion before `git clone` |
+| Audit retention had no schedule | **Fixed** | `nico/maintenance.py` called from the scheduler tick, daily and restart-safe |
+| Voice session loop untested | **Fixed (injected audio)** | `tests/nico/test_voice_session.py`; a real microphone is still unverified |
+| Enablement disagreement (D1) | **Fixed** | one `effective_enabled`/`profile_state` predicate feeds health and `install status` |
+| Missing tool risk tiers (D5) | **Fixed** | 140 tools, 0 missing from `TOOL_RISK` |
+| Rust extension (D8) | **Blocked** | no Rust toolchain; owner must build `openjarvis_rust` |
+| Prune retry after a failure | **Fixed** | 300 s retry window instead of waiting a day; interrupted archive reused; 3 new tests |
+| Duplicate authorization history on retry | **Fixed** | unique index ignores the attempt timestamp; 1 new test |
+| Roadmap vs progress numbering (D11) | **Resolved (cross-reference)** | § Phase cross-reference maps `P00`–`P15` to `S00`–`S19` without renumbering history; capability IDs in `NICO_REQUIREMENTS_TRACEABILITY.md` |
+
+Measured after this pass:
+
+```
+tests/nico                                                  1139 passed, 4 skipped
+tests/channels tests/scheduler tests/tools tests/security    2831 passed, 169 skipped
+tests/cli                                                    809 passed, 23 skipped
+tests/memory tests/connectors tests/install                   794 passed, 116 skipped, 5 deselected
+
+nine audited suites combined: 5573 passed, 312 skipped, 5 deselected, 0 failed
+```
+
+Nothing was committed or pushed, NICO remains disabled (`local_only = true`,
+no startup entry created), and no external action was performed.

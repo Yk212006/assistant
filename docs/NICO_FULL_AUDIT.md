@@ -11,6 +11,21 @@ be measured, it is marked as unproven rather than assumed.
 
 ## Verdict
 
+> **Status update (2026-11-21).** Re-checked against the current tree. D1 is
+> fixed by a single `effective_enabled`/`profile_state` predicate shared by
+> health and `install status`; D5's risk-tier half is fixed (140 registered
+> tools, 0 missing from `TOOL_RISK`); D9 log rotation is wired into the
+> supervised wrapper and `serve --log-file`; D10 retention now also runs on a
+> schedule (`nico/maintenance.py` from the scheduler tick, still opt-in via
+> `security.audit_retention_days`, default 0); D3's loop now has an
+> injected-audio integration test (a real microphone is still unverified); D7's
+> Windows failure classes are fixed for the nine audited suites (0 failed — see
+> `NICO_TEST_REPORT.md`). D2 remains a deliberate not-installed dev checkout, D8
+> remains blocked by the absent Rust toolchain, and D11 (roadmap vs progress
+> numbering) is resolved by a cross-reference table that keeps both historical
+> numbering schemes intact (`NICO_IMPLEMENTATION_PROGRESS.md` § Phase
+> cross-reference, `NICO_REQUIREMENTS_TRACEABILITY.md`).
+
 The code is real and large, and the NICO layer is genuinely exercised: 904
 passing NICO tests at 80 % statement coverage, and several capabilities proven
 live on this machine (local inference, embeddings, global hotkey, desktop

@@ -143,9 +143,7 @@ def test_search_issues_derives_repository_from_url(connector):
 
 
 def test_list_pull_requests_shapes_documents(connector):
-    with patch(
-        "openjarvis.connectors.github._github_api_get", return_value=[_PULL]
-    ):
+    with patch("openjarvis.connectors.github._github_api_get", return_value=[_PULL]):
         documents = connector.list_pull_requests("org/repo")
 
     assert documents[0].doc_type == "pull_request"
@@ -164,9 +162,7 @@ def test_pull_request_files_shape_and_bound_patches(connector):
             "changes": 12,
         }
     ]
-    with patch(
-        "openjarvis.connectors.github._github_api_get", return_value=payload
-    ):
+    with patch("openjarvis.connectors.github._github_api_get", return_value=payload):
         documents = connector.list_pull_request_files("org/repo", 9)
 
     assert documents[0].doc_id == "github:org/repo#9:src/cache.py"

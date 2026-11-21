@@ -299,6 +299,16 @@ if (Test-Path (Join-Path $srcDir '.git')) {
     Write-Info "Cloning $repoUrl..."
     # Preserve history without partial-clone lazy fetches from local sources,
     # which may themselves be shallow. Remote sources can omit old blobs.
+    if ($repoUrl -like 'file://*') {
+        # Git for Windows resolves file:///C:/... as /C:/... and reports "does
+        # not appear to be a git repository". A file URL always names a path on
+        # this machine, so hand git the path instead (this also avoids the
+        # []-globbing and space quoting that break a raw path-style clone).
+        try {
+            $localUrlPath = ([System.Uri]::new($repoUrl)).LocalPath
+            if (Test-Path -LiteralPath $localUrlPath -ErrorAction SilentlyContinue) { $repoUrl = $localUrlPath }
+        } catch { }
+    }
     if ($repoUrl -like 'file://*' -or (Test-Path -LiteralPath $repoUrl -ErrorAction SilentlyContinue)) {
         & $gitExe clone $repoUrl $srcDir
     } else {

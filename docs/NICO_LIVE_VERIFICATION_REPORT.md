@@ -171,8 +171,9 @@ successfully against real state.
 ## 9. Automated verification — LIVE (real test process, real OS)
 
 ```
-./.venv/Scripts/python.exe -m pytest tests/nico -q
-904 passed, 4 skipped in 62.96s
+./.venv/Scripts/python.exe -m pytest tests/nico -q -m "not live and not cloud and not hub"
+1139 passed, 4 skipped in 134.55s
+```
 
 ## 9b. Mobile PWA backend — LIVE VERIFIED (web leg)
 

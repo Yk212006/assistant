@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -68,6 +69,12 @@ _NOTIFICATION_COLUMNS: Dict[str, str] = {
     # The gateway approval that gated this send, when one was required.
     "approval_id": "TEXT NOT NULL DEFAULT ''",
     "auth_decision": "TEXT NOT NULL DEFAULT ''",
+    # Authorization context: who decided, when, why and the correlation id
+    # that ties the verdict to the gateway's approval/audit record.
+    "auth_actor": "TEXT NOT NULL DEFAULT ''",
+    "auth_decided_at": "TEXT NOT NULL DEFAULT ''",
+    "auth_reason": "TEXT NOT NULL DEFAULT ''",
+    "auth_correlation_id": "TEXT NOT NULL DEFAULT ''",
     # When the bridge acknowledged the send (distinct from provider delivery).
     "ack_at": "TEXT",
     "uncertain_at": "TEXT",
@@ -78,6 +85,45 @@ CREATE UNIQUE INDEX IF NOT EXISTS deferred_notifications_dedupe
     ON deferred_notifications (dedupe_key)
     WHERE dedupe_key IS NOT NULL;
 """
+
+#: Append-only authorization history. The notification row carries the latest
+#: verdict, while this table preserves every distinct verdict for audit. The
+#: unique index makes recording the same verdict twice idempotent without
+#: losing a later, different decision.
+_CREATE_AUTH_EVENTS_TABLE = """\
+CREATE TABLE IF NOT EXISTS notification_auth_events (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    notification_id INTEGER NOT NULL,
+    decision        TEXT    NOT NULL,
+    actor           TEXT    NOT NULL DEFAULT '',
+    reason          TEXT    NOT NULL DEFAULT '',
+    correlation_id  TEXT    NOT NULL DEFAULT '',
+    created_at      TEXT    NOT NULL
+);
+"""
+
+_CREATE_AUTH_EVENTS_INDEX = """\
+CREATE UNIQUE INDEX IF NOT EXISTS notification_auth_events_once
+    ON notification_auth_events
+    (notification_id, decision, correlation_id);
+"""
+
+#: Retry attempts repeat the same verdict at a new time. The index above is
+#: deliberately independent of ``created_at`` so history records each distinct
+#: authorization fact once; the first occurrence keeps its original timestamp.
+_DEDUPE_AUTH_EVENTS = """\
+DELETE FROM notification_auth_events
+ WHERE id NOT IN (
+   SELECT MIN(id) FROM notification_auth_events
+    GROUP BY notification_id, decision, correlation_id
+ );
+"""
+
+#: Only the gateway's own vocabulary is a valid authorization verdict. An
+#: arbitrary string must never be stored as an authorization outcome.
+AUTH_DECISIONS = frozenset(
+    {"approval-required", "allowed", "denied", "expired", "revoked"}
+)
 
 #: Delivery states that still need the scheduler's attention. ``uncertain``
 #: is included deliberately: a send whose acknowledgement was lost may or may
@@ -119,6 +165,12 @@ class SchedulerStore:
         self._conn.execute(_CREATE_TASKS_TABLE)
         self._conn.execute(_CREATE_LOGS_TABLE)
         self._conn.execute(_CREATE_NOTIFICATIONS_TABLE)
+        self._conn.execute(_CREATE_AUTH_EVENTS_TABLE)
+        # Earlier builds indexed on created_at, which let retries duplicate the
+        # same verdict. Collapse those rows before recreating the index.
+        self._conn.execute("DROP INDEX IF EXISTS notification_auth_events_once")
+        self._conn.execute(_DEDUPE_AUTH_EVENTS)
+        self._conn.execute(_CREATE_AUTH_EVENTS_INDEX)
         self._migrate_notifications()
         self._conn.commit()
 
@@ -421,14 +473,55 @@ class SchedulerStore:
         self._conn.commit()
 
     def set_notification_auth_decision(
-        self, notification_id: int, decision: str
-    ) -> None:
-        """Record the gateway's verdict for this notification."""
+        self,
+        notification_id: int,
+        decision: str,
+        *,
+        actor: str = "",
+        reason: str = "",
+        correlation_id: str = "",
+        decided_at: Optional[str] = None,
+    ) -> bool:
+        """Record the gateway's verdict and its authorization context.
+
+        Returns ``False`` for a verdict outside the gateway's vocabulary, so a
+        caller cannot invent an authorization outcome. The verdict is written
+        to the notification row (latest state, read by queue summaries) and to
+        an append-only history row (audit trail); recording the exact same
+        verdict twice is a no-op on the history table.
+        """
+        verdict = str(decision or "").strip().lower()
+        if verdict not in AUTH_DECISIONS:
+            return False
+        moment = decided_at or datetime.now(tz=timezone.utc).isoformat()
+        actor_value = str(actor or "")[:128]
+        reason_value = str(reason or "")[:500]
+        correlation = str(correlation_id or "")[:128]
         self._conn.execute(
-            "UPDATE deferred_notifications SET auth_decision = ? WHERE id = ?",
-            (str(decision or "")[:64], notification_id),
+            "UPDATE deferred_notifications SET auth_decision = ?, auth_actor = ?,"
+            " auth_decided_at = ?, auth_reason = ?, auth_correlation_id = ?"
+            " WHERE id = ?",
+            (verdict, actor_value, moment, reason_value, correlation, notification_id),
+        )
+        self._conn.execute(
+            "INSERT OR IGNORE INTO notification_auth_events"
+            " (notification_id, decision, actor, reason, correlation_id, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (notification_id, verdict, actor_value, reason_value, correlation, moment),
         )
         self._conn.commit()
+        return True
+
+    def list_notification_auth_events(
+        self, notification_id: int
+    ) -> List[Dict[str, Any]]:
+        """Return the authorization history for one notification, oldest first."""
+        rows = self._conn.execute(
+            "SELECT * FROM notification_auth_events WHERE notification_id = ?"
+            " ORDER BY id ASC",
+            (notification_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     def mark_notification_delivered(
         self,

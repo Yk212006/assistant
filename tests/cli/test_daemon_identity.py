@@ -31,10 +31,13 @@ def linux_process(tmp_path, monkeypatch):
     read_bytes = Path.read_bytes
 
     def proc_text(path, *args, **kwargs):
-        if str(path).startswith("/proc/"):
+        # ``Path('/proc/1/stat')`` renders with backslashes on Windows; compare
+        # the POSIX form so the fake procfs works on every platform.
+        proc_path = str(path).replace("\\", "/")
+        if proc_path.startswith("/proc/"):
             if not process["readable"]:
                 raise PermissionError("procfs unavailable")
-            if str(path) == "/proc/sys/kernel/random/boot_id":
+            if proc_path == "/proc/sys/kernel/random/boot_id":
                 return process["boot_id"] + "\n"
             if path.name == "stat" and path.parent.name.isdecimal():
                 pid = int(path.parent.name)
@@ -45,7 +48,8 @@ def linux_process(tmp_path, monkeypatch):
         return read_text(path, *args, **kwargs)
 
     def proc_bytes(path, *args, **kwargs):
-        if str(path).startswith("/proc/"):
+        proc_path = str(path).replace("\\", "/")
+        if proc_path.startswith("/proc/"):
             if not process["readable"]:
                 raise PermissionError("procfs unavailable")
             assert path.name == "cmdline"
@@ -197,7 +201,7 @@ def test_legacy_migration_rechecks_identity_after_reading_command(
 
     def recycled_after_read(path, *args, **kwargs):
         result = read_bytes(path, *args, **kwargs)
-        if str(path) == "/proc/4321/cmdline":
+        if str(path).replace("\\", "/") == "/proc/4321/cmdline":
             linux_process["starts"][4321] += 1
         return result
 

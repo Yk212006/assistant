@@ -4,8 +4,14 @@ from __future__ import annotations
 
 import pytest
 
+from openjarvis._rust_bridge import RUST_AVAILABLE
 from openjarvis.core.registry import MemoryRegistry
 from openjarvis.tools.storage.sqlite import SQLiteMemory
+
+_RUST_MEMORY_REASON = (
+    "requires the native openjarvis_rust memory backend; build it with "
+    "`uv run maturin develop -m rust/crates/openjarvis-python/Cargo.toml`"
+)
 
 # ---------------------------------------------------------------------------
 # Backend factory helpers
@@ -13,6 +19,11 @@ from openjarvis.tools.storage.sqlite import SQLiteMemory
 
 
 def _make_sqlite(tmp_path):
+    # The SQLite backend is mandatory-Rust: without the extension it raises a
+    # clear MemoryBackendUnavailable rather than degrading, so its
+    # parametrizations are gated on the dependency instead of failing.
+    if not RUST_AVAILABLE:
+        pytest.skip(_RUST_MEMORY_REASON)
     if not MemoryRegistry.contains("sqlite"):
         MemoryRegistry.register_value("sqlite", SQLiteMemory)
     return SQLiteMemory(db_path=tmp_path / "test.db")

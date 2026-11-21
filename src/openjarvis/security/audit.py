@@ -123,6 +123,18 @@ class AuditLogger:
             )
             """
         )
+        # One anchor per archived prefix. Two processes racing a prune must not
+        # both record the same prefix: the second insert fails instead of
+        # silently advancing the anchor twice. Older databases may already
+        # hold duplicates, so collapse them before creating the index.
+        self._conn.execute(
+            "DELETE FROM audit_retention WHERE id NOT IN"
+            " (SELECT MIN(id) FROM audit_retention GROUP BY archived_through_id)"
+        )
+        self._conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS audit_retention_through"
+            " ON audit_retention(archived_through_id)"
+        )
         self._conn.commit()
 
     # -- public API ----------------------------------------------------------
@@ -366,36 +378,69 @@ class AuditLogger:
             target = (
                 Path(archive_path)
                 if archive_path
-                else self._default_archive_path(through_id)
+                else self._default_archive_path(through_id, through_hash)
             )
             target.parent.mkdir(parents=True, exist_ok=True)
             if target.exists():
-                raise ValueError(f"Refusing to overwrite an existing archive: {target}")
-            archive = sqlite3.connect(str(target))
-            try:
-                archive.execute(
-                    """
-                    CREATE TABLE security_events (
-                        id INTEGER PRIMARY KEY,
-                        timestamp REAL,
-                        event_type TEXT,
-                        findings_json TEXT,
-                        content_preview TEXT,
-                        action_taken TEXT,
-                        row_hash TEXT DEFAULT '',
-                        prev_hash TEXT DEFAULT ''
+                # A previous run archived these rows and stopped before the
+                # delete committed. Reusing that archive makes the retry
+                # idempotent instead of failing forever on the same name; a
+                # different archive, or an explicit path, is never overwritten.
+                if archive_path or not self._archive_has_row(
+                    target, through_id, through_hash
+                ):
+                    raise ValueError(
+                        f"Refusing to overwrite an existing archive: {target}"
                     )
-                    """
+            else:
+                # Write beside the target and replace atomically: two pruners
+                # racing on the same deterministic name must never interleave
+                # writes into one archive file.
+                import os as _os
+
+                temporary = target.with_name(
+                    f"{target.name}.tmp-{_os.getpid()}-{id(rows)}"
                 )
-                archive.executemany(
-                    "INSERT INTO security_events (id, timestamp, event_type,"
-                    " findings_json, content_preview, action_taken, row_hash,"
-                    " prev_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    rows,
-                )
-                archive.commit()
-            finally:
-                archive.close()
+                try:
+                    archive = sqlite3.connect(str(temporary))
+                except sqlite3.Error:
+                    temporary.unlink(missing_ok=True)
+                    raise
+                try:
+                    archive.execute(
+                        """
+                        CREATE TABLE security_events (
+                            id INTEGER PRIMARY KEY,
+                            timestamp REAL,
+                            event_type TEXT,
+                            findings_json TEXT,
+                            content_preview TEXT,
+                            action_taken TEXT,
+                            row_hash TEXT DEFAULT '',
+                            prev_hash TEXT DEFAULT ''
+                        )
+                        """
+                    )
+                    archive.executemany(
+                        "INSERT INTO security_events (id, timestamp, event_type,"
+                        " findings_json, content_preview, action_taken, row_hash,"
+                        " prev_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        rows,
+                    )
+                    archive.commit()
+                except sqlite3.Error:
+                    # Close before unlinking: Windows refuses to remove a file
+                    # that a live SQLite handle still holds open.
+                    archive.close()
+                    temporary.unlink(missing_ok=True)
+                    raise
+                finally:
+                    archive.close()
+                try:
+                    _os.replace(temporary, target)
+                except OSError:
+                    temporary.unlink(missing_ok=True)
+                    raise
 
             self._conn.execute(
                 "INSERT INTO audit_retention (archived_through_id,"
@@ -410,14 +455,44 @@ class AuditLogger:
             plan["archive_path"] = str(target)
             return plan
 
-    def _default_archive_path(self, through_id: int = 0) -> Path:
+    def _default_archive_path(
+        self, through_id: int = 0, through_hash: str = ""
+    ) -> Path:
+        """Name an archive after the rows it holds.
+
+        The anchor id and hash make the name deterministic, so a run that was
+        interrupted after writing the archive can find that same file and
+        finish the delete instead of writing a second copy. Without a hash
+        (an empty chain) a timestamp keeps two prunes in one second apart.
+        """
         import time as _time
 
+        digest = str(through_hash or "")[:12]
+        if through_id and digest:
+            return self._db_path.with_name(
+                f"{self._db_path.stem}.archive-{int(through_id)}-{digest}.db"
+            )
         stamp = _time.strftime("%Y%m%dT%H%M%S", _time.localtime())
-        # Two prunes within the same second must not target the same file.
         return self._db_path.with_name(
             f"{self._db_path.stem}.archive-{stamp}-{int(through_id)}.db"
         )
+
+    @staticmethod
+    def _archive_has_row(target: Path, through_id: int, through_hash: str) -> bool:
+        """Return whether *target* already holds the archived anchor row."""
+        try:
+            archive = sqlite3.connect(f"file:{target}?mode=ro", uri=True)
+        except sqlite3.Error:
+            return False
+        try:
+            row = archive.execute(
+                "SELECT row_hash FROM security_events WHERE id = ?", (through_id,)
+            ).fetchone()
+        except sqlite3.Error:
+            return False
+        finally:
+            archive.close()
+        return row is not None and str(row[0] or "") == str(through_hash or "")
 
     @_db_locked
     def count(self) -> int:

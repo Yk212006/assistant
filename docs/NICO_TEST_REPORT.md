@@ -4,7 +4,31 @@ Date: 2026-11-20
 Branch: `feature/nico-complete-remediation`
 Host: Windows 11, `.venv` Python 3.11.9
 
-## Final measured result
+## Measured result — 2026-11-21 (current)
+
+```
+./.venv/Scripts/python.exe -m pytest tests/nico -q -m "not live and not cloud and not hub"
+1139 passed, 4 skipped in 134.55s
+```
+
+```
+./.venv/Scripts/ruff.exe check src/ tests/           # All checks passed!
+./.venv/Scripts/ruff.exe format --check src/ tests/  # 1576 files already formatted
+```
+
+The nine audited suites together (`tests/nico tests/scheduler tests/channels`,
+`tests/tools tests/security`, `tests/cli`, `tests/memory tests/connectors
+tests/install`), each run with `-m "not live and not cloud and not hub"`:
+
+```
+5573 passed, 312 skipped, 5 deselected, 0 failed
+```
+
+The skips are the unbuilt `openjarvis_rust` extension (71 in `tests/memory` alone),
+genuinely platform-inapplicable POSIX assertions, and environment-gated live
+checks. No test was deleted, weakened, skipped or deselected for this result.
+
+## Historical measurement — 2026-11-20
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q

@@ -60,7 +60,22 @@ def build_safe_env(
 
 
 def kill_process_tree(pid: int) -> None:
-    """Kill a process and all its children (best effort)."""
+    """Kill a process and all its children (best effort).
+
+    Windows has no process groups usable from a signal API for an unrelated
+    process, so the whole tree is terminated through ``taskkill /T /F``. A pid
+    that does not exist is not an error.
+    """
+    if os.name == "nt":  # pragma: no cover - Windows only
+        try:
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(pid)],
+                capture_output=True,
+                check=False,
+            )
+        except OSError as exc:
+            logger.debug("Failed to terminate process tree %d: %s", pid, exc)
+        return
     try:
         os.killpg(os.getpgid(pid), signal.SIGTERM)
     except (OSError, ProcessLookupError) as exc:
@@ -91,6 +106,15 @@ def run_sandboxed(
     env = build_safe_env(passthrough=env_passthrough, extra=env_extra)
     cwd = working_dir if working_dir and os.path.isdir(working_dir) else None
 
+    # ``os.setsid`` does not exist on Windows; a new process group there is
+    # requested with CREATE_NEW_PROCESS_GROUP, and the tree is killed with
+    # ``taskkill`` rather than a signal.
+    group_options: Dict[str, object] = {}
+    if os.name == "nt":
+        group_options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        group_options["preexec_fn"] = os.setsid
+
     result = SandboxResult()
     try:
         proc = subprocess.Popen(
@@ -102,7 +126,7 @@ def run_sandboxed(
             text=True,
             env=env,
             cwd=cwd,
-            preexec_fn=os.setsid,  # New process group
+            **group_options,
         )
         try:
             stdout, stderr = proc.communicate(timeout=timeout)

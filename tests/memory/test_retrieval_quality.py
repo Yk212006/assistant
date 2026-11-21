@@ -4,8 +4,18 @@ from __future__ import annotations
 
 import pytest
 
+from openjarvis._rust_bridge import RUST_AVAILABLE
 from openjarvis.core.registry import MemoryRegistry
 from openjarvis.tools.storage.sqlite import SQLiteMemory
+
+# Retrieval quality is measured on the mandatory-Rust SQLite/FTS5 backend.
+pytestmark = pytest.mark.skipif(
+    not RUST_AVAILABLE,
+    reason=(
+        "requires the native openjarvis_rust memory backend; build it with "
+        "`uv run maturin develop -m rust/crates/openjarvis-python/Cargo.toml`"
+    ),
+)
 
 # ---------------------------------------------------------------------------
 # Shared corpus

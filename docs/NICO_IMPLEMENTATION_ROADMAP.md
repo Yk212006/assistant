@@ -3,13 +3,19 @@
 Phases are sequential. A phase is only complete when its functionality is
 implemented, tested, executed and documented — file existence is not evidence.
 
-## Phase 0 — Baseline audit  ✅ complete
+Phase numbers here (`P00`–`P15`) are this roadmap's own delivery phases. The
+status table in `NICO_IMPLEMENTATION_PROGRESS.md` uses different row numbers
+(`S00`–`S19`); the two are joined by the cross-reference in that document and by
+`NICO_REQUIREMENTS_TRACEABILITY.md`. Neither set is renumbered, because both are
+historical records.
+
+## Phase 0 (P00) — Baseline audit  ✅ complete
 
 Deliverables: this document set, a reproducible baseline run and a failure
 classification proving which failures pre-date NICO.
 Evidence: `NICO_BASELINE_AUDIT.md` §4.
 
-## Phase 1 — Foundation and NICO integration  ✅ complete
+## Phase 1 (P01) — Foundation and NICO integration  ✅ complete
 
 Implemented:
 
@@ -29,7 +35,7 @@ unmodified code).
 Not done in this phase: clean-machine installation test, PyO3/desktop builds
 (no Rust toolchain on this host).
 
-## Phase 2 — Universal permission and action gateway  ✅ complete (local)
+## Phase 2 (P02) — Universal permission and action gateway  ✅ complete (local)
 
 Implemented in `security/permission_gateway.py`, wired into
 `ToolExecutor.execute()` and inherited process-wide:
@@ -50,7 +56,7 @@ Still open for this phase (not required to gate local tool dispatch):
 - an approval UI in the desktop/web client;
 - policy files mapping organisational roles to risk thresholds.
 
-## Phase 3 — Memory and personalisation  ✅ complete
+## Phase 3 (P03) — Memory and personalisation  ✅ complete
 
 Implemented on top of the existing `FactStore` (no second database):
 
@@ -84,7 +90,7 @@ semantic scorer (the native memory backend cannot be built on this host), and
 memory contents are not yet encrypted at rest (Phase 14 encrypts backups,
 not the live database).
 
-## Phase 4 — Voice and audio  ✅ complete (local surface)
+## Phase 4 (P04) — Voice and audio  ✅ complete (local surface)
 
 Implemented:
 
@@ -130,7 +136,7 @@ interrupt-while-speaking, per-device selection (`nico.voice_device`), cloud TTS
 voices under `local_only = false`, and the desktop UI's voice controls. A
 refused push-to-talk run without a TTY exits 1 with a clear message.
 
-## Phase 5 — Local AI orchestration  ✅ complete (local surface)
+## Phase 5 (P05) — Local AI orchestration  ✅ complete (local surface)
 
 Implemented:
 
@@ -185,7 +191,7 @@ is the verified live path, and both agents share the same lifecycle guard);
 per-model context/VRAM tuning; and automatic rollback to a previously active
 model after a failed switch.
 
-## Phase 6 — Windows desktop automation  ✅ complete (Windows local surface)
+## Phase 6 (P06) — Windows desktop automation  ✅ complete (Windows local surface)
 
 Implemented:
 
@@ -234,7 +240,7 @@ selection, UAC elevation, and launching a GUI document during acceptance. The
 Windows `subprocess_sandbox` still uses POSIX process-group calls, so its
 pre-existing failures remain; desktop operations do not depend on it.
 
-## Phase 7 — Browser automation and research  ✅ complete (local surface)
+## Phase 7 (P07) — Browser automation and research  ✅ complete (local surface)
 
 Implemented:
 
@@ -291,7 +297,7 @@ user-approved save flow. Citation research does not synthesize prose with the
 local model; it produces a source-grounded report from search results and
 optional extracted text.
 
-## Phase 8 — Google productivity  ✅ complete (local surface)
+## Phase 8 (P08) — Google productivity  ✅ complete (local surface)
 
 Implemented:
 
@@ -336,7 +342,7 @@ Google account/client credentials were provided on this host. Consequently no
 real mailbox read, archive, trash, Calendar RSVP, Drive read or Tasks list was
 verified. Gmail send is deliberately absent rather than approximated.
 
-## Phase 9 — GitHub integration  ✅ complete (local surface)
+## Phase 9 (P09) — GitHub integration  ✅ complete (local surface)
 
 Implemented:
 
@@ -386,7 +392,7 @@ repository, issue or pull-request request was executed. Merging was not
 performed against GitHub; approval and replay behaviour is verified against
 mocked connector calls.
 
-## Phase 10 — WhatsApp  ✅ complete (local policy surface; login blocked)
+## Phase 10 (P10) — WhatsApp  ✅ complete (local policy surface; login blocked)
 
 Implemented:
 
@@ -430,7 +436,7 @@ Not done: no WhatsApp account was linked because scanning the QR needs the
 user's phone, so no live message was sent or received and the allow-list was
 not exercised against a real account. Login remains a user step.
 
-## Phase 11 — Shopping and Home Assistant  ✅ complete (offline acceptance)
+## Phase 11 (P11) — Shopping and Home Assistant  ✅ complete (offline acceptance)
 
 Implemented:
 
@@ -484,7 +490,7 @@ Not done: no Home Assistant instance or Amazon/Flipkart API keys were available
 on this host, so no live entity was read or controlled and no live catalogue was
 queried. Those paths are verified against mocked HTTP only.
 
-## Phase 12 — Scheduler and autonomy  ✅ complete (local surface)
+## Phase 12 (P12) — Scheduler and autonomy  ✅ complete (local surface)
 
 Implemented:
 
@@ -526,7 +532,7 @@ for an approval it cannot receive — it pauses, and the user must raise
 `auto_approve_max_risk` or resume it explicitly. No multi-day daemon soak test
 was run.
 
-## Phase 13 — Mobile access (web app + WhatsApp chat)  ✅ complete (local surface)
+## Phase 13 (P13) — Mobile access (web app + WhatsApp chat)  ✅ complete (local surface)
 
 Native clients were blocked by the missing iOS/Android toolchains, so mobile
 access is delivered as two surfaces that share one implementation:
@@ -559,7 +565,7 @@ the transport is encrypted). A model turn whose tool needs
 approval returns the approval requirement in the reply instead of blocking the
 turn.
 
-## Phase 14 — Remote access, backup, reliability  ✅ complete (local surface)
+## Phase 14 (P14) — Remote access, backup, reliability  ✅ complete (local surface)
 
 Implemented:
 
@@ -596,7 +602,7 @@ same Windows user on the same machine; there is still no process sandbox
 (Phase 6's in-process limitation stands); no multi-day soak or network-loss
 drill was run.
 
-## Phase 15 — Deployment and release  ✅ complete (local surface)
+## Phase 15 (P15) — Deployment and release  ✅ complete (local surface)
 
 `nico install` provisions and inspects one machine without administrator
 rights. It extends the existing `deploy/windows` scaffolding instead of
@@ -610,7 +616,7 @@ entry — each with the command that fixes it — and exits 1 while a required
 check is not ready.
 * `apply --yes` writes a local-first config and the shim (idempotent, refuses
 to replace either without `--force`). The per-user ONLOGON task (`--service`),
-``--startup` entry and model pull (`--pull`) happen only when asked; `--dry-run`
+`--startup` entry and model pull (`--pull`) happen only when asked; `--dry-run`
 prints the exact steps and changes nothing.
 * `uninstall --yes` removes the shim, task and startup entry and keeps state.
 `--purge` deletes state only after refusing an unowned, shallow or home

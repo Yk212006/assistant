@@ -423,13 +423,24 @@ class PrivacyScanner:
         return results
 
     def run_quick(self) -> list[ScanResult]:
-        """Run only critical checks: disk encryption + cloud sync agents."""
-        current_plat = "darwin" if sys.platform == "darwin" else "linux"
-        quick_checks: list[Callable[[], ScanResult]]
-        if current_plat == "darwin":
-            quick_checks = [self.check_filevault, self.check_cloud_sync_agents]
-        else:
+        """Run only critical checks: disk encryption + cloud sync agents.
+
+        A check that inspects another platform's stack (FileVault on Linux,
+        LUKS on Windows) is never part of the quick set: it can only report a
+        meaningless ``skip``/``ok`` and would tell the user their disk was
+        checked when it was not.
+        """
+        if sys.platform == "darwin":
+            quick_checks: list[Callable[[], ScanResult]] = [
+                self.check_filevault,
+                self.check_cloud_sync_agents,
+            ]
+        elif sys.platform.startswith("linux"):
             quick_checks = [self.check_luks, self.check_cloud_sync_agents]
+        else:
+            # Windows has no implemented disk-encryption probe yet; the cloud
+            # sync agents are still meaningful and safe to report.
+            quick_checks = [self.check_cloud_sync_agents]
         results = []
         for check_fn in quick_checks:
             result = check_fn()

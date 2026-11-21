@@ -94,6 +94,12 @@ SEND_ACK_TIMEOUT = 30.0
 #: longer than this only delays a `connect()` that is going to fail anyway.
 STATUS_TIMEOUT = 1.0
 
+#: How often a running bridge republishes its shared status while idle. The
+#: status file is only trusted for ``STATUS_TTL_SECONDS`` (90s), so a healthy
+#: but quiet bridge must refresh it well within that window or every other
+#: process would read "unknown" and report a working bridge as missing.
+HEARTBEAT_INTERVAL_SECONDS = 30.0
+
 
 class BridgeSetupError(RuntimeError):
     """A bridge could not be prepared. ``kind`` is a stable classification."""
@@ -195,6 +201,12 @@ class WhatsAppBaileysChannel(BaseChannel):
         self._process: Optional[subprocess.Popen] = None
         self._reader_thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
+        # Periodic status publisher for an idle bridge. Without it the shared
+        # status file only changes on state transitions, so a connected but
+        # silent bridge ages past the reader's TTL and looks like no bridge at
+        # all. The thread belongs to one generation and stops with it.
+        self._heartbeat_thread: Optional[threading.Thread] = None
+        self._heartbeat_stop = threading.Event()
         self._runtime_dir = _DEFAULT_RUNTIME_DIR
         self._last_qr: str = ""
         self._qr_deadline: Optional[float] = None
@@ -559,6 +571,7 @@ class WhatsAppBaileysChannel(BaseChannel):
                     process.pid,
                 )
                 self._publish_shared_status()
+                self._start_heartbeat(generation)
             except Exception:
                 # Never leave a half-started bridge behind: a process without a
                 # reader would keep running while nothing drains its stdout.
@@ -636,6 +649,9 @@ class WhatsAppBaileysChannel(BaseChannel):
         """Send disconnect command to the bridge and terminate the subprocess."""
         with self._lifecycle_lock:
             self._stop_event.set()
+            # Stop the heartbeat before the shutdown transition: a beat that
+            # landed after the final state was published would rewrite the
+            # status file with stale state.
             with self._lock:
                 process = self._process
                 thread = self._reader_thread
@@ -644,6 +660,8 @@ class WhatsAppBaileysChannel(BaseChannel):
                 # the state a fresh generation will own.
                 self._generation += 1
                 self._fail_pending_locked("disconnect")
+
+            self._stop_heartbeat()
 
             if process is not None and process.stdin is not None:
                 try:
@@ -673,6 +691,58 @@ class WhatsAppBaileysChannel(BaseChannel):
                 self._last_bridge_exit = False
                 self._status = ChannelStatus.DISCONNECTED
             self._release_ownership()
+
+    def _start_heartbeat(self, generation: int) -> None:
+        """Start periodic status publishing for one live bridge generation.
+
+        Event-only publishing leaves a healthy idle bridge invisible after
+        ``STATUS_TTL_SECONDS``. The heartbeat keeps a live session visible and
+        stops the moment its process is gone, so it can never make a dead
+        bridge look healthy.
+        """
+        self._stop_heartbeat()
+        with self._lock:
+            process = self._process
+            stop = threading.Event()
+            thread = threading.Thread(
+                target=self._heartbeat_loop,
+                args=(generation, stop),
+                name="whatsapp-baileys-heartbeat",
+                daemon=True,
+            )
+            self._heartbeat_stop = stop
+            self._heartbeat_thread = thread
+        if process is None:
+            return
+        thread.start()
+
+    def _stop_heartbeat(self) -> None:
+        """Stop the heartbeat thread and wait briefly for it to finish."""
+        with self._lock:
+            stop = self._heartbeat_stop
+            thread = self._heartbeat_thread
+            # Replace both fields under the lock so a concurrent start cannot
+            # attach the new generation's thread to the old stop event.
+            self._heartbeat_stop = threading.Event()
+            self._heartbeat_thread = None
+        stop.set()
+        self._join_reader(thread)
+
+    def _heartbeat_loop(self, generation: int, stop: threading.Event) -> None:
+        """Republish the shared status while this generation's process lives."""
+        while not stop.wait(HEARTBEAT_INTERVAL_SECONDS):
+            with self._lock:
+                if generation != self._generation:
+                    return
+                process = self._process
+            if process is None:
+                return
+            if self._exit_code(process) is not None:
+                # Publish the demotion now: leaving the last beat in place
+                # would keep a crashed bridge looking healthy for a full TTL.
+                self._mark_bridge_exited(process)
+                return
+            self._publish_shared_status()
 
     def _release_ownership(self) -> None:
         """Drop the auth-directory lock and the shared status file."""
@@ -755,6 +825,9 @@ class WhatsAppBaileysChannel(BaseChannel):
             if self._status in (ChannelStatus.CONNECTED, ChannelStatus.CONNECTING):
                 self._status = ChannelStatus.DISCONNECTED
         self._publish_shared_status()
+        # No process means no heartbeat: stop it here so a exited bridge does
+        # not keep a daemon thread alive until the next interval.
+        self._stop_heartbeat()
         return True
 
     def _reconcile_status(self) -> None:
@@ -1244,6 +1317,7 @@ class WhatsAppBaileysChannel(BaseChannel):
 
 __all__ = [
     "BridgeSetupError",
+    "HEARTBEAT_INTERVAL_SECONDS",
     "QR_TTL_SECONDS",
     "SEND_ACK_TIMEOUT",
     "SEND_FAILED",

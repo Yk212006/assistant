@@ -5,12 +5,26 @@ from __future__ import annotations
 import importlib
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
+from openjarvis._rust_bridge import RUST_AVAILABLE
 from openjarvis.cli import cli
 from openjarvis.core.registry import MemoryRegistry
 from openjarvis.memory.store import LocalFactStore
 from openjarvis.tools.storage.sqlite import SQLiteMemory
+
+# The SQLite memory backend is mandatory-Rust by design: without the compiled
+# ``openjarvis_rust`` extension it raises ``MemoryBackendUnavailable`` rather
+# than degrading silently. These command tests exercise that backend, so they
+# are gated on the dependency being present instead of pretending it passed.
+pytestmark = pytest.mark.skipif(
+    not RUST_AVAILABLE,
+    reason=(
+        "requires the native openjarvis_rust memory backend; build it with "
+        "`uv run maturin develop -m rust/crates/openjarvis-python/Cargo.toml`"
+    ),
+)
 
 
 def _register_sqlite():

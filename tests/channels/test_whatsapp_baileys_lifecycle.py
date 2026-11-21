@@ -599,3 +599,72 @@ class _BaileysConfig:
         self.auth_dir = str(tmp_path / "auth")
         self.assistant_name = "NICO"
         self.assistant_has_own_number = False
+
+
+# ---------------------------------------------------------------------------
+# Heartbeat: an idle bridge must stay visible, a dead one must not
+# ---------------------------------------------------------------------------
+
+
+def _record_status_writes(monkeypatch, interval: float = 0.02):
+    import openjarvis.channels.whatsapp_baileys as whatsapp_baileys
+
+    writes: List[Dict[str, Any]] = []
+
+    def _write(*args: Any, **kwargs: Any) -> bool:
+        writes.append(dict(kwargs))
+        return True
+
+    monkeypatch.setattr(
+        whatsapp_baileys, "HEARTBEAT_INTERVAL_SECONDS", interval, raising=True
+    )
+    monkeypatch.setattr(whatsapp_baileys, "write_bridge_status", _write)
+    return writes
+
+
+def test_an_idle_bridge_keeps_publishing_its_shared_status(bridge, monkeypatch):
+    channel, spawned = bridge
+    writes = _record_status_writes(monkeypatch)
+
+    channel.connect()
+
+    # No state event ever arrives: only the heartbeat can refresh the file.
+    assert _wait_for(lambda: len(writes) >= 3)
+    assert channel._heartbeat_thread is not None
+    assert channel._heartbeat_thread.name == "whatsapp-baileys-heartbeat"
+    # An idle bridge is connecting, never "connected": a heartbeat must not
+    # manufacture a healthy session that no status event ever reported.
+    assert all(entry.get("state") != "connected" for entry in writes)
+    assert all(entry.get("bridge_pid") == spawned[0].pid for entry in writes)
+
+
+def test_the_heartbeat_stops_when_the_bridge_process_dies(bridge, monkeypatch):
+    channel, spawned = bridge
+    writes = _record_status_writes(monkeypatch)
+
+    channel.connect()
+    assert _wait_for(lambda: len(writes) >= 2)
+
+    spawned[0].crash()
+    assert _wait_for(lambda: channel.status() == ChannelStatus.DISCONNECTED)
+
+    # The last beat published the demotion; nothing may publish health after.
+    count = len(writes)
+    time.sleep(0.1)
+    assert len(writes) == count
+    assert channel._heartbeat_thread is None
+
+
+def test_a_clean_disconnect_stops_the_heartbeat(bridge, monkeypatch):
+    channel, _spawned = bridge
+    writes = _record_status_writes(monkeypatch)
+
+    channel.connect()
+    assert _wait_for(lambda: len(writes) >= 2)
+
+    channel.disconnect()
+    count = len(writes)
+    time.sleep(0.1)
+
+    assert len(writes) == count
+    assert channel._heartbeat_thread is None

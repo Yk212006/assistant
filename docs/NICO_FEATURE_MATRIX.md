@@ -6,24 +6,31 @@ verification (hardware, external account, platform build) has not happened.
 **Foundation only** = reusable OpenJarvis code exists but is not yet
 NICO-integrated or NICO-tested. **Not started** = no NICO work exists.
 
+Row numbers in the first table are the roadmap's delivery phases (`P00`–`P15`).
+They are not the status-row numbers of `NICO_IMPLEMENTATION_PROGRESS.md`
+(`S00`–`S19`); see the cross-reference there and in
+`NICO_REQUIREMENTS_TRACEABILITY.md`. Evidence rows below are supporting detail,
+not an additional requirement surface, and "Done" does not mean live-verified
+against an account, phone or hardware.
+
 | # | Phase | Status | Evidence / blocker |
 |---|---|---|---|
-| 0 | Baseline audit | **Done** | `NICO_BASELINE_AUDIT.md`; unmodified-tree run: 61 failed / 2,790 passed / 188 skipped |
-| 1 | Foundation & NICO integration | **Done** | `nico` entry point, `[nico]` profile, persona, health checks, local-first enforcement; 72 NICO tests pass; regressions: 0 |
-| 2 | Universal permission gateway | **Done** (local surface) | Risk tiers, approvals, TTL, single use, revocation, audit, fail-closed; 33 gateway tests incl. 12 adversarial bypass tests |
-| 3 | Memory & personalisation | **Done** (local surface), semantic recall **LIVE VERIFIED** | Scoped `NicoMemory` over the existing fact store: kinds, user/project isolation, ranked recall, summaries, correction, deletion, export/import, verified backup/restore, credential rejection on every write path; 48 memory tests plus 31 for the local embedding backends |
-| 4 | Voice & audio | **Done** (local surface) | `nico/voice.py` (wake word, push-to-talk, local-only profile, device reporting) + `nico/voice_session.py` (hands-free loop) + `nico voice`; real mic capture, Kokoro synthesis, faster-whisper round-trip, spoken reply through the gateway, 42 voice tests, plus a system-wide `RegisterHotKey` push-to-talk path (`--global-hotkey`, 12 tests, live-verified) |
-| 5 | Local AI orchestration | **Done** (local surface) | `nico/models.py` discovery/pull/switch/unload with gateway tiers and a RAM/VRAM fit guard; `orchestrator` and `native_react` refuse missing/oversized models before inference; 13 lifecycle tests; live gated switch/pull, live unload, and a real two-tool `qwen2.5:3b` orchestration (391 → 410) |
-| 6 | Windows automation | **Done** (Windows local surface) | `nico/desktop.py` + `tools/desktop.py` + `nico desktop {info,windows,screen,open}`; read-only inspection, gateway-gated screen/open actions, opt-in screen awareness, executable/sensitive-path refusals; 192 NICO tests and live capture/approval runs |
-| 7 | Browser automation & research | **Done** (local surface) | Playwright/Chromium installed; `security/browser_guard.py` URL/request/download/form guards; `nico/research.py` + `nico web {search,fetch,research}` citation reports; 218 NICO tests, live Chromium navigation/DOM/download/SSRF/screenshot and live 3-source research run |
-| 8 | Google productivity | **Partial** | `nico/google.py`, nine gateway tools and `nico google …` commands over the existing OAuth connectors; 30 Google tests pass; live OAuth/API run blocked by no Google consent on this host |
-| 9 | GitHub integration | **Partial** | `nico/github.py`, fifteen gateway tools and `nico github …` over the existing token connector; 50 GitHub tests pass; live API run blocked by no GitHub token/test repository on this host |
-| 10 | WhatsApp | **Partial** | `nico/whatsapp.py` dual-account policy, 41 tests and a compiled bridge with a live QR handshake; login/send blocked because no WhatsApp account was linked |
-| 11 | Shopping & Home Assistant | **Partial (offline)** | Home Assistant connector with tiered control and read-only Amazon/Flipkart search; 53 NICO tests + 15 connector tests; live services blocked by no Home Assistant instance or shopping API keys |
-| 12 | Scheduler & autonomy | **Done** (local surface) | `nico/autonomy.py` + `nico/scheduler.py` + `nico autonomy add/status/tick/inbox/flush/start`; 64 tests, live Ollama run, crash recovery, live blocked-task pause and quiet-hours hold/flush; notifications are local-only and unattended tasks pause rather than await approval |
-| 13 | Mobile access (web app + WhatsApp chat) | **Done** (local surface) | `nico/mobile.py` + `nico/mobile_web.py` + `nico mobile {pair,status,web,whatsapp}`; 99 tests; live paired web app with two real `qwen2.5:3b` turns and replayed history, live approval listed/approved from the phone API, live bridge run (stranger ignored, duplicate answered once, commands). Native iOS/Android and a linked WhatsApp account remain external |
-| 14 | Remote access, backup, reliability | **Done** (local surface) | `nico/remote.py` (bind policy, Tailscale detection, revocable device tokens) + `nico/backup.py` (AES-256-GCM or DPAPI, hashed manifest, verified restore); 76 tests; live refusal/allow checks, live token issue→use→revoke, live AES and DPAPI backup→restore into fresh homes. Tailscale not installed here, so no live tailnet bind |
-| 15 | Deployment & installer | **Done** (local surface) | `nico/installer.py` + `nico install {status,apply,uninstall,update}` + `deploy/windows/nico-install.ps1`; 41 tests; live status, dry-run, apply/config+shim, shim execution, uninstall (state kept), purge, and a PowerShell `-DryRun`. Real logon-task registration left to the user; clean-machine install untested |
+| P00 | Baseline audit | **Done** | `NICO_BASELINE_AUDIT.md`; unmodified-tree run: 61 failed / 2,790 passed / 188 skipped |
+| P01 | Foundation & NICO integration | **Done** | `nico` entry point, `[nico]` profile, persona, health checks, local-first enforcement; 72 NICO tests pass; regressions: 0 |
+| P02 | Universal permission gateway | **Done** (local surface) | Risk tiers, approvals, TTL, single use, revocation, audit, fail-closed; 33 gateway tests incl. 12 adversarial bypass tests |
+| P03 | Memory & personalisation | **Done** (local surface), semantic recall **LIVE VERIFIED** | Scoped `NicoMemory` over the existing fact store: kinds, user/project isolation, ranked recall, summaries, correction, deletion, export/import, verified backup/restore, credential rejection on every write path; 48 memory tests plus 31 for the local embedding backends |
+| P04 | Voice & audio | **Done** (local surface) | `nico/voice.py` (wake word, push-to-talk, local-only profile, device reporting) + `nico/voice_session.py` (hands-free loop) + `nico voice`; real mic capture, Kokoro synthesis, faster-whisper round-trip, spoken reply through the gateway, 42 voice tests, plus a system-wide `RegisterHotKey` push-to-talk path (`--global-hotkey`, 12 tests, live-verified) |
+| P05 | Local AI orchestration | **Done** (local surface) | `nico/models.py` discovery/pull/switch/unload with gateway tiers and a RAM/VRAM fit guard; `orchestrator` and `native_react` refuse missing/oversized models before inference; 13 lifecycle tests; live gated switch/pull, live unload, and a real two-tool `qwen2.5:3b` orchestration (391 → 410) |
+| P06 | Windows automation | **Done** (Windows local surface) | `nico/desktop.py` + `tools/desktop.py` + `nico desktop {info,windows,screen,open}`; read-only inspection, gateway-gated screen/open actions, opt-in screen awareness, executable/sensitive-path refusals; 192 NICO tests and live capture/approval runs |
+| P07 | Browser automation & research | **Done** (local surface) | Playwright/Chromium installed; `security/browser_guard.py` URL/request/download/form guards; `nico/research.py` + `nico web {search,fetch,research}` citation reports; 218 NICO tests, live Chromium navigation/DOM/download/SSRF/screenshot and live 3-source research run |
+| P08 | Google productivity | **Partial** | `nico/google.py`, nine gateway tools and `nico google …` commands over the existing OAuth connectors; 30 Google tests pass; live OAuth/API run blocked by no Google consent on this host |
+| P09 | GitHub integration | **Partial** | `nico/github.py`, fifteen gateway tools and `nico github …` over the existing token connector; 50 GitHub tests pass; live API run blocked by no GitHub token/test repository on this host |
+| P10 | WhatsApp | **Partial** | `nico/whatsapp.py` dual-account policy, 41 tests and a compiled bridge with a live QR handshake; login/send blocked because no WhatsApp account was linked |
+| P11 | Shopping & Home Assistant | **Partial (offline)** | Home Assistant connector with tiered control and read-only Amazon/Flipkart search; 53 NICO tests + 15 connector tests; live services blocked by no Home Assistant instance or shopping API keys |
+| P12 | Scheduler & autonomy | **Done** (local surface) | `nico/autonomy.py` + `nico/scheduler.py` + `nico autonomy add/status/tick/inbox/flush/start`; 64 tests, live Ollama run, crash recovery, live blocked-task pause and quiet-hours hold/flush; notifications are local-only and unattended tasks pause rather than await approval |
+| P13 | Mobile access (web app + WhatsApp chat) | **Done** (local surface) | `nico/mobile.py` + `nico/mobile_web.py` + `nico mobile {pair,status,web,whatsapp}`; 99 tests; live paired web app with two real `qwen2.5:3b` turns and replayed history, live approval listed/approved from the phone API, live bridge run (stranger ignored, duplicate answered once, commands). Native iOS/Android and a linked WhatsApp account remain external |
+| P14 | Remote access, backup, reliability | **Done** (local surface) | `nico/remote.py` (bind policy, Tailscale detection, revocable device tokens) + `nico/backup.py` (AES-256-GCM or DPAPI, hashed manifest, verified restore); 76 tests; live refusal/allow checks, live token issue→use→revoke, live AES and DPAPI backup→restore into fresh homes. Tailscale not installed here, so no live tailnet bind |
+| P15 | Deployment & installer | **Done** (local surface) | `nico/installer.py` + `nico install {status,apply,uninstall,update}` + `deploy/windows/nico-install.ps1`; 41 tests; live status, dry-run, apply/config+shim, shim execution, uninstall (state kept), purge, and a PowerShell `-DryRun`. Real logon-task registration left to the user; clean-machine install untested |
 
 ## Remediation addendum (2026-11-19)
 
@@ -54,8 +61,31 @@ an external account or hardware.
 | Telephony/SMS fallback | **NOT IMPLEMENTED** | No compliant provider selected/authorized |
 | Cloud model providers | **PARTIAL** (existing, off by default) | `local_only=true`; untested here by design |
 
-Totals for this branch: `tests/nico` **904 passed, 4 skipped**; `ruff check`
-and `ruff format --check` clean on the touched packages.
+Totals for this branch: `tests/nico` **1139 passed, 4 skipped**; the nine
+audited suites **5573 passed, 312 skipped, 5 deselected, 0 failed**; `ruff check`
+and `ruff format --check` clean (`1576 files already formatted`).
+
+### Completion pass addendum (2026-11-21)
+
+Measured on this working tree (`06a727c` plus uncommitted changes) after the
+findings in `NICO_FULL_AUDIT.md`:
+
+| Finding | Status | Evidence |
+|---|---|---|
+| Portable Apple Calendar date/time labels | **Done** | `_time_label`/`_date_label` replace `%-d`/`%-I`; `test_event_formatting_is_portable_on_every_platform` |
+| WhatsApp idle-bridge heartbeat (~30 s) | **Done** | `HEARTBEAT_INTERVAL_SECONDS = 30.0`; started on connect, stopped on disconnect and process exit; 3 lifecycle tests |
+| Notification authorization persisted and audited | **Done** | `notification_auth_events` + `set_notification_auth_decision(actor=, reason=, correlation_id=)`; notifier verdict threaded through every post-authorization outcome; 5 scheduler tests |
+| Windows least-privilege ACLs verified, not assumed | **Done** | `security/file_utils.py` checks real SIDs (`icacls`/PowerShell) plus a broad-SID denylist; Windows ACL tests |
+| Windows subprocess sandbox | **Done** | `CREATE_NEW_PROCESS_GROUP` + `taskkill /T /F`; `os.setsid` only on POSIX; portable tests |
+| Windows quick scan no longer probes LUKS | **Done** | `cli/scan_cmd.py` dispatches by platform; Windows runs `check_cloud_sync_agents` |
+| Installer `file://` URLs with drive letters | **Done** | `deploy/windows/install.ps1` converts with `([System.Uri]::new($repoUrl)).LocalPath` before clone |
+| Every registered tool has an explicit risk tier | **Done** | measured: 140 registered tools, 0 missing from `TOOL_RISK` |
+| Voice session loop covered end to end | **Done** | `tests/nico/test_voice_session.py` drives record → reply → speak with injected audio |
+| Scheduled audit pruning | **Done** | `nico/maintenance.py` + scheduler tick: once a day, guarded across restarts by `audit_retention`; 13 tests |
+| Prune failure, retry and interrupted-run recovery | **Done** | deterministic archive name reused after a crash, unique anchor index, 300 s retry after an error, archive written to a temp file and replaced atomically; `test_an_archive_left_by_an_interrupted_prune_is_reused`, `test_a_failed_archive_write_keeps_every_row`, `test_scheduler_retries_a_failed_prune_within_the_day` |
+| Concurrent pruning safety | **Done** | one `audit_retention` anchor per prefix (unique index), chain re-verified, `test_concurrent_prunes_record_one_anchor` (5/5 stable) |
+| Authorization history deduplicated across retries | **Done** | unique index ignores `created_at`; repeated verdicts keep one history row while the notification row tracks the latest timestamp |
+| Rust extension memory backend | **Blocked (owner)** | no Rust toolchain on this host; affected tests skip with a build-instruction reason |
 
 ## Verified NICO capabilities
 

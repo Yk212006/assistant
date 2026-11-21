@@ -2,7 +2,7 @@
 
 Date: 2026-11-20
 Branch: `feature/nico-complete-remediation`
-Commit: `9664394` — local only, nothing pushed
+Commit: `06a727c` plus the uncommitted completion pass — local only, nothing pushed
 Host: Windows 11 laptop, 16 GB RAM class, CPU inference, `.venv` Python 3.11.9
 
 ## Verdict
@@ -16,12 +16,23 @@ listed explicitly below. Nothing in that list is presented as working.
 Measured proof:
 
 ```
-./.venv/Scripts/python.exe -m pytest tests/nico -q
-904 passed, 4 skipped in 62.96s
+./.venv/Scripts/python.exe -m pytest tests/nico -q -m "not live and not cloud and not hub"
+1139 passed, 4 skipped in 134.55s
 ```
+
+The nine audited suites together: **5573 passed, 312 skipped, 5 deselected,
+0 failed** (2026-11-21). The 2026-11-20 measurement below is kept as history.
 
 `ruff check` and `ruff format --check` are clean across
 `nico/`, `tools/`, `cli/`, `security/` and `tests/nico`.
+
+These counts measure **automated verification** only. They are not live
+integration acceptance and not launch readiness: an account, phone, hardware or
+public-exposure check that has not run is listed as blocked below and is never
+counted as a pass. Capability IDs and the requirement mapping are in
+`NICO_REQUIREMENTS_TRACEABILITY.md`; security settings are in
+`NICO_SECURITY_DEFAULTS.md`; the native extension contract is in
+`NICO_RUST_BACKEND.md`.
 
 Baseline before this work was 651 passed / 3 skipped. No existing test was
 deleted, weakened or skipped.

@@ -29,9 +29,7 @@ def test_amazon_search_shapes_results(monkeypatch) -> None:
                         "DetailPageURL": "https://amazon.com/dp/B000TEST",
                         "ItemInfo": {
                             "Title": {"DisplayValue": "A lamp"},
-                            "ByLineInfo": {
-                                "Brand": {"DisplayValue": "Bright Co"}
-                            },
+                            "ByLineInfo": {"Brand": {"DisplayValue": "Bright Co"}},
                         },
                         "Offers": {
                             "Listings": [

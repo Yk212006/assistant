@@ -1,0 +1,110 @@
+# NICO Requirements Traceability
+
+Date: 2026-11-21
+Branch: `feature/nico-complete-remediation` (HEAD `06a727c`, local changes uncommitted)
+
+## Purpose
+
+The completion report repeated the audit's figure of **259 original
+requirements** and separately the **23 major capability areas**. Those are two
+different measurement systems and must not be averaged. This document records
+what could actually be recovered from the repository, maps it to the 23 areas,
+and states plainly what could not be recovered rather than inventing entries.
+
+## What was searched
+
+| Source | Result |
+|---|---|
+| `docs/` (all NICO reports, roadmap, matrix, baseline, phase reports) | 16 roadmap phases, 20 progress rows, 123 capability-evidence rows, 31 remediation-addendum rows |
+| `docs/nico/PHASE1_BASELINE.md`, `PHASE1_PROGRESS.md`, `PHASE1_IMPLEMENTATION_REPORT.md` | Requirement-style tables for the Phase 1 slice only |
+| Git history (`git log --all -S"259" -- docs`, `-S"requirement inventory"`) | No commit introduces a 259-item list |
+| Repository-wide grep for `259`, `REQ-`, `requirement inventory` | No matching document |
+| `tests/` | Acceptance behaviour, not a numbered requirement source |
+| GitHub issues / prior conversations | Not present in this checkout |
+
+**Conclusion:** the 259-item inventory is not recoverable from this repository or
+its available history. It was produced outside the tree. No 259 rows are
+fabricated here. The traceable requirement surface is the 23 capability areas,
+each backed by named tests and commands.
+
+## Canonical identifiers
+
+| Scheme | Meaning | Count |
+|---|---|---|
+| `NICO-C01` … `NICO-C23` | Capability area (the audited grouping) | 23 |
+| `NICO-P00` … `NICO-P15` | Roadmap phase (`NICO_IMPLEMENTATION_ROADMAP.md`) | 16 |
+| `NICO-S00` … `NICO-S19` | Progress status row (`NICO_IMPLEMENTATION_PROGRESS.md`) | 20 |
+| `EV-*` | Evidence rows in `NICO_FEATURE_MATRIX.md` ("Verified NICO capabilities" and the remediation addendum) | 123 + 31 |
+
+The roadmap and the progress table use different phase splits. They are not
+renumbered — historical records keep their original numbers — and are joined by
+the cross-reference in `NICO_IMPLEMENTATION_PROGRESS.md` (§ *Phase
+cross-reference*). The 23 capability areas are the only canonical requirement
+inventory used for progress percentages.
+
+## Capability → phase → evidence map
+
+| ID | Capability area | Roadmap phase | Progress row | Matrix evidence | Status |
+|---|---|---|---|---|---|
+| NICO-C01 | Identity, config, local-only enforcement | P01 | S01 | *Verified NICO capabilities* (identity/config/llamacpp rows) | TESTED |
+| NICO-C02 | Permission gateway and approvals | P02 | S15 | gateway and bypass rows | TESTED |
+| NICO-C03 | RBAC roles and enforcement | P02 | S15 | RBAC rows | TESTED |
+| NICO-C04 | Audit chain and retention | P02 | S15 | audit rows + retention tests | ACCEPTED (local) |
+| NICO-C05 | Memory (short/long/semantic/backup) | P03 | S03 | memory rows | BLOCKED (Rust backend) |
+| NICO-C06 | Voice (wake word, PTT, TTS, barge-in) | P04 | S04 | voice rows | TESTED; live mic UNVERIFIED |
+| NICO-C07 | Local model lifecycle and Ollama | P05 | S01 | model rows | INTEGRATION VERIFIED (prior) |
+| NICO-C08 | Windows desktop automation | P06 | S05 | desktop rows | TESTED; live prior |
+| NICO-C09 | Browser automation and injection defence | P07 | S06 | browser/research rows | TESTED |
+| NICO-C10 | Google Workspace | P08 | S07 | Google rows | TESTED offline; ACCOUNT REQUIRED |
+| NICO-C11 | GitHub | P09 | S09 | GitHub rows | TESTED offline; ACCOUNT REQUIRED |
+| NICO-C12 | WhatsApp dual account and delivery | P10 | S08 | WhatsApp rows | TESTED offline; ACCOUNT REQUIRED |
+| NICO-C13 | Shopping assistance | P11 | S10 | shopping rows | TESTED offline; ACCOUNT REQUIRED |
+| NICO-C14 | Home Assistant | P11 | S11 | Home Assistant rows | TESTED offline; HARDWARE REQUIRED |
+| NICO-C15 | Scheduler and autonomy | P12 | S12 | scheduler/autonomy rows | TESTED; live prior |
+| NICO-C16 | Notifications and briefings | P12 | S12 | notification/briefing rows | TESTED; delivery live UNVERIFIED |
+| NICO-C17 | Mobile PWA (shared backend) | P13 | S13 | mobile rows | TESTED; phone UNVERIFIED |
+| NICO-C18 | Remote access and Tailscale | P14 | S14 | remote/TLS rows | TESTED; tailnet BLOCKED |
+| NICO-C19 | Backup and encrypted SSD | P14 | S16 | backup rows | TESTED; SSD HARDWARE REQUIRED |
+| NICO-C20 | Power / UPS handling | P14 | S16 | power rows | TESTED (dry-run); UPS HARDWARE REQUIRED |
+| NICO-C21 | Installer, supervisor, startup | P15 | S17, S19 | installer/recovery rows | TESTED; activation BLOCKED (owner) |
+| NICO-C22 | Dashboard / management surface | *(no dedicated phase)* | S18 | dashboard rows | TESTED (thin coverage) |
+| NICO-C23 | Agents, planning, cross-component flows | P01, P12 | S02 | planner/orchestrator rows | TESTED; live prior |
+
+Two documentation gaps are visible in the map and are preserved rather than
+papered over:
+
+- **C22 (dashboard)** has a progress row but no roadmap phase. It is a surface
+  over S17/S19 rather than a separate delivery phase.
+- **C23 (planning/agents)** appears under roadmap P01 and P12 and has its own
+  progress row (S02) with no roadmap phase of its own.
+
+## Unreconciled scope
+
+These items appear in earlier NICO scope discussions and reports but cannot be
+matched to a recoverable original requirement. Their disposition is unchanged
+from the existing documentation:
+
+| Item | Disposition |
+|---|---|
+| Native iOS / Android applications | Out of scope by design; requirement is PWA + WhatsApp |
+| Marketplace checkout / order placement | Not implemented; no provider exposes a compliant checkout API; cart plan stops at review |
+| Telephony / SMS fallback | Not implemented; no compliant provider selected or authorized |
+| Cloud model providers | Existing and off by default (`local_only = true`); untested here by design |
+| Voice barge-in against a real speaker | Implemented; hardware acceptance not performed |
+| Multi-hour soak and cold-boot recovery | Implemented recovery paths; hardware/time acceptance not performed |
+
+If the original 259-item list becomes available, add rows to the table above
+citing its source; do not renumber the capability IDs.
+
+## Progress measurement rule
+
+Progress is reported against `NICO-C01`…`NICO-C23` only:
+
+- Implementation: a capability has code in the tree.
+- Automated verification: named tests for it pass in the nine audited suites.
+- Live integration acceptance: a real provider/hardware/account run is recorded.
+- Launch readiness: none of the above alone; it also requires the owner actions
+  in `NICO_FINAL_ACCEPTANCE_REPORT.md`.
+
+Feature-matrix evidence rows are supporting detail, not additional
+requirements, and are never counted as a second requirement surface.

@@ -159,9 +159,7 @@ def test_drive_read_refuses_binary_types(tmp_path: Path) -> None:
 def test_tasks_list_excludes_completed_by_default(tmp_path: Path) -> None:
     from openjarvis.connectors.google_tasks import GoogleTasksConnector
 
-    connector = GoogleTasksConnector(
-        credentials_path=_creds(tmp_path, "google_tasks")
-    )
+    connector = GoogleTasksConnector(credentials_path=_creds(tmp_path, "google_tasks"))
     lists = {"items": [{"id": "list1", "title": "My Tasks"}]}
     tasks = {
         "items": [

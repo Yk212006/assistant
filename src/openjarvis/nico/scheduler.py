@@ -201,6 +201,8 @@ class NicoTaskScheduler(TaskScheduler):
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._max_delivery_attempts = max(1, int(max_delivery_attempts))
         self._retry_base = max(1.0, float(retry_base_seconds))
+        self._maintenance_day: Optional[str] = None
+        self._maintenance_retry_at: Optional[datetime] = None
 
     # -- shared state --------------------------------------------------------
 
@@ -557,6 +559,21 @@ class NicoTaskScheduler(TaskScheduler):
                 )
                 outcome = _as_outcome(False)
 
+        # Persist the gateway's verdict and its context before acting on the
+        # delivery outcome. Authorization is a fact about the attempt: a send
+        # that times out still happened *because* it was allowed, and the row
+        # must survive a restart with that decision intact.
+        if outcome.auth_decision:
+            with self._lock:
+                self._store.set_notification_auth_decision(
+                    notification_id,
+                    outcome.auth_decision,
+                    actor=outcome.auth_actor,
+                    reason=outcome.auth_reason,
+                    correlation_id=outcome.correlation_id,
+                    decided_at=now_iso,
+                )
+
         if outcome.ok:
             with self._lock:
                 if outcome.status == DELIVERED:
@@ -688,6 +705,7 @@ class NicoTaskScheduler(TaskScheduler):
             # "running" state, where the queue would never pick it up again.
             self.recover()
             self.deliver_due()
+            self._run_daily_maintenance(self._clock())
         now_iso = _utc_iso(self._clock())
         with self._lock:
             due = self._store.get_due_tasks(now_iso)[:limit]
@@ -719,6 +737,51 @@ class NicoTaskScheduler(TaskScheduler):
                 continue
             outcomes.append(self._execute_task(task))
         return outcomes
+
+    def _run_daily_maintenance(self, moment: datetime) -> None:
+        """Run housekeeping at most once a day, without stopping the loop.
+
+        A supervised NICO polls every minute, so an unguarded call would open
+        the audit database on every cycle. The in-process day key avoids that;
+        :func:`openjarvis.nico.maintenance.maybe_prune_audit` additionally
+        consults the audit database so a restart cannot prune twice.
+        """
+        if self._config is None:
+            return
+        day = moment.date().isoformat()
+        if self._maintenance_day == day:
+            return
+        if self._maintenance_retry_at and moment < self._maintenance_retry_at:
+            # A failed prune is retried soon, not a day later: a locked or full
+            # disk is usually transient, and skipping a whole day would let the
+            # audit log grow unattended.
+            return
+        try:
+            from openjarvis.nico.maintenance import (
+                MAINTENANCE_RETRY_SECONDS,
+                maybe_prune_audit,
+            )
+
+            result = maybe_prune_audit(self._config, now=moment.timestamp())
+        except Exception:  # noqa: BLE001 - housekeeping must not stop ticks
+            logger.exception("NICO daily maintenance failed")
+            self._maintenance_retry_at = moment + timedelta(
+                seconds=MAINTENANCE_RETRY_SECONDS
+            )
+            return
+        if result.get("reason") == "error":
+            self._maintenance_retry_at = moment + timedelta(
+                seconds=MAINTENANCE_RETRY_SECONDS
+            )
+            return
+        self._maintenance_day = day
+        self._maintenance_retry_at = None
+        if result.get("pruned"):
+            logger.info(
+                "Archived %s audit row(s); retention window is %s day(s)",
+                result["pruned"],
+                result.get("retention_days", "configured"),
+            )
 
     def start(self) -> None:
         """Recover interrupted work, then start the NICO polling loop."""

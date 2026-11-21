@@ -60,6 +60,23 @@ def _to_apple_ts(dt: datetime) -> float:
     return (dt - _APPLE_EPOCH).total_seconds()
 
 
+def _time_label(value: datetime) -> str:
+    """Render a 12-hour wall time without POSIX-only strftime directives.
+
+    ``%-I``/``%-d`` are glibc extensions; on Windows ``strftime`` raises
+    ``ValueError: Invalid format string`` for them. Computing the hour and
+    day directly keeps identical output on every platform.
+    """
+    hour = value.hour % 12 or 12
+    meridiem = "AM" if value.hour < 12 else "PM"
+    return f"{hour}:{value.minute:02d} {meridiem}"
+
+
+def _date_label(value: datetime) -> str:
+    """Render ``Weekday, Month D YYYY`` portably (no ``%-d``)."""
+    return f"{value.strftime('%A, %B')} {value.day} {value.year}"
+
+
 def _open_db(path: Path) -> sqlite3.Connection | None:
     try:
         return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
@@ -240,11 +257,11 @@ class AppleCalendarConnector(BaseConnector):
         )
 
         if all_day:
-            date_str = start_dt.strftime("%A, %B %-d %Y (all day)")
+            date_str = f"{_date_label(start_dt)} (all day)"
         else:
-            date_str = start_dt.strftime("%A, %B %-d %Y at %-I:%M %p")
+            date_str = f"{_date_label(start_dt)} at {_time_label(start_dt)}"
             if end_dt:
-                date_str += end_dt.strftime(" – %-I:%M %p")
+                date_str += f" – {_time_label(end_dt)}"
             if start_tz and start_tz != "_float":
                 date_str += f" ({start_tz})"
 

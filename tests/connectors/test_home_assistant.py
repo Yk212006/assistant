@@ -79,12 +79,8 @@ def test_states_and_services_are_normalized(monkeypatch) -> None:
     assert documents[0].title == "Kitchen Light"
 
     assert connector.state("light.kitchen").metadata["state"] == "on"
-    assert connector.services() == [
-        {"domain": "light", "services": ["turn_on"]}
-    ]
-    changed = connector.call_service(
-        "light", "turn_on", {"entity_id": "light.kitchen"}
-    )
+    assert connector.services() == [{"domain": "light", "services": ["turn_on"]}]
+    changed = connector.call_service("light", "turn_on", {"entity_id": "light.kitchen"})
     assert changed[0].doc_id == "home_assistant:light.kitchen"
     assert calls[-1][2:5] == (
         "POST",
@@ -101,8 +97,6 @@ def test_is_connected_requires_url_and_token() -> None:
         is True
     )
     assert (
-        HomeAssistantConnector(
-            base_url="http://ha.local", token=""
-        ).is_connected()
+        HomeAssistantConnector(base_url="http://ha.local", token="").is_connected()
         is False
     )

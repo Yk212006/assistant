@@ -1010,3 +1010,112 @@ Closing P0 in the roadmap therefore means: make the phone app a client of the
 single FastAPI backend (or explicitly document it as a second backend), issue a
 device token at enrollment, give credentials a lifetime, and thread the device
 identity into approvals and audit.
+
+---
+
+## 23. P0-1 implemented — per-device enrollment tokens (2026-11-22)
+
+Section 22 recorded that `POST /v1/mobile/pair` verified the owner's pairing code
+and handed the same code back, so every phone ended up holding one shared
+secret. This section records the implementation that closes that gap. It is an
+implementation record, not a new audit: the P0-2 (credential lifetime) and P0-3
+(device identity in audit/RBAC) findings from §22 are unchanged.
+
+### 23.1 What the enrollment endpoint does now
+
+| | Before | Now |
+|---|---|---|
+| Request | `POST /v1/mobile/pair {"code": "…"}` | same, optional `label` |
+| Server action | verify code, echo it | verify code, `DeviceRegistry.issue(label)`, store the digest |
+| Response | `{"status": "paired", "code": "<same code>"}` | `{"status": "paired", "device_id", "label", "token", "created_at"}` |
+| Code afterwards | accepted as a Bearer credential on every `/v1/mobile/*` route | rejected; not an API credential at all |
+| Device identity | none | `nico_devices.db` row, digest-only token |
+
+`X-NICO-Pairing` is no longer read. Authentication accepts one thing:
+`Authorization: Bearer <device-token>`. A server constructed without a
+`DeviceRegistry` refuses every `/v1/mobile/*` request with `503`
+`no-device-registry` rather than falling back to the code (fail closed).
+
+### 23.2 End-to-end authorization path
+
+1. The owner runs `nico mobile pair`; `PairingStore` writes a SHA-256 digest to
+   `nico_pairing.json` (`0600`, 8 failures / 300 s lockout).
+2. The app posts that code to `/v1/mobile/pair` on the mobile server.
+3. The server verifies the digest, then calls `DeviceRegistry.issue(label)`,
+   which generates `nico_<24 bytes url-safe>`, stores only its digest with a
+   fresh 16-hex device id, and returns the plaintext token once.
+4. The client stores the token under `localStorage['nico.device-token']` and
+   discards the code; it never stores the code again.
+5. Every later `/v1/mobile/*` request sends `Bearer <token>`. `verify()` finds
+   the row by digest (constant-time compare, rejects revoked), updates
+   `last_seen`, and the handler keeps the device as `self._device`.
+6. `GET /v1/mobile/status` reports `device_id` and `device_label` from that row;
+   approvals record `decided_by = mobile-web:<device-id>`.
+7. `nico remote devices revoke <id>` sets `revoked_at`; the next `verify()` for
+   that token returns `None` and the device gets `401 bad-device`.
+
+### 23.3 Credential scoping (what a device token can and cannot do)
+
+| Surface | Credential | Accepts a device token? |
+|---|---|---|
+| Mobile app `/m/` + `/v1/mobile/*` | per-device token | yes — the only credential |
+| `POST /v1/mobile/pair` | owner pairing code in the body | n/a (enrollment only) |
+| FastAPI `jarvis serve` REST | `OPENJARVIS_API_KEY` | no |
+| WebSocket `/v1/ws` | owner key via header or `openjarvis.key.b64url.` subprotocol | no |
+| WhatsApp bridge | configured contact allow-list | no token involved |
+| CLI | local OS user | no |
+
+Reading it the other way is the security property that matters: a device token
+is not an owner credential. It cannot reach the FastAPI API, the WebSocket, the
+agent-event stream or the permission-gateway administration, so enrolling a
+phone does not grant administrative authority. The owner's API key and the local
+CLI keep working exactly as before.
+
+### 23.4 Leakage protections added with the change
+
+- Plaintext tokens exist only in the enrollment response and in the client's
+  storage. `DeviceRegistry` writes digests; `tests/nico/test_remote.py` scans
+  every file in the test directory for the token bytes and compares the stored
+  column to `sha256(token)`.
+- `DeviceRegistry.list()`, `GET /v1/mobile/status` and
+  `nico remote devices list` never include a token or a digest.
+- The `?pair=<code>` URL shortcut in the app is gone: no credential is placed in
+  a URL, browser history or `Referer`.
+- The app logs nothing; the server logs `device_id` and `label` only, at INFO.
+- Error bodies are fixed strings; tests assert the presented token and the
+  pairing code are absent from `401` responses.
+- The service worker skips `/v1/` and every non-GET request, so no API response
+  with a token is cached.
+- The app now offers "Disconnect this device", which forgets the local token and
+  returns to enrollment.
+
+### 23.5 Storage caveat (stated, not solved)
+
+Browser storage is not hardware-backed secure storage. The token lives in
+`localStorage` so a page refresh or a server restart does not force re-pairing,
+which means any script executing on the page origin could read it. The served
+page ships no inline script and sets `script-src 'self'`, and the token is
+revocable per device from the computer, but a future XSS in this origin would
+expose it. A stronger design (HttpOnly cookie, or an OS keystore in a native
+client) needs a different transport for WebSocket and CLI use and is not part of
+this change.
+
+### 23.6 What this does not close
+
+- **P0-2, unchanged:** no `expires_at` and no renewal. A device token, and the
+  pairing code itself, remain valid until revoked by hand.
+- **P0-3, unchanged:** `SecurityEvent` still carries no device or actor field.
+  The approval record's `decided_by` now names the device, but audit events do
+  not, so device identity is only partly attributed.
+- **Enrollment credential is still long-lived:** the 12-character code can
+  enroll additional devices indefinitely. Its lockout bounds guessing, not
+  reuse; an expiry/TTL for the code is P0-2.
+- **Two servers remain:** `/m/` is still served by the stdlib mobile server, not
+  by `jarvis serve`, so the React PWA (which uses the owner API key) and the
+  phone app still reach NICO through different processes.
+- **No WebSocket device auth:** the mobile app polls HTTP, so there is nothing
+  for a device token to authenticate on `/v1/ws`.
+
+The objective from §22 holds for the parts now implemented: one NICO backend can
+serve several of the owner's devices, each with its own credential, without a
+permanent credential shared between them.

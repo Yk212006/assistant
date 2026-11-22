@@ -361,3 +361,26 @@ second machine was involved.
   `current_subject`") and the code (zero `current_subject.set` calls) is recorded
   in §22.6 of the architecture document; the historical report was left as
   written.
+
+## P0-1 implementation evidence (2026-11-22)
+
+Rows that this change moves. Everything not listed here keeps its 2026-11-22
+audit verdict; §23 of `docs/NICO_ARCHITECTURE.md` describes the mechanism.
+
+| Capability | Status | Evidence |
+|---|---|---|
+| Per-device token issued at enrollment | **implemented** | `_enroll` in `nico/mobile_web.py`; `TestDeviceEnrollment::test_pairing_issues_a_device_token` |
+| Pairing code is not an API credential | **implemented** | `_check_auth` verifies the device registry only; `test_pairing_code_is_not_a_credential` |
+| Distinct credential per phone | **implemented** | `test_two_devices_get_different_tokens`, `test_both_devices_are_registered_independently` |
+| Token authenticates only its own device | **implemented** | `test_each_token_authenticates_only_its_own_device`, `test_a_device_cannot_claim_another_identity` |
+| Revoking one device leaves others working | **implemented** | `test_revoking_one_device_leaves_the_other_working` |
+| Plaintext tokens never stored server-side | **implemented (already true)** | digest-only table; `test_storage_holds_only_token_digests` |
+| Token never in lists, logs, URLs or errors | **implemented** | `test_device_list_never_shows_tokens`, `test_failed_pairing_does_not_leak_secrets`, `test_unknown_token_response_does_not_echo_it` |
+| Client stores a token, not the code | **implemented** | `localStorage['nico.device-token']`; `test_client_stores_a_token_not_the_pairing_code` |
+| Client reconnects after a server restart | **implemented** | `test_token_survives_a_backend_restart` |
+| Owner API key unchanged and separate | **implemented (untouched)** | device token rejected where the owner key is required; `test_owner_api_key_is_not_a_mobile_credential` |
+| Credential expiry / renewal | **not implemented** | P0-2 |
+| Device identity in audit events | **not implemented** | P0-3; `SecurityEvent` has no actor field. Approval `decided_by` does carry the device id |
+| Device token on the FastAPI/WebSocket surface | **not implemented, by design** | `/m/` polls HTTP; `/v1/ws` remains owner-key only |
+| Device list/revoke in the app UI | **not implemented** | P1; CLI only (`nico remote devices list/revoke`) |
+| Native/OS-backed token storage | **not implemented** | `localStorage`; XSS caveat in §23.5 |

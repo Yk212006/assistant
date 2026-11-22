@@ -703,14 +703,34 @@ class TestWhatsAppBridge:
 
 
 @pytest.fixture
-def web(chat, pairing, code):
-    server = create_mobile_server(chat, pairing, host="127.0.0.1", port=0)
+def web(chat, pairing, code, tmp_path):
+    from openjarvis.nico.remote import DeviceRegistry
+
+    registry = DeviceRegistry(tmp_path / "devices.db")
+    server = create_mobile_server(
+        chat, pairing, host="127.0.0.1", port=0, devices=registry
+    )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    yield SimpleNamespace(server=server, code=code, chat=chat)
+    status, _, enrolled, _ = request(
+        server,
+        "/v1/mobile/pair",
+        method="POST",
+        body={"code": code, "label": "test phone"},
+    )
+    assert status == 200, enrolled
+    yield SimpleNamespace(
+        server=server,
+        code=code,
+        chat=chat,
+        registry=registry,
+        token=enrolled["token"],
+        device_id=enrolled["device_id"],
+    )
     server.shutdown()
     server.server_close()
     thread.join(timeout=5)
+    registry.close()
 
 
 def request(
@@ -760,7 +780,7 @@ class TestMobileWeb:
 
     def test_static_assets_are_served(self, web):
         for path, marker in [
-            ("/m/app.js", "nico.pairing"),
+            ("/m/app.js", "nico.device-token"),
             ("/m/app.css", "--bg"),
             ("/m/sw.js", "nico-shell"),
             ("/m/icon.svg", "<svg"),
@@ -771,7 +791,12 @@ class TestMobileWeb:
             assert marker in text, path
             assert headers["Cache-Control"].startswith("public")
 
-    def test_service_worker_can_claim_the_origin(self, web):
+    def test_app_script_escapes_the_newlines_it_joins(self, web):
+        # A real newline inside a JS string literal stops the whole script from
+        # parsing, which would leave the app unable to authenticate at all.
+        _, _, _, text = request(web.server, "/m/app.js")
+        assert "join('\n')" not in text
+        assert "join('\\n')" in text
         _, headers, _, _ = request(web.server, "/m/sw.js")
         assert headers["Service-Worker-Allowed"] == "/"
 
@@ -786,34 +811,34 @@ class TestMobileWeb:
         assert payload["code"] == "unpaired"
         assert "Bearer" in headers["WWW-Authenticate"]
 
-    def test_status_rejects_wrong_code(self, web):
+    def test_status_rejects_an_unknown_token(self, web):
         status, _, payload, _ = request(
             web.server, "/v1/mobile/status", token="AAAA-AAAA-AAAA"
         )
         assert status == 401
-        assert payload["code"] == "bad-code"
+        assert payload["code"] == "bad-device"
 
-    def test_status_with_code(self, web):
-        status, _, payload, _ = request(web.server, "/v1/mobile/status", token=web.code)
+    def test_status_with_device_token(self, web):
+        status, _, payload, _ = request(
+            web.server, "/v1/mobile/status", token=web.token
+        )
         assert status == 200
         assert payload["assistant"] == "NICO"
         assert payload["pairing"]["paired"] is True
+        assert payload["device_id"] == web.device_id
+        assert payload["device_label"] == "test phone"
 
-    def test_pairing_header_is_accepted(self, web):
-        status, _, payload, _ = request(
-            web.server,
-            "/v1/mobile/status",
-            headers={"X-NICO-Pairing": web.code},
-        )
-        assert status == 200
-        assert payload["pairing"]["paired"] is True
+    def test_pairing_code_is_not_a_credential(self, web):
+        status, _, payload, _ = request(web.server, "/v1/mobile/status", token=web.code)
+        assert status == 401
+        assert payload["code"] == "bad-device"
 
     def test_chat_roundtrip(self, web):
         status, _, payload, _ = request(
             web.server,
             "/v1/mobile/chat",
             method="POST",
-            token=web.code,
+            token=web.token,
             body={"conversation_id": "web:main", "message": "hello"},
         )
         assert status == 200
@@ -824,11 +849,11 @@ class TestMobileWeb:
             web.server,
             "/v1/mobile/chat",
             method="POST",
-            token=web.code,
+            token=web.token,
             body={"message": "hello"},
         )
         status, _, payload, _ = request(
-            web.server, "/v1/mobile/history?conversation_id=web:main", token=web.code
+            web.server, "/v1/mobile/history?conversation_id=web:main", token=web.token
         )
         assert status == 200
         assert [row["role"] for row in payload["messages"]] == ["user", "assistant"]
@@ -848,7 +873,7 @@ class TestMobileWeb:
             web.server,
             "/v1/mobile/chat",
             method="POST",
-            token=web.code,
+            token=web.token,
             body={"message": ""},
         )
         assert status == 400
@@ -859,14 +884,14 @@ class TestMobileWeb:
             web.server,
             "/v1/mobile/chat",
             method="POST",
-            token=web.code,
+            token=web.token,
             body={"message": "hello"},
         )
         status, _, payload, _ = request(
             web.server,
             "/v1/mobile/reset",
             method="POST",
-            token=web.code,
+            token=web.token,
             body={"conversation_id": "web:main"},
         )
         assert status == 200
@@ -879,7 +904,7 @@ class TestMobileWeb:
         gateway.add(RiskLevel.MEDIUM)
         web.chat._gateway = gateway
         status, _, payload, _ = request(
-            web.server, "/v1/mobile/approvals", token=web.code
+            web.server, "/v1/mobile/approvals", token=web.token
         )
         assert status == 200
         assert payload["approvals"][0]["id"] == "approval-1"
@@ -888,7 +913,7 @@ class TestMobileWeb:
             web.server,
             "/v1/mobile/approvals/approval-1/approve",
             method="POST",
-            token=web.code,
+            token=web.token,
             body={},
         )
         assert status == 200
@@ -899,21 +924,25 @@ class TestMobileWeb:
             web.server,
             "/v1/mobile/approvals/approval-2/deny",
             method="POST",
-            token=web.code,
+            token=web.token,
             body={},
         )
         assert status == 200
         assert payload["status"] == "denied"
 
-    def test_pair_endpoint_returns_the_code(self, web):
+    def test_pair_endpoint_issues_a_device_token(self, web):
         status, _, payload, _ = request(
             web.server,
             "/v1/mobile/pair",
             method="POST",
-            body={"code": web.code},
+            body={"code": web.code, "label": "second device"},
         )
         assert status == 200
-        assert payload["code"] == web.code
+        assert payload["token"].startswith("nico_")
+        assert payload["token"] != web.code
+        assert "code" not in payload
+        assert payload["device_id"] != web.device_id
+        assert payload["label"] == "second device"
 
     def test_pair_endpoint_rejects_wrong_code(self, web):
         status, _, payload, _ = request(
@@ -930,7 +959,7 @@ class TestMobileWeb:
             web.server,
             "/v1/mobile/chat",
             method="POST",
-            token=web.code,
+            token=web.token,
             body={"message": "hello"},
             headers={"Origin": "http://evil.example"},
         )
@@ -943,14 +972,14 @@ class TestMobileWeb:
             web.server,
             "/v1/mobile/chat",
             method="POST",
-            token=web.code,
+            token=web.token,
             body={"message": "hello"},
             headers={"Origin": f"http://{host}:{port}"},
         )
         assert status == 200
 
     def test_unknown_route(self, web):
-        status, _, payload, _ = request(web.server, "/v1/mobile/nope", token=web.code)
+        status, _, payload, _ = request(web.server, "/v1/mobile/nope", token=web.token)
         assert status == 404
         assert payload["code"] == "not-found"
 
@@ -959,11 +988,11 @@ class TestMobileWeb:
             web.server,
             "/v1/mobile/chat",
             method="POST",
-            token=web.code,
+            token=web.token,
             body={"message": "hello"},
         )
         status, _, payload, _ = request(
-            web.server, "/v1/mobile/conversations", token=web.code
+            web.server, "/v1/mobile/conversations", token=web.token
         )
         assert status == 200
         assert payload["conversations"][0]["id"] == "web:main"

@@ -709,3 +709,85 @@ The `posix-shell` job, all steps with `working-directory: rust`:
 - Unchanged by this pass: Windows evidence (15 `builtin::shell` Rust tests, 71
   `openjarvis-tools` tests, 41 Python `shell_exec` tests) and the
   `x86_64-unknown-linux-gnu` compile/lint evidence recorded in the sixth pass.
+
+## 2026-11-22 — P0-1 implementation: per-device enrollment tokens
+
+Windows host, `.venv` CPython 3.11.9, `pytest -p no:cacheprovider`. This pass
+implements and tests the enrollment change described in §23 of
+`docs/NICO_ARCHITECTURE.md`; it re-runs nothing from the CI validation above.
+
+### What ran
+
+| Command | Result |
+|---|---|
+| `pytest tests/nico/test_remote.py tests/nico/test_mobile.py -m "not live and not cloud and not hub"` | **167 passed, 2 skipped, 0 failed** (34 s) |
+| `pytest tests/nico tests/security tests/channels tests/scheduler tests/tools tests/cli tests/memory tests/connectors tests/install -m "not live and not cloud and not hub"` | **5917 passed, 126 skipped, 5 deselected, 0 failed** (766 s) |
+| `pytest tests/server` | **503 passed** (105 s) |
+| `pytest tests/core tests/server` (one process) | 826 passed, 2 skipped, **5 failed** — see the isolation note |
+| `ruff check` on the 4 changed Python files | clean |
+| `ruff format --check` on the 4 changed Python files | 4 files already formatted |
+| `node --check` on the served `/m/app.js` and `/m/sw.js` | exit 0 for both |
+
+The 2 skips in the focused run are the pre-existing `POSIX file modes` tests
+(`test_remote.py:259`, `test_mobile.py:274`), which cannot run on Windows; the
+`0600` guarantees on `nico_devices.db` and `nico_pairing.json` therefore remain
+unverified by tests on this host, as before.
+
+### New coverage
+
+`TestDeviceEnrollment` in `tests/nico/test_remote.py` adds **22** integration
+tests driving the real HTTP server and a real `DeviceRegistry` on a temporary
+database: issuance, token ≠ code, distinct tokens per device, independent
+registration, per-device authentication, a spoofed device-identity header,
+chat with a device token, unauthenticated denial, owner-key separation,
+revocation isolation, re-enrollment after revocation, survival of a backend
+restart, list/error/storage leakage, invalid code, cross-origin enrollment,
+label derivation and validation, client storage, and CLI compatibility.
+
+`tests/nico/test_mobile.py` re-points the web suite at device tokens: the
+pairing code is asserted to be rejected on data routes, `X-NICO-Pairing` is
+asserted to be ignored, and the pair endpoint is asserted to return a token and
+no code.
+
+### Defect found and fixed in this pass (pre-existing)
+
+The served client script did not parse. `openStatus` built its integrations
+string with `}.join('\n')` written with a single backslash inside the Python
+literal, so the served `app.js` contained a **raw newline inside a JS string
+literal**. `node --check` on the script extracted from `HEAD` fails with
+`SyntaxError: Invalid or unexpected token` at the same point, so this predates
+the enrollment change; because the whole client is one IIFE, the app's script
+could not have run at all. Fixed by escaping the backslash, and guarded by
+`TestMobileWeb::test_app_script_escapes_the_newlines_it_joins`. Both `_JS` and
+`_SW` now pass `node --check`. No test in the repository previously parsed the
+served script, which is why this was invisible.
+
+### Isolation note (not caused by this change)
+
+Running `tests/core` and `tests/server` in one process reports 5 failures
+(`test_api_routes.py::TestAgentRoutes::{test_list_agents,test_create_agent}`,
+both `test_deep_research_tools_wiring` cases, and
+`test_security_factory_wiring::test_factory_synchronizes_prebuilt_rlm_lazy_executor_runtime`).
+They pass when `tests/server` or the affected files are run on their own
+(503 passed), and nothing in `tests/server` or `src/openjarvis/server` imports
+`nico.mobile` or `nico.mobile_web` — the mobile change cannot reach them. They
+are recorded here as a pre-existing cross-suite isolation defect, not as a pass
+and not as a regression from this task.
+
+### Not tested in this pass
+
+- No browser or device drove `/m/`: the client change (localStorage key,
+enrollment exchange, disconnect button) is verified by `node --check`, by
+  assertions on the served asset text, and by the server contract — not by a
+  real page load. Refresh, reconnect and revoke-then-enroll behaviour was proven
+  at the HTTP level only.
+- `frontend/` was not rebuilt: `frontend/node_modules` is absent in this
+  workspace and no file under `frontend/` changed. The React PWA still uses the
+  owner `OPENJARVIS_API_KEY` and was not part of this change.
+- WebSocket device authentication was not tested because it does not exist: the
+  phone app polls HTTP and `/v1/ws` remains owner-key only.
+- Token expiry, renewal and device identity in `SecurityEvent` audit rows are
+  unimplemented (P0-2, P0-3), so there is nothing to test.
+- The pairing-code lockout was exercised indirectly (an invalid code issues no
+  token) but the 8-attempt lockout path itself was not re-driven over HTTP in
+  this pass; the existing `PairingStore` lockout tests still pass.

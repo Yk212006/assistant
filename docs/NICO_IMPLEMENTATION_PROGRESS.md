@@ -390,9 +390,17 @@ set). The **identity** and **process** layers do not.
 
 ## P0 — Security and connectivity blockers
 
-Nothing should be exposed beyond loopback until P0-1 through P0-3 are closed.
+P0-1 is closed (2026-11-22). Nothing should be exposed beyond loopback until
+P0-2 and P0-3 are closed.
 
 ### P0-1 — Enrollment must issue a device token, not hand back the shared code
+
+**Status: complete (2026-11-22).** Evidence in §23 of
+`docs/NICO_ARCHITECTURE.md`, the 2026-11-22 entry in `docs/NICO_TEST_REPORT.md`,
+and `TestDeviceEnrollment` in `tests/nico/test_remote.py`.
+
+The findings below are the audit as written before the implementation; they are
+kept so the gap and its fix can be read together.
 
 - **Existing implementation:** `PairingStore` (digest, constant-time compare,
   lockout, `0600`) and `DeviceRegistry` (`nico_…` tokens, digest only, `revoke`,
@@ -417,6 +425,41 @@ Nothing should be exposed beyond loopback until P0-1 through P0-3 are closed.
   `nico_…` token bound to a device id; `GET /v1/mobile/status` returns
   `device_label` from the registry; `nico remote devices list` shows one row per
   enrolled phone; revoking one row does not affect the other.
+
+#### P0-1 implemented (2026-11-22)
+
+All four acceptance criteria hold, and the code path was tightened further than
+the audit asked for: the pairing code is **not** accepted as a data-route
+credential even before enrollment, so the shared secret never authorises a
+request.
+
+- **Files changed:** `src/openjarvis/nico/mobile_web.py` (`_enroll` replaces
+  `_pair`, `_check_auth` accepts only a device token, `enroll_label`,
+  `enrollment_scope`, client `_JS`/HTML), `src/openjarvis/cli/mobile_cmd.py`
+  (two operator-facing strings), `tests/nico/test_remote.py`,
+  `tests/nico/test_mobile.py`.
+- **Behaviour:** `POST /v1/mobile/pair` returns
+  `{"status": "paired", "device_id", "label", "token", "created_at"}` and
+  never the code. `X-NICO-Pairing` is no longer read. A server without a
+  `DeviceRegistry` fails closed with `503 no-device-registry`. Approvals record
+  `decided_by = mobile-web:<device-id>`.
+- **Client:** token stored as `localStorage['nico.device-token']`; the legacy
+  `nico.pairing` key is deleted on enrollment and on any `401`; the `?pair=` URL
+  shortcut is removed; a "Disconnect this device" action forgets the token.
+- **Tests:** 22 new acceptance tests in `TestDeviceEnrollment` (issuance,
+  distinct tokens per device, per-device authentication, impersonation attempt,
+  revocation isolation, re-enrollment, server restart, digest-only storage, list
+  and error leakage, enrollment boundary, label handling, client storage, CLI
+  compatibility). Focused result: 167 passed, 2 skipped (POSIX file-mode tests
+  on Windows); full listed regression 5917 passed, 0 failed.
+- **Incidental fix:** the served `/m/app.js` did not parse (a single-backslash
+  `join('\n')` became a raw newline inside a JS string literal), which meant the
+  client script could never have run. `node --check` fails on the `HEAD` version
+  too, so the defect predates this work; it is fixed here and guarded by
+  `test_app_script_escapes_the_newlines_it_joins`.
+- **Still open under P0-2/P0-3:** no expiry or renewal for the token or the
+  pairing code; no device identity in `SecurityEvent` audit rows; `/m/` is still
+  a second server. See §23.6 of the architecture document.
 
 ### P0-2 — Credentials need a lifetime
 
@@ -617,7 +660,7 @@ Nothing should be exposed beyond loopback until P0-1 through P0-3 are closed.
 
 | Item | Existing | Files | Missing | Tests | Deps | Complexity | Acceptance |
 |---|---|---|---|---|---|---|---|
-| QR-code enrollment | 12-char code typed by hand | `nico/mobile.py`, `frontend` | A QR encoding a one-time enrollment URL | Token issued once, code expires | P0-1, P0-2 | S | Scanning enrolls a device without typing |
+| QR-code enrollment | 12-char code typed by hand | `nico/mobile.py`, `frontend` | A QR encoding a one-time enrollment URL | Token issued once, code expires | P0-2 | S | Scanning enrolls a device without typing |
 | Per-device client certificates (mTLS) | TLS server context exists | `nico/tls.py` | Client CA and per-device certs | Handshake accepted/refused per device | P0-2 | M | Revocation is a CA operation |
 | Short-lived tokens with refresh | Digest-only long-lived tokens | `nico/remote.py` | Access/refresh pair | Expiry + refresh round-trip | P0-2 | M | A stolen access token expires in minutes |
 | Multi-user tenancy | Single-owner RBAC | `nico/rbac.py` | Subject isolation, per-user memory | Two-user isolation | — | L | Explicitly out of scope unless the owner asks |

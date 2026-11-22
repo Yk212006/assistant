@@ -86,6 +86,10 @@ def mobile_pair(rotate: bool, code: str | None, forget: bool, as_json: bool) -> 
         return
     click.echo("Paired. Enter this code in the NICO mobile app:\n")
     click.echo(f"    {created}\n")
+    click.echo(
+        "Each device exchanges this code once for its own token; list them "
+        "with `nico remote devices list`."
+    )
     click.echo("On this computer:   http://127.0.0.1:8787/m/")
     click.echo("From your phone:    nico mobile web --allow-network")
     click.echo(f"\nStored as a digest in {store.path}.")
@@ -237,7 +241,7 @@ def mobile_web(
             address = _lan_address()
             if address and address != decision.host:
                 click.echo(f"  This machine's LAN IP: http://{address}:{port}/m/")
-        click.echo("  The pairing code or a device token is required; plain HTTP.")
+        click.echo("  Each enrolled device presents its own token; plain HTTP.")
     click.echo(f"  Active device tokens: {devices.count()}")
     click.echo("Press Ctrl+C to stop.")
     try:

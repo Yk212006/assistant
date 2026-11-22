@@ -5,11 +5,16 @@ The desktop GUI ships as a React bundle and the API server needs the ``server``
 extra (FastAPI/uvicorn). Neither is a good fit for "open this on my phone", so
 this module serves a small installable web app from the Python standard
 library. It has no third-party dependencies, binds to loopback by default and
-answers only requests that present the pairing code from
-:class:`~openjarvis.nico.mobile.PairingStore`.
+answers only requests that present an enrolled device's own token.
 
-Endpoints (all ``/v1/mobile/*`` routes require the pairing code in
-``Authorization: Bearer <code>`` or ``X-NICO-Pairing``):
+Enrollment uses the owner's pairing code from
+:class:`~openjarvis.nico.mobile.PairingStore` exactly once per device: the app
+posts the code, the server verifies it and issues that device an individual
+token (stored only as a digest), and the code is never accepted as an API
+credential afterwards. Revoking one device leaves the other devices working.
+
+Endpoints (all ``/v1/mobile/*`` routes other than enrollment require
+``Authorization: Bearer <device-token>``):
 
 ======================  =====================================================
 ``GET  /``              the app (also ``/m`` and ``/m/``)
@@ -25,7 +30,7 @@ Endpoints (all ``/v1/mobile/*`` routes require the pairing code in
 ``GET  /v1/mobile/approvals``
 ``POST /v1/mobile/approvals/<id>/approve``
 ``POST /v1/mobile/approvals/<id>/deny``
-``POST /v1/mobile/pair`` verify a code entered on the device
+``POST /v1/mobile/pair`` enroll this device (code in, device token out)
 ======================  =====================================================
 """
 
@@ -51,6 +56,41 @@ logger = logging.getLogger("openjarvis.nico.mobile.web")
 
 #: Hard cap on a request body; the app never sends anything close to this.
 MAX_BODY_BYTES = 64 * 1024
+
+#: A device label is a human hint for `nico remote devices list`, nothing more.
+_UA_LABELS: Tuple[Tuple[str, str], ...] = (
+    ("ipad", "iPad"),
+    ("iphone", "iPhone"),
+    ("android", "Android device"),
+    ("macintosh", "Mac"),
+    ("windows", "Windows PC"),
+    ("linux", "Linux device"),
+)
+
+
+def enroll_label(requested: Any = "", user_agent: Any = "") -> str:
+    """Return the label stored for a newly enrolled device.
+
+    The label is a human hint for ``nico remote devices list``; identity and
+    authorisation come from the device id and its token. An unrecognised
+    client gets a neutral label instead of a guess at its hardware. The
+    registry validates the result, so an explicit label is not trusted here.
+    """
+    text = str(requested or "").strip()
+    if text:
+        return text[:64]
+    agent = str(user_agent or "").lower()
+    for needle, label in _UA_LABELS:
+        if needle in agent:
+            return label
+    return "mobile device"
+
+
+def enrollment_scope(device: Dict[str, Any]) -> str:
+    """Name the deciding surface, including the device when one is known."""
+    ident = str((device or {}).get("id", "") or "").strip()
+    return f"mobile-web:{ident}" if ident else "mobile-web"
+
 
 _SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -97,8 +137,8 @@ _PAGE = """<!doctype html>
 
 <section class="sheet" id="pairSheet" hidden>
   <div class="sheet-body">
-    <h1>Pair this device</h1>
-    <p>Run <code>nico mobile pair</code> on the computer running NICO and enter the code it prints.</p>
+    <h1>Enroll this device</h1>
+    <p>Run <code>nico mobile pair</code> on the computer running NICO and enter the code it prints. This device gets its own token, kept only in this browser.</p>
     <input id="pairInput" inputmode="latin" autocapitalize="characters" autocomplete="one-time-code" placeholder="XXXX-XXXX-XXXX">
     <button id="pairBtn" type="button">Pair</button>
     <p class="error" id="pairError" hidden></p>
@@ -119,6 +159,7 @@ _PAGE = """<!doctype html>
     <h1>Status</h1>
     <p class="muted" id="statusUpdated"></p>
     <div class="grid" id="statusGrid"></div>
+    <button class="ghost wide" id="forgetBtn" type="button">Disconnect this device</button>
     <button class="ghost wide" id="closeStatus" type="button">Close</button>
   </div>
 </section>
@@ -228,7 +269,9 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
 _JS = """(function () {
   'use strict';
-  var TOKEN_KEY = 'nico.pairing';
+  var TOKEN_KEY = 'nico.device-token';
+  var LEGACY_KEY = 'nico.pairing';
+  var deviceId = '';
   var CONV = 'web:main';
   var messages = document.getElementById('messages');
   var input = document.getElementById('input');
@@ -242,8 +285,27 @@ _JS = """(function () {
   var approvalBadge = document.getElementById('approvalBadge');
   var busy = false;
 
+  // The device token is a bearer credential held in localStorage, so any
+  // script that ever runs on this origin could read it. The page ships no
+  // inline script and a strict CSP, and the token is revocable from the
+  // computer with `nico remote devices revoke <id>`. It is never placed in the
+  // URL, never logged and never cached by the service worker.
   function token() { return localStorage.getItem(TOKEN_KEY) || ''; }
   function setToken(value) { localStorage.setItem(TOKEN_KEY, value); }
+  function forgetToken() {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(LEGACY_KEY);
+  }
+
+  function deviceLabel() {
+    var agent = navigator.userAgent || '';
+    if (/iPad/i.test(agent)) { return 'iPad'; }
+    if (/iPhone/i.test(agent)) { return 'iPhone'; }
+    if (/Android/i.test(agent)) { return 'Android device'; }
+    if (/Windows/i.test(agent)) { return 'Windows PC'; }
+    if (/Macintosh/i.test(agent)) { return 'Mac'; }
+    return 'mobile browser';
+  }
 
   function api(path, options) {
     options = options || {};
@@ -255,7 +317,7 @@ _JS = """(function () {
       headers: headers,
       body: options.body ? JSON.stringify(options.body) : undefined
     }).then(function (response) {
-      if (response.status === 401) { showPairing(); throw new Error('unpaired'); }
+      if (response.status === 401) { forgetToken(); showPairing(); throw new Error('unpaired'); }
       return response.json().catch(function () { return {}; }).then(function (data) {
         if (!response.ok) { throw new Error(data.error || ('HTTP ' + response.status)); }
         return data;
@@ -429,7 +491,9 @@ _JS = """(function () {
       var security = data.security || {};
       var whatsapp = data.whatsapp || {};
       var healthSummary = health.summary || {};
+      deviceId = data.device_id || deviceId;
       grid.appendChild(card('Assistant', (data.assistant || {}).name || 'NICO'));
+      grid.appendChild(card('Device', (data.device_label || 'this device') + (data.device_id ? ' · ' + data.device_id : '')));
       grid.appendChild(card('Model', model.model || model.error || 'unknown'));
       grid.appendChild(card('Engine', (model.engine || '') + (model.loaded ? ' · loaded' : '')));
       grid.appendChild(card('Health', health.ok ? 'all checks pass' : (healthSummary.failed || 0) + ' failing'));
@@ -443,7 +507,7 @@ _JS = """(function () {
       grid.appendChild(card('Security', security.locked_down ? 'LOCKDOWN' : (security.rbac_enforced ? 'RBAC enforced' : 'RBAC off')));
       var integrations = (data.integrations || []).map(function (item) {
         return item.id + ': ' + (item.connected ? 'connected' : 'off');
-      }).join('\n');
+      }).join('\\n');
       grid.appendChild(card('Integrations', integrations || 'none', true));
       updated.textContent = 'Updated ' + (data.generated_at || '');
     }).catch(function (error) {
@@ -493,31 +557,43 @@ _JS = """(function () {
   document.getElementById('pairBtn').addEventListener('click', function () {
     var code = pairInput.value.trim();
     if (!code) { return; }
+    var pairBtn = document.getElementById('pairBtn');
+    pairBtn.disabled = true;
     fetch('/v1/mobile/pair', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: code })
+      body: JSON.stringify({ code: code, label: deviceLabel() })
     }).then(function (response) {
-      return response.json().then(function (data) {
-        if (!response.ok) { throw new Error(data.error || 'Pairing failed'); }
-        setToken(data.code);
+      return response.json().catch(function () { return {}; }).then(function (data) {
+        if (!response.ok || !data.token) {
+          throw new Error(data.error || 'Enrollment failed');
+        }
+        // The code only proved the owner approved this enrollment. From here
+        // on this device identifies itself with its own token, and the code is
+        // never stored again.
         pairInput.value = '';
+        forgetToken();
+        setToken(data.token);
+        deviceId = data.device_id || '';
         hidePairing();
         loadHistory();
       });
     }).catch(function (error) {
       pairError.textContent = error.message;
       pairError.hidden = false;
+    }).finally(function () {
+      pairBtn.disabled = false;
     });
   });
 
-  var query = new URLSearchParams(window.location.search);
-  if (query.get('pair')) {
-    setToken(query.get('pair'));
-    query.delete('pair');
-    var rest = query.toString();
-    window.history.replaceState(null, '', window.location.pathname + (rest ? '?' + rest : ''));
-  }
+  document.getElementById('forgetBtn').addEventListener('click', function () {
+    if (!window.confirm("Forget this device token? You will need the pairing code to enroll it again.")) { return; }
+    forgetToken();
+    deviceId = '';
+    messages.textContent = '';
+    document.getElementById('statusSheet').hidden = true;
+    showPairing();
+  });
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/m/sw.js', { scope: '/' }).catch(function () {});
@@ -648,50 +724,51 @@ class _Handler(BaseHTTPRequestHandler):
 
     # -- request helpers ---------------------------------------------------
 
-    def _presented_code(self) -> str:
+    def _presented_token(self) -> str:
         header = str(self.headers.get("Authorization", "") or "")
         if header.lower().startswith("bearer "):
             return header[7:].strip()
-        return str(self.headers.get("X-NICO-Pairing", "") or "").strip()
+        return ""
 
     def _check_auth(self) -> bool:
-        code = self._presented_code()
-        if not code:
+        """Accept one enrolled device's own token, and nothing else.
+
+        The pairing code is deliberately not an accepted credential here: it
+        only proves the owner approved an enrollment, and treating it as a
+        shared API key is what made every device revocable together. Identity
+        comes from the token's digest lookup, never from a client-supplied
+        header or body field.
+        """
+        self._device = {}
+        token = self._presented_token()
+        if not token:
             self._error(
                 401,
-                "This device is not paired. Run `nico mobile pair` and enter "
-                "the code in the app.",
+                "This device is not enrolled. Run `nico mobile pair` and enter "
+                "the code in the app to enroll it.",
                 code="unpaired",
             )
             return False
-        # A per-device token is not a pairing attempt, so it must not consume
-        # the pairing-code lockout budget.
         devices = getattr(self.server, "devices", None)
-        if code.startswith("nico_") and devices is not None:
-            device = devices.verify(code)
-            if device is not None:
-                self._device = device
-                return True
+        if devices is None:
+            # Fail closed: a server without a registry cannot identify anyone.
+            self._error(
+                503,
+                "Device enrollment is not configured on this server.",
+                code="no-device-registry",
+            )
+            return False
+        device = devices.verify(token)
+        if device is None:
             self._error(
                 401,
-                "That device token is unknown or has been revoked.",
+                "That device token is unknown or has been revoked. Enroll "
+                "this device again with the pairing code.",
                 code="bad-device",
             )
             return False
-        try:
-            if self.server.pairing.verify(code):
-                return True
-        except MobilePairingLockedError as exc:
-            self._error(429, str(exc), code="locked")
-            return False
-        except MobileNotPairedError as exc:
-            self._error(401, str(exc), code="unpaired")
-            return False
-        except NicoMobileError as exc:
-            self._error(500, str(exc), code="pairing-error")
-            return False
-        self._error(401, "That pairing code is not valid.", code="bad-code")
-        return False
+        self._device = device
+        return True
 
     def _check_origin(self) -> bool:
         """Reject cross-site POSTs; the app is same-origin only."""
@@ -770,8 +847,9 @@ class _Handler(BaseHTTPRequestHandler):
                         **chat.status(),
                         "pairing": self.server.pairing.status(),
                         "devices": devices.count() if devices is not None else 0,
-                        "device_label": getattr(self, "_device", {}).get(
-                            "label", "pairing-code"
+                        "device_id": (getattr(self, "_device", {}) or {}).get("id", ""),
+                        "device_label": (getattr(self, "_device", {}) or {}).get(
+                            "label", ""
                         ),
                     },
                 )
@@ -824,7 +902,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         if route == "/v1/mobile/pair":
-            self._pair(payload)
+            self._enroll(payload)
             return
         if not parsed.path.startswith("/v1/mobile/"):
             self._error(404, "Not found.", code="not-found")
@@ -853,7 +931,7 @@ class _Handler(BaseHTTPRequestHandler):
                     approval_id,
                     approve=approve,
                     confirmation=str(payload.get("confirmation", "") or ""),
-                    decided_by="mobile-web",
+                    decided_by=enrollment_scope(getattr(self, "_device", {})),
                 )
                 self._json(200, result)
                 return
@@ -874,7 +952,14 @@ class _Handler(BaseHTTPRequestHandler):
             return None
         return parts[0], parts[1] == "approve"
 
-    def _pair(self, payload: Dict[str, Any]) -> None:
+    def _enroll(self, payload: Dict[str, Any]) -> None:
+        """Trade the owner's pairing code for this device's own token.
+
+        The code is verified against its stored digest (with the existing
+        lockout), then discarded: it is never echoed back and never becomes a
+        credential. Each call creates a distinct device identity, so two
+        phones enrolled from the same code can be revoked separately.
+        """
         code = str(payload.get("code", "") or "")
         try:
             valid = self.server.pairing.verify(code)
@@ -890,9 +975,40 @@ class _Handler(BaseHTTPRequestHandler):
         if not valid:
             self._error(401, "That pairing code is not valid.", code="bad-code")
             return
-        from openjarvis.nico.mobile import normalize_pair_code
 
-        self._json(200, {"status": "paired", "code": normalize_pair_code(code)})
+        devices = getattr(self.server, "devices", None)
+        if devices is None:
+            self._error(
+                503,
+                "Device enrollment is not configured on this server.",
+                code="no-device-registry",
+            )
+            return
+
+        from openjarvis.nico.remote import NicoRemoteError
+
+        label = enroll_label(payload.get("label"), self.headers.get("User-Agent"))
+        try:
+            issued = devices.issue(label)
+        except NicoRemoteError as exc:
+            self._error(400, str(exc), code="invalid-label")
+            return
+        except Exception:  # noqa: BLE001 - a device never sees a traceback
+            logger.exception("Device enrollment failed")
+            self._error(500, "The device could not be enrolled.", code="internal")
+            return
+
+        logger.info("Enrolled device %s (%s)", issued["id"], issued["label"])
+        self._json(
+            200,
+            {
+                "status": "paired",
+                "device_id": issued["id"],
+                "label": issued["label"],
+                "token": issued["token"],
+                "created_at": issued["created_at"],
+            },
+        )
 
     def log_message(self, fmt: str, *args: Any) -> None:
         logger.debug("mobile %s - %s", self.address_string(), fmt % args)
@@ -964,6 +1080,8 @@ __all__ = [
     "MobileHTTPServer",
     "PAGE_CSP",
     "create_mobile_server",
+    "enroll_label",
+    "enrollment_scope",
     "is_loopback_host",
     "serve_forever",
 ]

@@ -201,3 +201,46 @@ the Rust change adds no path around the gateway and no new dependency.
 - `command -v rustc` → not found.
 - `rust/target` was absent (nothing had been compiled).
 - `maturin 1.16.0` was installed, so only the Rust toolchain and MSVC were missing.
+
+## POSIX verification status (2026-11-22, fourth pass)
+
+The timeout/termination path has a POSIX branch, and it is **not verified**:
+
+- `#[cfg(unix)] cmd.process_group(0)` puts the shell in its own process group.
+- `terminate_tree` sends `kill -KILL -<pgid>` to that group, then calls
+  `child.kill()` and `child.wait()` as a backstop for a shell that ignored it.
+
+What this Windows host can and cannot do:
+
+| Step | Result |
+|---|---|
+| WSL2 Ubuntu | not installed (`wsl.exe --list --verbose` → "The Windows Subsystem for Linux is not installed") |
+| Docker or any Linux container | not available (`command -v docker` → nothing) |
+| macOS | not available |
+| Rust std for `x86_64-unknown-linux-gnu` | installed for toolchains 1.89 and stable |
+| `cargo +1.89 check -p openjarvis-tools --all-targets --target x86_64-unknown-linux-gnu` | **blocked** at `rusqlite`'s bundled SQLite build script: `failed to find tool "x86_64-linux-gnu-gcc"` |
+
+So the POSIX branch has never been compiled, let alone executed, by this change
+or on this machine. It was reviewed line by line instead (see F4 below). No
+claim of POSIX support is made anywhere in these documents.
+
+### What must be run on a POSIX host
+
+```bash
+cargo test -p openjarvis-tools shell           # expect 14 passed, 0 failed
+maturin develop --manifest-path rust/crates/openjarvis-python/Cargo.toml
+python -c "from openjarvis._rust_bridge import RUST_AVAILABLE; print(RUST_AVAILABLE)"
+pytest tests/tools/test_shell_exec.py -q -rs   # expect 41 passed, 0 skipped
+```
+
+`tests/tools/test_shell_exec.py::test_a_timed_out_command_cannot_leave_a_descendant_running`
+is the decisive test. It passes on Windows today (the descendant is killed by
+`taskkill /F /T`), and it is written portably — a child takes an OS lock, writes
+a "started" marker, then writes a "survived" marker only if it outlives the
+timeout — but its POSIX branch has not run.
+
+### Finding from the review of the unix branch
+
+| ID | Severity | Finding |
+|---|---|---|
+| F4 | Low | `terminate_tree` spawns the external `kill` binary by name, using the daemon's `PATH`. A POSIX host or hardened service environment without `/bin/kill` or `/usr/bin/kill` on `PATH` falls through to `child.kill()`, which kills only the shell and leaves its descendants running. Not changed in this pass on purpose: the branch cannot be compiled here, so an edit would be unverified code, not a fix. Recommended fix alongside the first POSIX CI run: try `/bin/kill`, then `/usr/bin/kill`, then `kill`, and treat a non-zero exit as a failure to signal the group. |

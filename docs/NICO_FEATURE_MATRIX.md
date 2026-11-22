@@ -270,3 +270,15 @@ risk tier, hold overnight notifications and recover from a crash, but no push
 channel delivers those notifications beyond the local log/inbox, no multi-day
 daemon soak was run, and a task above the tier pauses instead of collecting an
 approval for later.
+
+## Fourth pass — independent review, POSIX status, archive inspection (2026-11-22)
+
+| Claim | Evidence |
+|---|---|
+| Retention never deletes a row it did not archive | prefix-only selection plus `DELETE ... WHERE id <= ? AND timestamp < ?`; `test_the_deleted_rows_are_exactly_the_archived_rows`, `test_a_backdated_row_above_a_recent_one_survives`, `test_a_newer_row_does_not_block_the_prefix_below_it` |
+| A drained audit log keeps recording a verifiable chain | ids continue above the last anchor and `tail_hash()` falls back to the anchor hash; `test_new_records_after_a_full_prune_stay_verifiable` (tampering the new row must fail verification), `test_a_second_prune_cycle_records_its_own_anchor` |
+| A delete is authorised only by an archive that holds every row of the prefix | `_archive_covers_prefix` compares the full `(id, row_hash)` sequence; `test_prune_refuses_to_delete_against_an_incomplete_archive` |
+| A temporary that disappears mid-cleanup is not a failure | `FileNotFoundError` is not reported in `failed` and logs no warning; `test_a_temporary_that_vanishes_is_not_reported_as_a_failure` |
+| Retained archives can be inspected without changing anything | `nico audit archives list` / `show` / `verify`; 30 tests in `tests/security/test_audit_archives.py`, including a file-digest snapshot before and after every command |
+| Archive contents need a separate permission from archive metadata | `Capability.AUDIT_READ` (`audit:read`) via the existing `CapabilityPolicy`; `test_record_inspection_is_denied_by_the_capability_policy`, `test_record_inspection_is_denied_by_deny_by_default` |
+| POSIX shell termination | **not verified** — no WSL, no container, no POSIX host, and a Linux cross-check stops at `rusqlite`'s C build script; see `NICO_RUST_BACKEND.md` |

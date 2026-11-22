@@ -137,6 +137,40 @@ def _release_archive_lease(handle, lease_path: Path) -> None:
         pass
 
 
+#: Columns copied verbatim into an archive, in insertion order.
+_ARCHIVE_COLUMNS = (
+    "SELECT id, timestamp, event_type, findings_json, content_preview,"
+    " action_taken, row_hash, prev_hash"
+)
+
+
+def archive_temp_pattern(db_path: Union[str, Path]) -> "re.Pattern[str]":
+    """Match only *db_path*'s abandoned archive temporaries, by exact name.
+
+    The name is the only thing cleanup may act on, so the pattern is anchored
+    to this database's stem, the archive prefix, the ``.db`` extension, the
+    ``.tmp-`` marker, a PID and the 16-hex-digit token the publisher generated.
+    A published archive never matches, and neither does anything a user put in
+    the directory by hand under another name.
+    """
+    stem = re.escape(Path(db_path).stem)
+    return re.compile(rf"^{stem}\.archive-[^\\/]*\.db\.tmp-\d+-[0-9a-f]{{16}}$")
+
+
+def archive_name_pattern(db_path: Union[str, Path]) -> "re.Pattern[str]":
+    """Match only *db_path*'s published archives.
+
+    Two shapes exist: the deterministic ``<stem>.archive-<id>-<hash>.db`` and
+    the timestamped ``<stem>.archive-<stamp>-<id>.db`` used while the chain
+    has no hash yet. Anchoring on the stem keeps one log's archives from ever
+    being reported as another's.
+    """
+    stem = re.escape(Path(db_path).stem)
+    return re.compile(
+        rf"^{stem}\.archive-(?:(\d+)-([0-9a-f]{{12}})|(\d{{8}}T\d{{6}})-(\d+))\.db$"
+    )
+
+
 class AuditLogger:
     """Append-only SQLite audit log for security events.
 
@@ -274,12 +308,26 @@ class AuditLogger:
             )
             row_hash = hashlib.sha256(hash_input.encode()).hexdigest()
 
+            # The id is chosen here, not by SQLite: a plain ``INTEGER PRIMARY
+            # KEY`` reuses 1 once retention has emptied the table, which would
+            # put new records at or below the retention anchor. verify_chain
+            # skips everything at or below the anchor, so a reused id makes new
+            # audit records unverifiable, and the next prune cannot record its
+            # anchor again (the unique index rejects the repeat). Continuing
+            # above both the live tail and the last anchor keeps the log an
+            # append-only chain across any number of prune cycles.
             self._conn.execute(
                 """
                 INSERT INTO security_events
-                    (timestamp, event_type, findings_json, content_preview,
+                    (id, timestamp, event_type, findings_json, content_preview,
                      action_taken, row_hash, prev_hash)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (
+                    (SELECT MAX(
+                        COALESCE((SELECT MAX(id) FROM security_events), 0),
+                        COALESCE((SELECT MAX(archived_through_id)
+                                  FROM audit_retention), 0)
+                     ) + 1),
+                    ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     event.timestamp,
@@ -351,11 +399,20 @@ class AuditLogger:
 
     @_db_locked
     def tail_hash(self) -> str:
-        """Return the hash of the last row in the chain, or empty string."""
+        """Return the hash the chain continues from.
+
+        That is the last live row's hash, or — when retention has archived and
+        removed every row — the retention anchor's hash. Returning an empty
+        string there would start a fresh chain that no longer continues from
+        anything, which verify_chain would reject forever after.
+        """
         row = self._conn.execute(
             "SELECT row_hash FROM security_events ORDER BY id DESC LIMIT 1"
         ).fetchone()
-        return row[0] if row and row[0] else ""
+        if row and row[0]:
+            return str(row[0])
+        anchor_id, anchor_hash = self._retention_anchor_locked()
+        return anchor_hash if anchor_id is not None else ""
 
     @_db_locked
     def verify_chain(self) -> Tuple[bool, Optional[int]]:
@@ -437,10 +494,7 @@ class AuditLogger:
         publisher generated. A published archive never matches, and neither
         does anything a user put in the directory by hand under another name.
         """
-        return re.compile(
-            rf"^{re.escape(self._db_path.stem)}"
-            rf"\.archive-[^\\/]*\.db\.tmp-\d+-[0-9a-f]{{16}}$"
-        )
+        return archive_temp_pattern(self._db_path)
 
     def cleanup_orphan_archives(self) -> dict:
         """Remove archive temporaries abandoned by a pruner that died.
@@ -508,6 +562,11 @@ class AuditLogger:
             try:
                 os.unlink(path)
                 summary["removed"].append(name)
+            except FileNotFoundError:
+                # A pruner published or removed it between the scan and here.
+                # Nothing is left to clean, and reporting a benign race as a
+                # failure would make real permission problems hard to spot.
+                pass
             except OSError as exc:
                 summary["failed"].append(name)
                 logger.warning(
@@ -551,8 +610,6 @@ class AuditLogger:
         temporary: Path,
         target: Path,
         rows: list,
-        through_id: int,
-        through_hash: str,
     ) -> None:
         """Write *rows* beside *target* and publish the file atomically."""
         import time as _time
@@ -601,7 +658,7 @@ class AuditLogger:
             # publish and then accept its archive as ours. Any other failure
             # still raises.
             for _ in range(20):
-                if self._archive_has_row(target, through_id, through_hash):
+                if self._archive_covers_prefix(target, rows):
                     break
                 _time.sleep(0.05)
             else:
@@ -648,18 +705,44 @@ class AuditLogger:
                     "Refusing to prune: the audit chain is broken at row"
                     f" {broken_at}. Investigate before deleting anything."
                 )
-            rows = self._conn.execute(
-                "SELECT id, timestamp, event_type, findings_json, content_preview,"
-                " action_taken, row_hash, prev_hash"
-                " FROM security_events WHERE timestamp < ? ORDER BY id",
+            # Retention may only remove a contiguous *prefix* of the chain.
+            # The anchor names one end of that prefix and verify_chain skips
+            # everything at or below it, so selecting rows purely by timestamp
+            # would let `DELETE id <= through_id` remove a newer record that
+            # was never archived: an event logged with an older timestamp (a
+            # backdated or replayed event) lands above a recent one. Stop at
+            # the first row the window keeps and leave the rest for a prune
+            # that can cover them with a single anchor.
+            first_kept = self._conn.execute(
+                "SELECT MIN(id) FROM security_events WHERE timestamp >= ?",
                 (cutoff,),
-            ).fetchall()
+            ).fetchone()[0]
+            if first_kept is None:
+                rows = self._conn.execute(
+                    f"{_ARCHIVE_COLUMNS} FROM security_events ORDER BY id"
+                ).fetchall()
+                kept_out_of_order = 0
+            else:
+                rows = self._conn.execute(
+                    f"{_ARCHIVE_COLUMNS} FROM security_events WHERE id < ? ORDER BY id",
+                    (int(first_kept),),
+                ).fetchall()
+                # Older than the window, but above a row the window keeps, so
+                # no single anchor can cover them. Reported, never deleted.
+                kept_out_of_order = int(
+                    self._conn.execute(
+                        "SELECT COUNT(*) FROM security_events"
+                        " WHERE id >= ? AND timestamp < ?",
+                        (int(first_kept), cutoff),
+                    ).fetchone()[0]
+                )
             if not rows:
                 return {
                     "deleted": 0,
                     "dry_run": dry_run,
                     "cutoff": cutoff,
                     "reason": "nothing older than the retention window",
+                    "kept_out_of_order": kept_out_of_order,
                 }
             through_id = int(rows[-1][0])
             through_hash = str(rows[-1][6] or "")
@@ -669,6 +752,7 @@ class AuditLogger:
                 "through_hash": through_hash,
                 "cutoff": cutoff,
                 "dry_run": dry_run,
+                "kept_out_of_order": kept_out_of_order,
             }
             if dry_run:
                 return plan
@@ -684,9 +768,9 @@ class AuditLogger:
                 # delete committed. Reusing that archive makes the retry
                 # idempotent instead of failing forever on the same name; a
                 # different archive, or an explicit path, is never overwritten.
-                if archive_path or not self._archive_has_row(
-                    target, through_id, through_hash
-                ):
+                # Reuse is only safe when the file holds every row of the
+                # prefix: the delete below is what this check authorises.
+                if archive_path or not self._archive_covers_prefix(target, rows):
                     raise ValueError(
                         f"Refusing to overwrite an existing archive: {target}"
                     )
@@ -705,9 +789,7 @@ class AuditLogger:
                 lease_path = Path(f"{temporary}{_ARCHIVE_LEASE_SUFFIX}")
                 lease = _acquire_archive_lease(lease_path)
                 try:
-                    self._publish_archive(
-                        temporary, target, rows, through_id, through_hash
-                    )
+                    self._publish_archive(temporary, target, rows)
                 finally:
                     _release_archive_lease(lease, lease_path)
 
@@ -718,8 +800,12 @@ class AuditLogger:
                     " VALUES (?, ?, ?, ?, ?)",
                     (through_id, through_hash, _time.time(), len(rows), str(target)),
                 )
+                # Both predicates: the id bound is the anchor, and the window
+                # makes the statement name exactly the rows it archived even
+                # if something were inserted mid-transaction.
                 self._conn.execute(
-                    "DELETE FROM security_events WHERE id <= ?", (through_id,)
+                    "DELETE FROM security_events WHERE id <= ? AND timestamp < ?",
+                    (through_id, cutoff),
                 )
                 self._conn.commit()
             except sqlite3.IntegrityError:
@@ -772,21 +858,30 @@ class AuditLogger:
         )
 
     @staticmethod
-    def _archive_has_row(target: Path, through_id: int, through_hash: str) -> bool:
-        """Return whether *target* already holds the archived anchor row."""
+    def _archive_covers_prefix(target: Path, rows: list) -> bool:
+        """Return whether *target* holds every row of the prefix unchanged.
+
+        The rows are about to be deleted from the live log, so an archive that
+        merely exists, or that holds only its last row, is not proof enough: a
+        truncated or partly written file would authorise deleting records
+        whose only remaining copy is incomplete. Comparing the full
+        ``(id, row_hash)`` sequence also catches a substituted archive.
+        """
         try:
             archive = sqlite3.connect(f"file:{target}?mode=ro", uri=True)
         except sqlite3.Error:
             return False
         try:
-            row = archive.execute(
-                "SELECT row_hash FROM security_events WHERE id = ?", (through_id,)
-            ).fetchone()
+            stored = archive.execute(
+                "SELECT id, row_hash FROM security_events ORDER BY id"
+            ).fetchall()
         except sqlite3.Error:
             return False
         finally:
             archive.close()
-        return row is not None and str(row[0] or "") == str(through_hash or "")
+        return [(int(row[0]), str(row[1] or "")) for row in stored] == [
+            (int(row[0]), str(row[6] or "")) for row in rows
+        ]
 
     @_db_locked
     def count(self) -> int:

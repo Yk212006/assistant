@@ -86,6 +86,7 @@ class TestCapability:
             "channel:send",
             "tool:invoke",
             "schedule:create",
+            "audit:read",
             "system:admin",
         }
         actual = {c.value for c in Capability}

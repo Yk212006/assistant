@@ -117,3 +117,14 @@ Progress is reported against `NICO-C01`…`NICO-C23` only:
 
 Feature-matrix evidence rows are supporting detail, not additional
 requirements, and are never counted as a second requirement surface.
+
+## Fourth pass (2026-11-22)
+
+Independent review of audit pruning and archive recovery found and fixed two
+retention defects (a record could be deleted without being archived; a drained
+log could not record a verifiable chain) and one low-severity reporting defect,
+and added a read-only archive inspector with a separate `audit:read` permission
+for record contents. POSIX shell termination remains **unverified**: this host
+has no WSL, container runtime or POSIX environment, and a Linux cross-check is
+blocked by `rusqlite`'s C build script. No claim of production readiness is
+made or implied.

@@ -220,3 +220,29 @@ nine audited suites **5810 passed, 126 skipped, 5 deselected, 0 failed** in 20:3
 `rustfmt --check` clean on both modified Rust files.
 
 NICO remains uninstalled and inactive, and nothing was pushed.
+
+## Fourth pass — independent review, POSIX status, archive browser (2026-11-22)
+
+| Area | State |
+|---|---|
+| Audit retention correctness | **two defects found and fixed** (below); retention may now only remove a contiguous prefix, and a delete requires an archive that verifiably holds every row of that prefix |
+| Interrupted-prune recovery | a temporary that vanishes mid-cleanup is no longer reported as a failure; the strict archive-coverage check replaces the anchor-row-only check |
+| Audit archive inspection | new read-only `nico audit archives list` / `show` / `verify`, built on `mode=ro` SQLite connections; contents require the new `audit:read` capability |
+| POSIX shell termination | **unverified** — WSL, containers and a POSIX host are all unavailable, and a Linux cross-check stops at `rusqlite`'s C build script; reviewed by inspection only |
+| Companion test fixture | `test_an_archive_left_by_an_interrupted_prune_is_reused` now builds a faithful archive (the prefix only) instead of copying the whole live database, which previously matched the weaker check |
+
+Defects fixed in this pass:
+
+1. **Retention could delete a record it never archived.** Rows were selected by
+   timestamp but deleted by `id <= through_id`, so a backdated event logged
+   above a recent one was destroyed without an archive copy and without an
+   anchor covering it.
+2. **A drained audit log stopped recording a verifiable chain.** A plain
+   `INTEGER PRIMARY KEY` reuses id 1 once the table is empty, putting new rows
+   at or below the retention anchor: `verify_chain` skipped them (so a tampered
+   record passed), and the next prune could not record its anchor at all
+   (`UNIQUE constraint failed: audit_retention.archived_through_id`).
+
+Both are covered by regression tests that fail against the previous code.
+
+NICO remains uninstalled and inactive, and nothing was pushed.

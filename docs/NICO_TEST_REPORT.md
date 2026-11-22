@@ -370,3 +370,64 @@ Implementation and automated testing are **PASS** for every module above.
 Anything requiring an external account, a linked phone, an HA instance, a UPS,
 an SSD, Tailscale or a physical phone is reported as **ACCOUNT REQUIRED** or
 **HARDWARE REQUIRED**, never as live-verified.
+
+## Fourth pass — independent review and archive inspection (measured 2026-11-22)
+
+This section supersedes the third-pass numbers above for *current* status; the
+earlier measurements are kept as history.
+
+Scope of this pass: an independent review of the audit prune/archive-recovery
+protocol (lease lifecycle, transaction boundaries, path safety, time-of-check to
+time-of-use), platform verification of the POSIX shell path, and a read-only
+archive inspector. Review conclusions are in `NICO_IMPLEMENTATION_PROGRESS.md`
+and `NICO_RUST_BACKEND.md`.
+
+### Measured — focused
+
+| Command | Result |
+|---|---|
+| `cargo test -p openjarvis-tools shell` | **14 passed**, 0 failed (3.95 s) |
+| `pytest tests/security/test_audit_archives.py` | **30 passed** (16.67 s) |
+| `pytest tests/security/test_audit_retention.py` | **14 passed** (was 8) |
+| `pytest tests/security/test_audit_orphan_cleanup.py` | **7 passed, 1 skipped** (symlink, host limitation) |
+| `pytest tests/security` + `tests/nico/test_maintenance.py` + `tests/tools/test_shell_exec.py` | **957 passed, 37 skipped, 1 failed** on the first run — the failure was the process-tree test, traced to `cmd /C` splitting a multi-line script; it passes after the fix (below) |
+| `pytest tests/tools/test_shell_exec.py -k descendant` | **1 passed** (15.39 s), Windows `taskkill /F /T` path |
+| `cargo +1.89 clippy -p openjarvis-tools -p openjarvis-python --all-targets` | exit 0, one pre-existing `nom v1.2.4` future-incompatibility note |
+| `rustfmt --edition 2021 --check` on both Rust files | clean (no output) |
+| `ruff check src/ tests/` | All checks passed |
+| `ruff format --check src/ tests/` | 1581 files already formatted |
+
+### Measured — regression
+
+```
+pytest tests/nico tests/security tests/channels tests/scheduler tests/tools \
+       tests/cli tests/memory tests/connectors tests/install \
+       -q -rs -p no:cacheprovider -m "not live and not cloud and not hub"
+
+5848 passed, 126 skipped, 5 deselected, 0 failed in 911.61s (0:15:11)
+```
+
+| Scope | Third pass | Fourth pass | Difference |
+|---|---|---|---|
+| Nine audited suites | 5810 / 126 / 5 / 0 | **5848 / 126 / 5 / 0** | +38 passed, same skips |
+| `tests/core` | 328 / 2 / 0 | **328 / 2 / 0** in 46.41 s | unchanged |
+| Rust shell tests | 14 | **14** | unchanged |
+
+The +38 is accounted for exactly: 30 archive-inspector tests, 6 retention
+regression tests, 1 orphan-cleanup test and 1 process-tree test. No skip was
+removed, added or relaxed.
+
+### Horse-trading check on the process-tree test
+
+The first version passed a multi-line `python -c` script through `cmd /C`, which
+splits at the newlines; the tool reported exit 0 and the test failed honestly
+("the descendant never started"). The command now spawns a script file instead,
+so the test cannot pass without the descendant having taken its lock.
+
+### What this does not show
+
+- POSIX shell termination: never compiled or run here (no WSL, no container, no
+  POSIX host; a Linux cross-check stops at `rusqlite`'s C build script).
+- No soak, no reboot, no real power loss, no second Windows account.
+- Retention mechanics are tested against local SQLite files only; no network
+  filesystem was exercised, where `os.replace` is not guaranteed atomic.

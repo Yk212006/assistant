@@ -383,3 +383,44 @@ def test_cleanup_after_a_successful_prune_removes_nothing(tmp_path: Path) -> Non
         assert len(sorted(tmp_path.glob("audit.archive-*.db"))) == 1
     finally:
         audit.close()
+
+
+def test_a_temporary_that_vanishes_is_not_reported_as_a_failure(
+    tmp_path: Path, monkeypatch, caplog
+):
+    """A benign publication race must not look like a permission problem."""
+    db = tmp_path / "audit.db"
+    AuditLogger(db_path=db).close()
+    name = f"audit.archive-1-{'a' * 12}.db.tmp-4242-0123456789abcdef"
+    temporary = tmp_path / name
+    temporary.write_bytes(b"temporary archive under construction")
+    Path(f"{temporary}{_ARCHIVE_LEASE_SUFFIX}").write_bytes(b"L")
+
+    logger = AuditLogger(db_path=db)
+    try:
+        real_unlink = os.unlink
+
+        def vanishing(path, *args, **kwargs):  # noqa: ANN001, ANN202
+            if str(path) == str(temporary):
+                # Another pruner published it between the scan and the unlink.
+                real_unlink(path)
+                raise FileNotFoundError(2, "vanished")
+            return real_unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "unlink", vanishing)
+        with caplog.at_level("WARNING"):
+            summary = logger.cleanup_orphan_archives()
+        assert summary["failed"] == []
+        assert summary["removed"] == []
+        assert [r for r in caplog.records if r.levelname == "WARNING"] == []
+    finally:
+        monkeypatch.undo()
+        logger.close()
+
+    assert not temporary.exists()
+    # It is genuinely gone, so the next cleanup has nothing to do.
+    cleanup = AuditLogger(db_path=db)
+    try:
+        assert cleanup.cleanup_orphan_archives()["removed"] == []
+    finally:
+        cleanup.close()

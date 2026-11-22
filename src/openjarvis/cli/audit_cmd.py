@@ -176,4 +176,243 @@ def prune(days: int, dry_run: bool, yes: bool, archive_path: str) -> None:
         click.echo(result["reason"])
 
 
+# ---------------------------------------------------------------------------
+# Retained archives — read-only inspection
+# ---------------------------------------------------------------------------
+
+
+def _archive_report() -> Any:
+    """Inspect the configured log's archives, refusing a missing log by name."""
+    from openjarvis.security.audit_archives import inspect
+
+    path = _audit_path()
+    if not path:
+        raise click.ClickException("security.audit_log_path is empty.")
+    if not Path(path).expanduser().is_file():
+        raise click.ClickException(f"No audit log at {path} yet.")
+    return inspect(Path(path).expanduser())
+
+
+def _human_size(count: int) -> str:
+    size = float(count)
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{count} B"  # pragma: no cover - the loop always returns
+
+
+def _capability_policy(config: Any) -> Any:
+    """Build the configured capability policy, or explain why it cannot be."""
+    from openjarvis.security.capabilities import CapabilityPolicy
+
+    caps = getattr(getattr(config, "security", None), "capabilities", None)
+    policy_path = str(getattr(caps, "policy_path", "") or "")
+    try:
+        return CapabilityPolicy(
+            policy_path=policy_path or None,
+            default_deny=bool(getattr(caps, "default_deny", False)),
+        )
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(
+            f"The capability policy at {policy_path} could not be loaded: {exc}"
+        ) from exc
+
+
+def _require_audit_read(config: Any, resource: str) -> None:
+    """Require the audit:read capability before showing record contents.
+
+    Metadata is ordinary owner activity; reading what was recorded is a
+    separate permission that a policy can deny. This uses the project's
+    existing capability model rather than a parallel check.
+    """
+    from openjarvis.security.capabilities import Capability
+
+    policy = _capability_policy(config)
+    if policy.check("owner", Capability.AUDIT_READ.value, resource):
+        return
+    caps = getattr(getattr(config, "security", None), "capabilities", None)
+    where = str(getattr(caps, "policy_path", "") or "") or "a capability policy"
+    raise click.ClickException(
+        "Inspecting audit record contents needs the audit:read capability."
+        f" Grant it to owner in {where}, or inspect metadata only."
+    )
+
+
+@audit.group("archives")
+def archives() -> None:
+    """Inspect retained audit archives (read-only).
+
+    These commands only ever read: they never prune, delete, repair a chain or
+    remove a temporary file. Run ``nico audit prune`` for that.
+    """
+
+
+@archives.command("list")
+@click.option("--json", "as_json", is_flag=True, help="Emit machine-readable JSON.")
+@click.option(
+    "--no-probe",
+    is_flag=True,
+    help="Do not probe temporary leases (faster; reports them as unprobed).",
+)
+def archives_list(as_json: bool, no_probe: bool) -> None:
+    """List published archives with their size, rows, state and chain link."""
+    from openjarvis.security.audit_archives import inspect
+
+    path = _audit_path()
+    if not path:
+        raise click.ClickException("security.audit_log_path is empty.")
+    if not Path(path).expanduser().is_file():
+        raise click.ClickException(f"No audit log at {path} yet.")
+    report = inspect(Path(path).expanduser(), probe_leases=not no_probe)
+    if as_json:
+        click.echo(json.dumps(report.to_dict(), indent=2))
+        return
+    click.echo(f"archives of {report.db_path}")
+    if not report.archives:
+        click.echo("  (none yet)")
+    else:
+        header = (
+            f"{'name':<46}{'size':>10}{'rows':>7}  {'state':<16}{'chain':<10}anchor"
+        )
+        click.echo(header)
+        click.echo("-" * len(header))
+        for entry in report.archives:
+            click.echo(
+                f"{entry.name:<46}{_human_size(entry.size):>10}"
+                f"{entry.rows:>7}  {entry.state:<16}{entry.chain:<10}"
+                + (
+                    f"rows 1-{entry.anchor_id}"
+                    if entry.anchor_id is not None
+                    else "unrecorded"
+                )
+            )
+            if entry.detail:
+                click.echo(f"    {entry.detail}")
+    for item in report.temporaries:
+        click.echo(f"  temporary {item.name}: {item.state} — {item.detail}")
+    for name in report.malformed:
+        click.echo(f"  malformed name ignored: {name}")
+    for note in report.notes:
+        click.echo(f"  note: {note}")
+    click.echo(
+        f"\n{len(report.archives)} archive(s);"
+        f" chain {'valid' if report.ok else 'needs attention'}"
+    )
+
+
+@archives.command("show")
+@click.argument("name")
+@click.option(
+    "--records",
+    is_flag=True,
+    help="Also show record contents (needs the audit:read capability).",
+)
+@click.option("--limit", default=20, show_default=True, help="Records to show.")
+@click.option("--json", "as_json", is_flag=True, help="Emit machine-readable JSON.")
+def archives_show(name: str, records: bool, limit: int, as_json: bool) -> None:
+    """Show one archive: its anchor, verification and chain link."""
+    from openjarvis.security.audit_archives import read_records
+
+    report = _archive_report()
+    entry = next((item for item in report.archives if item.name == name), None)
+    if entry is None:
+        known = ", ".join(item.name for item in report.archives) or "none"
+        raise click.ClickException(f"No archive named {name}. Known: {known}")
+    payload = {"archive": entry.to_dict(), "records": None}
+    if records:
+        from openjarvis.core.config import load_config
+
+        _require_audit_read(load_config(), entry.path)
+        try:
+            payload["records"] = read_records(entry.path, limit=limit)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+    if as_json:
+        click.echo(json.dumps(payload, indent=2))
+        return
+    click.echo(f"archive: {entry.name}")
+    click.echo(f"  path:       {entry.path}")
+    click.echo(f"  size:       {_human_size(entry.size)}")
+    click.echo(f"  records:    {entry.rows} in file / {entry.rows_recorded} recorded")
+    if entry.first_id is not None:
+        click.echo(f"  rows:       {entry.first_id}-{entry.last_id}")
+    click.echo(f"  state:      {entry.state}")
+    click.echo(f"  chain:      {entry.chain}")
+    if entry.anchor_id is not None:
+        click.echo(
+            f"  anchor:     row {entry.anchor_id} (hash {entry.anchor_hash[:12]})"
+        )
+    if entry.archived_at is not None:
+        import time as _time
+
+        when = _time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(entry.archived_at))
+        click.echo(f"  archived:   {when}")
+    if entry.detail:
+        click.echo(f"  detail:     {entry.detail}")
+    for record in payload["records"] or []:
+        click.echo(
+            f"\n  {record['timestamp_iso'] or '-'}  {record['event_type']}"
+            f"  {record['action_taken'] or '-'}  id={record['id']}"
+            f"  hash={record['row_hash'][:12] or '-'}"
+        )
+        if record["content_preview"]:
+            click.echo(f"    {record['content_preview']}")
+
+
+@archives.command("verify")
+@click.option(
+    "--archive",
+    "archive_name",
+    default="",
+    help="Verify only this archive (its chain link is still checked).",
+)
+@click.option("--json", "as_json", is_flag=True, help="Emit machine-readable JSON.")
+def archives_verify(archive_name: str, as_json: bool) -> None:
+    """Verify archive integrity and the chain between them."""
+    report = _archive_report()
+    entries = report.archives
+    if archive_name:
+        entries = [item for item in entries if item.name == archive_name]
+        if not entries:
+            known = ", ".join(item.name for item in report.archives) or "none"
+            raise click.ClickException(
+                f"No archive named {archive_name}. Known: {known}"
+            )
+    bad = [
+        item
+        for item in entries
+        if item.state in {"invalid", "unreadable", "missing", "anchor-mismatch"}
+        or item.chain == "broken"
+    ]
+    payload = {
+        "archive": archive_name or None,
+        "ok": not bad,
+        "checked": [item.to_dict() for item in entries],
+        "temporaries": [item.to_dict() for item in report.temporaries],
+        "malformed": list(report.malformed),
+    }
+    if as_json:
+        click.echo(json.dumps(payload, indent=2))
+    else:
+        if not entries:
+            click.echo("no archives to verify")
+        for item in entries:
+            healthy = item.state == "valid" and item.chain != "broken"
+            click.echo(
+                f"{'ok  ' if healthy else 'FAIL'}"
+                f"  {item.name}  {item.rows} row(s), chain {item.chain}"
+                + (f" — {item.detail}" if item.detail else "")
+            )
+        for item in report.temporaries:
+            click.echo(f"note  {item.name}: {item.state} — {item.detail}")
+        for name in report.malformed:
+            click.echo(f"note  malformed archive name: {name}")
+        click.echo(
+            f"\narchive chain {'valid' if not bad else 'INVALID'}"
+            f" ({len(entries)} archive(s) checked)"
+        )
+    raise SystemExit(0 if not bad else 1)
+
+
 __all__ = ["audit"]

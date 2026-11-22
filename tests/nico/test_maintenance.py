@@ -203,10 +203,30 @@ def test_an_archive_left_by_an_interrupted_prune_is_reused(tmp_path: Path) -> No
     try:
         plan = audit.prune(30, dry_run=True, now=time.time())
         target = audit._default_archive_path(plan["through_id"], plan["through_hash"])
-        # Simulate the interrupted run: archive on disk, rows still present.
-        import shutil
-
-        shutil.copyfile(path, target)
+        # Simulate the interrupted run faithfully: the archive holds exactly
+        # the prefix it was written for, and the rows are still in the log
+        # because the delete never committed.
+        cutoff = time.time() - 30 * 86400.0
+        prefix = audit._conn.execute(
+            "SELECT id, timestamp, event_type, findings_json, content_preview,"
+            " action_taken, row_hash, prev_hash FROM security_events"
+            " WHERE timestamp < ? ORDER BY id",
+            (cutoff,),
+        ).fetchall()
+        assert len(prefix) == 2
+        with sqlite3.connect(target) as archive:
+            archive.execute(
+                "CREATE TABLE security_events (id INTEGER PRIMARY KEY,"
+                " timestamp REAL, event_type TEXT, findings_json TEXT,"
+                " content_preview TEXT, action_taken TEXT,"
+                " row_hash TEXT DEFAULT '', prev_hash TEXT DEFAULT '')"
+            )
+            archive.executemany(
+                "INSERT INTO security_events (id, timestamp, event_type,"
+                " findings_json, content_preview, action_taken, row_hash,"
+                " prev_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                prefix,
+            )
 
         result = audit.prune(30, now=time.time())
 

@@ -534,3 +534,119 @@ class TestShellBackendContract:
         )
         assert result.success is False
         assert result.metadata["returncode"] == 3
+
+
+# -- process-tree termination ----------------------------------------------
+#
+# The most important safety property of the timeout path: a timed-out command
+# must not leave a descendant running. The descendant proves it is alive by
+# holding an OS lock (not by a PID, which can be reused, and not by a sleep),
+# so the test can tell "still running" from "killed" deterministically.
+
+
+def _lock_is_free(path) -> bool:
+    """Try to take the lock the descendant holds, and release it.
+
+    A held lock answers ``False``. On Windows a failed attempt retries for
+    ~10 s before raising, so this is slow exactly when the descendant is
+    alive — which is the answer being asked for.
+    """
+    handle = open(path, "r+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return False
+        else:
+            import fcntl
+
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return False
+        return True
+    finally:
+        handle.close()
+
+
+#: The descendant: it takes an OS lock so the test can prove it is alive,
+#: reports that it did, then writes a marker only if it survives the timeout.
+#: It lives in a file because cmd.exe splits a multi-line ``-c`` argument at
+#: the newlines and does not understand the ``\"`` escaping that
+#: ``list2cmdline`` produces for an embedded double quote.
+TREE_CHILD = """
+import os, sys, time
+
+lock_path, go_path, marker_path, started_path = sys.argv[1:5]
+handle = open(lock_path, "r+b")
+try:
+    import msvcrt
+
+    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+except ImportError:
+    import fcntl
+
+    fcntl.flock(handle, fcntl.LOCK_EX)
+open(started_path, "w").write("locked")
+deadline = time.time() + 60
+while time.time() < deadline:
+    if os.path.exists(go_path):
+        open(marker_path, "w").write("survived")
+        break
+    time.sleep(0.02)
+"""
+
+
+def _tree_command(child, lock, go, marker, started) -> str:
+    """A one-line command that spawns the descendant and then waits."""
+    return (
+        "import subprocess, sys, time; "
+        "subprocess.Popen([sys.executable, "
+        f"{str(child)!r}, {str(lock)!r}, {str(go)!r},"
+        f" {str(marker)!r}, {str(started)!r}], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL); "
+        "print('SPAWNED', flush=True); "
+        "time.sleep(30)"
+    )
+
+
+@pytest.mark.skipif(not RUST_AVAILABLE, reason="compiled extension not installed")
+def test_a_timed_out_command_cannot_leave_a_descendant_running(tmp_path):
+    """Killing the command must kill its descendants too.
+
+    The window is deliberately generous (8 s) because two Python interpreters
+    have to start; on a very slow machine this fails with a clear message
+    rather than passing without the descendant ever having run. Both children
+    self-terminate within 30-60 s, so a failed assertion leaves nothing behind.
+    """
+    lock = tmp_path / "child.lock"
+    go = tmp_path / "go"
+    marker = tmp_path / "survived.txt"
+    started = tmp_path / "started.txt"
+    child = tmp_path / "tree_child.py"
+    lock.write_bytes(b"L")
+    child.write_text(TREE_CHILD, encoding="utf-8")
+
+    tool = ShellExecTool()
+    result = tool.execute(
+        command=_python_command(_tree_command(child, lock, go, marker, started)),
+        timeout=8,
+    )
+
+    assert result.success is False
+    assert result.metadata["timed_out"] is True
+    assert started.exists(), "the descendant never started; the test did not run"
+
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and not _lock_is_free(lock):
+        continue
+    assert _lock_is_free(lock), "a descendant survived the timeout"
+
+    go.write_text("go", encoding="utf-8")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not marker.exists():
+        time.sleep(0.02)
+    assert not marker.exists(), "a descendant was alive to write its marker"

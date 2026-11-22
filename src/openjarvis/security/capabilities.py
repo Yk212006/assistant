@@ -48,6 +48,10 @@ class Capability(str, Enum):
     CHANNEL_SEND = "channel:send"
     TOOL_INVOKE = "tool:invoke"
     SCHEDULE_CREATE = "schedule:create"
+    #: Reading the *contents* of retained audit records, as opposed to their
+    #: metadata. Listing archives is ordinary owner activity; inspecting what
+    #: was recorded is a separate, deniable permission.
+    AUDIT_READ = "audit:read"
     SYSTEM_ADMIN = "system:admin"
 
 

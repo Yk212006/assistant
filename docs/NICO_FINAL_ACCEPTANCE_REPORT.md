@@ -189,3 +189,22 @@ refuses to send otherwise.
 
 Until those runs happen, the correct status for those rows is ACCOUNT REQUIRED
 or HARDWARE REQUIRED — not PASS.
+
+## Fourth pass — independent review, POSIX status, archive inspection (2026-11-22)
+
+| Item | Status |
+|---|---|
+| Audit retention correctness | **FIXED** — two confirmed defects, each with a regression test that fails against the previous code: a row could be deleted without ever being archived (timestamp selection, id-based delete), and a drained log could neither verify nor anchor its new records (rowid reuse below the anchor) |
+| Interrupted-prune recovery | **HARDENED** — a delete now requires an archive that verifiably holds every row of the prefix, not just its last row; a temporary that vanishes mid-cleanup is no longer reported as a failure |
+| Archive inspection | **ADDED** — `nico audit archives list` / `show` / `verify`, read-only (`mode=ro`), with record contents behind the new `audit:read` capability |
+| POSIX shell termination | **BLOCKED / UNVERIFIED** — no WSL, no container runtime, no POSIX host; a Linux cross-check stops at `rusqlite`'s C build script (`x86_64-linux-gnu-gcc` missing). Never compiled, never run |
+| Independent reviewer | still no second human reviewer; this pass is a review-first self-review with the findings listed explicitly |
+
+Current measured state: nine audited suites **5848 passed, 126 skipped,
+5 deselected, 0 failed** in 15:11; `tests/core` 328 passed / 2 skipped;
+`cargo test -p openjarvis-tools shell` 14 passed; ruff, ruff format, clippy and
+rustfmt all clean.
+
+**Not production ready.** The POSIX shell path has never been compiled or run,
+retention has not been exercised against a network filesystem or a real power
+cut, and the cross-account credential ACL claim remains unverified.

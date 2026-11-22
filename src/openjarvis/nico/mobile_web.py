@@ -327,6 +327,12 @@ _JS = """(function () {
 
   function showPairing() {
     dot.className = 'dot off';
+    // An authentication failure must not leave the Status or Approvals
+    // sheet covering the enrollment form it just opened.
+    var status = document.getElementById('statusSheet');
+    var approvals = document.getElementById('approvalsSheet');
+    if (status) { status.hidden = true; }
+    if (approvals) { approvals.hidden = true; }
     pairSheet.hidden = false;
   }
 
@@ -877,9 +883,17 @@ class _Handler(BaseHTTPRequestHandler):
             if route == "/v1/mobile/dashboard":
                 from openjarvis.nico.dashboard import snapshot
 
+                # The generic snapshot knows nothing about the caller; the
+                # authenticated mobile route adds which device asked, which is
+                # what the app's Status sheet shows.
+                device = getattr(self, "_device", {}) or {}
                 self._json(
                     200,
-                    snapshot(getattr(chat, "config", None)),
+                    {
+                        **snapshot(getattr(chat, "config", None)),
+                        "device_id": device.get("id", ""),
+                        "device_label": device.get("label", ""),
+                    },
                 )
                 return
             self._error(404, "Not found.", code="not-found")

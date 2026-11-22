@@ -618,3 +618,94 @@ bounded and cleans up its own processes.
 - macOS is untested in every sense.
 - The Python fallback path (`subprocess` when the extension is absent) is
   unchanged and not covered by the POSIX tests.
+## 2026-11-22 — Multi-device audit: CI workflow validation (static only)
+
+This pass audited the repository for multi-device readiness and validated the
+`posix-shell` workflow **as far as this host permits**. No test was run on Linux,
+because no Linux execution environment exists on this machine.
+
+### Environment check (Part B, first half)
+
+| Probe | Result |
+|---|---|
+| `wsl.exe --list --verbose` | `The Windows Subsystem for Linux is not installed.` |
+| Container runtime | `docker` not found |
+| Actionlint | not installed |
+| Python for parsing | `.venv` CPython 3.11.9, PyYAML 6.0.3 |
+
+Consequence: the POSIX Rust tests were **not executed**. Nothing in this section
+is a runtime result for them.
+
+### Method
+
+`yaml.safe_load` parsed `.github/workflows/ci.yml` successfully, then a script
+walked every job and step asserting structural invariants. `actionlint` was not
+available and was not downloaded (that would be a network install outside the
+task's scope), so this is a **syntax and structure** check, not a semantic
+GitHub Actions check.
+
+### Workflow under validation
+
+`name: CI`, triggers `push`/`pull_request` on `main`, `concurrency` per ref,
+`permissions: contents: read`. Six jobs: `security` (reusable
+`security-sast.yml`), `lint`, `test` (Ubuntu, Python 3.11/3.12 matrix),
+`test-windows`, `rust`, and the new `posix-shell`.
+
+The `posix-shell` job, all steps with `working-directory: rust`:
+
+| Step | Command / action | Validated |
+|---|---|---|
+| Checkout | `actions/checkout@v7` | pinned tag |
+| Toolchain | `rustup show active-toolchain` then `rustup component add clippy rustfmt` | reads the pin instead of restating it |
+| Native deps | `apt-get update`, `apt-get install -y --no-install-recommends build-essential pkg-config` | non-interactive, `--no-install-recommends` |
+| Cache | `actions/cache@v6`, key includes `hashFiles('rust/Cargo.lock')` | pinned, lock-keyed |
+| Build | `cargo build -p openjarvis-tools --locked` | `--locked` present |
+| Tests | `cargo test -p openjarvis-tools --lib --locked -- builtin::shell --nocapture` | filter matches the module path; lib only |
+| Clippy | `cargo clippy -p openjarvis-tools --all-targets --locked -- -D warnings` | `--all-targets` compiles the `#[cfg(all(test, unix))]` module; warnings denied |
+| Formatting | `rustfmt --edition 2021 --check crates/openjarvis-tools/src/builtin/shell.rs` | path correct relative to `rust` |
+
+### Results
+
+| Check | Result |
+|---|---|
+| YAML parses | PASS |
+| Every job has `runs-on` and a `steps` list | PASS (6/6) |
+| Every step is exactly one of `run` or `uses` | PASS |
+| Every `uses` carries an `@ref` | PASS |
+| `posix-shell` working directory consistent with every path | PASS (`rust`) |
+| Toolchain read from `rust/rust-toolchain.toml` (`channel = "1.89"`, `rustfmt`+`clippy`) | PASS |
+| Build, test and clippy all use `--locked` | PASS (3/3 cargo invocations; `rustfmt` needs none) |
+| Test filter selects the POSIX module | PASS |
+| `-D warnings` present | PASS |
+| `rustfmt --check` targets the touched file only | PASS |
+| No `workflow_dispatch`, no `git push`, no `${{ }}` inside `run:` blocks | PASS |
+| **Runtime execution on Linux** | **NOT RUN — no Linux environment** |
+
+### Limitations of this validation, stated plainly
+
+1. **PyYAML is a YAML 1.1 parser.** It coerces the `on:` key to boolean `True`
+   (observed: top-level keys parsed as `name`, `on(coerced-to-True)`,
+   `concurrency`, `permissions`, `jobs`). Any tool that relies on this parse to
+   find the triggers will see no trigger at all. GitHub's own parser is 1.2 plus
+   its own schema; this check cannot validate the `on:` block's semantics.
+2. It cannot validate action input schemas (`checkout@v7` inputs, cache keys),
+   expression contexts (`secrets`, `matrix`, `needs`), runner image contents, or
+   default shell behaviour.
+3. It cannot prove `rustup show active-toolchain` succeeds on a cold runner, that
+   `rust-toolchain.toml` is honored, or that `build-essential` is sufficient for
+   `rusqlite`'s bundled SQLite. Those are runtime facts.
+4. The `posix-shell` job has **never been triggered**. It is committed on a
+   feature branch; `ci.yml` triggers only on `main`, and nothing was pushed.
+
+### What this does and does not establish
+
+- **Establishes:** the workflow is well-formed YAML, has a valid job/step
+  structure, pins its toolchain through the repository file, installs the native
+  dependencies a bundled-SQLite build needs, runs the POSIX module only, denies
+  clippy warnings, and format-checks exactly the file this work touched.
+- **Does not establish:** that it passes. Whether the 13 POSIX tests pass on
+  Linux remains **pending**, and the P0 item stays open until the job runs on a
+  Linux runner.
+- Unchanged by this pass: Windows evidence (15 `builtin::shell` Rust tests, 71
+  `openjarvis-tools` tests, 41 Python `shell_exec` tests) and the
+  `x86_64-unknown-linux-gnu` compile/lint evidence recorded in the sixth pass.

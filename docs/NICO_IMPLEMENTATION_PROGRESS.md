@@ -357,3 +357,268 @@ there — the Ubuntu `test` matrix already runs all of `tests/`.
   sandbox; cgroups would be a different project.
 - The 500 ms grace is a fixed cost per timeout, not an adaptive wait.
 - Windows termination strategy is unchanged and re-verified only on Windows.
+## Multi-device audit and implementation roadmap (2026-11-22)
+
+Scope: one owner, one central Windows laptop, and four clients (two phones, a
+tablet, a second laptop). This pass **audited**; it implemented no new
+subsystem. Findings and the architecture description live in
+`docs/NICO_ARCHITECTURE.md` §22.
+
+Method: read the PWA build config and API client, the FastAPI app factory,
+`auth_middleware`, `ws_bridge`, the `nico/` mobile, remote, TLS, RBAC, notifier,
+scheduler and backup modules, the permission gateway, the audit logger and the
+scheduler store. No device, tailnet, phone or secondary machine was used, and
+nothing was installed, activated or registered.
+
+Summary of the verdicts: the **state** layer already satisfies "one backend"
+(one memory DB, one queue, one approvals table, one audit chain, one backup
+set). The **identity** and **process** layers do not.
+
+| Layer | Verdict |
+|---|---|
+| Central memory / queue / approvals / audit | Implemented |
+| Installable client UI (desktop PWA and `/m/`) | Implemented |
+| Bind policy and Tailscale detection | Implemented |
+| Per-device token store and revocation | Implemented, but not reachable from the app |
+| Device enrollment that issues a device token | Missing (returns the shared code) |
+| Credential lifetime, renewal, rotation | Missing |
+| Device identity in approvals / audit / RBAC | Missing |
+| TLS on the FastAPI backend | Missing (mobile server only, opt-in) |
+| Client retry, reattach, idempotent chat | Missing |
+
+---
+
+## P0 — Security and connectivity blockers
+
+Nothing should be exposed beyond loopback until P0-1 through P0-3 are closed.
+
+### P0-1 — Enrollment must issue a device token, not hand back the shared code
+
+- **Existing implementation:** `PairingStore` (digest, constant-time compare,
+  lockout, `0600`) and `DeviceRegistry` (`nico_…` tokens, digest only, `revoke`,
+  `last_seen`) both exist, and `_check_auth` already accepts a device token
+  ahead of the pairing code.
+- **Exact files:** `src/openjarvis/nico/mobile_web.py` (`_pair`, `_check_auth`),
+  `src/openjarvis/nico/remote.py` (`DeviceRegistry.issue`),
+  `src/openjarvis/cli/mobile_cmd.py` (`mobile_web`), `src/openjarvis/nico/mobile.py`
+  (`_JS`, `TOKEN_KEY`).
+- **Missing functionality:** `POST /v1/mobile/pair` verifies the code and
+  returns `{"status": "paired", "code": <the same code>}`. It never calls
+  `DeviceRegistry.issue()`, so every phone ends up holding one shared secret and
+  individual revocation is not achievable in practice.
+- **Tests needed:** pairing returns a token and no code; the token authenticates
+  `/v1/mobile/status` and reports its device label; the code stops working for
+  data routes after enrollment (or is explicitly still accepted and documented);
+  revoking device A leaves device B working; a token never consumes the pairing
+  lockout budget.
+- **Dependencies:** none beyond the existing SQLite stores.
+- **Estimated complexity:** S (one endpoint plus client storage change).
+- **Acceptance criteria:** after `POST /v1/mobile/pair`, the client stores a
+  `nico_…` token bound to a device id; `GET /v1/mobile/status` returns
+  `device_label` from the registry; `nico remote devices list` shows one row per
+  enrolled phone; revoking one row does not affect the other.
+
+### P0-2 — Credentials need a lifetime
+
+- **Existing implementation:** `DeviceRegistry` schema has `created_at`,
+  `last_seen`, `revoked_at`; `PairingStore` has `created_at`.
+- **Exact files:** `src/openjarvis/nico/remote.py` (table + `verify`),
+  `src/openjarvis/nico/mobile.py` (`PairingStore.pair/verify`),
+  `src/openjarvis/cli/remote_cmd.py` (`devices issue`).
+- **Missing functionality:** no `expires_at` and no renewal path for the API
+  key, the pairing code or a device token. A stolen phone is valid forever until
+  someone runs `revoke`.
+- **Tests needed:** an expired token is refused with a distinct error; renewal
+  extends only the presented device; expiry is compared through the injected
+  clock (no sleeps); a pairing code past its TTL is refused on `/v1/mobile/pair`.
+- **Dependencies:** P0-1 (a token must exist to expire).
+- **Estimated complexity:** S–M (schema migration in place, plus clock tests).
+- **Acceptance criteria:** `nico remote devices list` shows an expiry per device;
+  a token past `expires_at` yields 401 `bad-device`; renewal is explicit and
+  audited; default lifetime is documented.
+
+### P0-3 — Device identity must reach approvals, audit and RBAC
+
+- **Existing implementation:** approval rows carry `decided_by`
+  (`mobile-web`, `whatsapp`, `local-user`, `nico.notifier`); `security/audit.py`
+  writes a Merkle-chained row; `rbac.current_subject` exists and
+  `PermissionGateway._authorize` already reads it.
+- **Exact files:** `src/openjarvis/security/permission_gateway.py`
+  (`_authorize`, approval record), `src/openjarvis/security/audit.py`,
+  `src/openjarvis/security/types.py` (`SecurityEvent`),
+  `src/openjarvis/nico/mobile_web.py`, `src/openjarvis/nico/mobile.py`
+  (`NicoMobileChat.decide_approval`, `WhatsAppChatBridge`),
+  `src/openjarvis/nico/rbac.py`,
+  `src/openjarvis/server/api_routes.py` (HTTP entry point).
+- **Missing functionality:** no surface sets `current_subject` (zero matches for
+  `current_subject.set`) and no call site passes `subject=`, so RBAC evaluates
+  the agent id or the single local owner. `SecurityEvent` has no actor/device
+  field, and the approval record has no `device_id`. `decided_by` is a surface
+  label — the audit cannot say *which phone* approved an action.
+- **Tests needed:** a mobile request with device token A produces an approval and
+  an audit row naming A; a second device B is denied a role that A holds when
+  `rbac_enforce = true`; an unauthenticated subject still fails closed; the
+  `decided_by` label stays for compatibility while `device_id` carries identity.
+- **Dependencies:** P0-1 (a device id must exist).
+- **Estimated complexity:** M (schema migration plus threading one field through
+  three layers; no behaviour change when RBAC is off).
+- **Acceptance criteria:** `nico audit` rows and approval rows identify the
+  requesting device; two devices can hold different roles; the RBAC denial
+  reason names the device's subject; existing approval tests still pass.
+
+### P0-4 — Transport encryption on the backend, and honest URLs
+
+- **Existing implementation:** `nico/tls.py` builds a TLS ≥ 1.2 context and
+  `MobileHTTPServer` wraps its socket after `bind()`; `resolve_config_tls` reads
+  `nico.tls_cert_file`/`tls_key_file`; `check_bind_safety` refuses a keyless
+  non-loopback bind.
+- **Exact files:** `src/openjarvis/nico/tls.py`,
+  `src/openjarvis/nico/mobile_web.py` (`MobileHTTPServer.__init__`, `origin`),
+  `src/openjarvis/cli/mobile_cmd.py` (printed URLs),
+  `src/openjarvis/cli/serve.py` (FastAPI launch).
+- **Missing functionality:** the FastAPI backend has no TLS options, so the
+  React PWA relies on Tailscale's WireGuard for confidentiality or runs plain
+  HTTP on a LAN. `mobile_web` prints `http://` even when it is serving HTTPS.
+- **Tests needed:** printed origin matches the actual scheme with and without a
+  TLS context; a TLS-configured server completes a real HTTPS round-trip (one
+  exists in `tests/nico/test_tls.py`); `jarvis serve` still refuses a keyless
+  non-loopback bind.
+- **Dependencies:** none; `cryptography` is already an optional extra.
+- **Estimated complexity:** S for the URL fix, M for backend TLS passthrough.
+- **Acceptance criteria:** either the backend documents "tailnet or loopback
+  only, TLS terminates at Tailscale" as a hard requirement, or it accepts
+  cert/key and serves HTTPS; the CLI never prints a scheme it is not using.
+
+### P0-5 — Make "one backend" explicit
+
+- **Existing implementation:** `NicoMobileChat` builds its own `SystemBuilder`
+  system when `ask` is not injected; `jarvis serve` builds its own; the WhatsApp
+  bridge builds a third.
+- **Exact files:** `src/openjarvis/nico/mobile.py` (`_ensure_system`),
+  `src/openjarvis/cli/mobile_cmd.py` (`mobile_web`, `whatsapp`),
+  `src/openjarvis/cli/serve.py`, `src/openjarvis/server/app.py`.
+- **Missing functionality:** nothing prevents two or three processes each
+  loading a model and opening the same SQLite files. State stays consistent
+  (WAL + timeouts); RAM and model weight are duplicated, and an approval made in
+  one process is visible to the others only because the table is shared.
+- **Tests needed:** a documented single-process mode starts the mobile routes
+  inside `jarvis serve`; or a test asserts the documented multi-process mode and
+  its consequences.
+- **Dependencies:** P0-1/P0-3 if the mobile routes are to move into FastAPI.
+- **Estimated complexity:** M (mounting `/m/` on the FastAPI app) or XS (document
+  the constraint and warn at startup).
+- **Acceptance criteria:** either one process serves both surfaces, or startup
+  prints which entry points are running and which holds the model.
+
+---
+
+## P1 — Required personal multi-device functionality
+
+### P1-1 — Idempotent chat submissions
+
+- **Existing implementation:** notification delivery already persists a
+  `client_id` before transmission and dedupes on `dedupe_key`.
+- **Files:** `src/openjarvis/nico/mobile_web.py` (`/v1/mobile/chat`),
+  `src/openjarvis/nico/mobile.py` (`NicoMobileChat.respond`),
+  `src/openjarvis/server/api_routes.py`, `src/openjarvis/scheduler/store.py`
+  (pattern to copy).
+- **Missing:** no client-supplied request id, so a retry after a dropped
+  connection creates a second turn.
+- **Tests:** same `request_id` twice returns the first reply and one history row;
+  a different id creates a second turn; concurrent identical ids serialize.
+- **Dependencies:** none. **Complexity:** S. **Acceptance:** replaying a POST with
+  the same id is a no-op and the client can safely retry.
+
+### P1-2 — Reattach to an in-flight turn
+
+- **Existing implementation:** `/v1/chat/stream` streams over a WebSocket with no
+  run id; `/v1/mobile/chat` is request/response.
+- **Files:** `src/openjarvis/server/api_routes.py`, `src/openjarvis/server/ws_bridge.py`,
+  `src/openjarvis/nico/mobile_web.py`, `frontend/src/lib/`.
+- **Missing:** a turn id and a status/result endpoint, so a client that
+  disconnects loses the answer.
+- **Tests:** disconnect mid-turn then `GET` by id returns running or the final
+  reply; the turn survives a client reconnect; the same turn is never executed
+  twice.
+- **Dependencies:** P1-1. **Complexity:** M. **Acceptance:** closing the app mid
+  answer and reopening it shows the completed reply.
+
+### P1-3 — One conversation history across surfaces
+
+- **Existing implementation:** the React PWA uses the FastAPI `sessions` store;
+  `/m/` and WhatsApp share `MobileConversationStore` (`nico_mobile.db`).
+- **Files:** `src/openjarvis/sessions/session.py`, `src/openjarvis/nico/mobile.py`,
+  `src/openjarvis/server/api_routes.py`.
+- **Missing:** a conversation started on the phone `/m/` app is invisible in the
+  React PWA and vice versa. Memory is shared; history is not.
+- **Tests:** a turn written through one surface is listed by the other; reset
+  clears only its own conversation; ids stay valid across both.
+- **Dependencies:** P0-5 (one process makes this natural). **Complexity:** M.
+  **Acceptance:** the owner sees one thread list regardless of device or surface.
+
+### P1-4 — Client retry and reconnect policy
+
+- **Existing implementation:** `apiFetch` is a thin wrapper with no retry;
+  the WebSocket client has no backoff.
+- **Files:** `frontend/src/lib/api.ts`, `frontend/src/lib/useAgentEvents.ts`,
+  `src/openjarvis/nico/mobile_web.py` (`_JS`).
+- **Missing:** bounded exponential backoff, offline detection, and a visible
+  connection state on the device.
+- **Tests:** a failed request retries a bounded number of times; the UI surfaces
+  a disconnected state; a resumed socket does not duplicate events.
+- **Dependencies:** P1-1, P1-2 for correctness of retries. **Complexity:** S–M.
+  **Acceptance:** a phone that loses Wi-Fi for 30 s recovers without manual
+  reload or duplicate messages.
+
+### P1-5 — A notification path to an offline phone
+
+- **Existing implementation:** `notifier.py` delivers through WhatsApp only, with
+  deferral, backoff, `uncertain`/`approval-required` states and an idempotency key.
+- **Files:** `src/openjarvis/nico/notifier.py`, `src/openjarvis/scheduler/store.py`,
+  `frontend` service worker (`vite-plugin-pwa`), `src/openjarvis/nico/mobile_web.py`
+  (`_SW`).
+- **Missing:** Web Push (or SSE while the app is open). A phone with the app
+  closed learns nothing.
+- **Tests:** a deferred notification is delivered once on reconnection; a push
+  failure is retryable and never marked `delivered`; the existing WhatsApp path
+  is unchanged.
+- **Dependencies:** VAPID keys (or reuse WhatsApp as the documented fallback).
+  **Complexity:** M–L. **Acceptance:** the owner receives a scheduled-task
+  notification on a phone with the PWA closed, or the docs state WhatsApp is the
+  only offline channel.
+
+### P1-6 — Device management in the app
+
+- **Existing implementation:** `GET /v1/mobile/status` already returns
+  `devices`, `device_label`, `pairing` and dashboard security state
+  (`security.rbac_enforced`, `locked_down`).
+- **Files:** `src/openjarvis/nico/mobile_web.py` (`_JS`, `do_GET`),
+  `src/openjarvis/cli/remote_cmd.py`.
+- **Missing:** no screen to see enrolled devices or revoke one from a phone; it
+  is CLI-only today.
+- **Tests:** the status payload lists active devices; revoke from the app
+  requires the owner role and refuses for a revoked device.
+- **Dependencies:** P0-1, P0-3. **Complexity:** S–M. **Acceptance:** the owner can
+  see and revoke a lost phone from another phone.
+
+---
+
+## P2 — Convenience and interface improvements
+
+| Item | Existing | Files | Missing | Tests | Deps | Complexity | Acceptance |
+|---|---|---|---|---|---|---|---|
+| Retire or clearly label `/m/` as a fallback | Two installable UIs exist | `frontend/`, `nico/mobile_web.py` | A single recommended client; the React PWA already has full parity | Both build and load | — | S | Docs name one primary client; the other is marked fallback |
+| Tablet / large-screen layout | React PWA is responsive by default | `frontend/src/pages`, `styles` | A deliberate two-pane layout at tablet widths | Visual check only | — | S–M | Usable at 1024×768 without horizontal scroll |
+| Server URL + key entry on mobile | `getBase()` reads saved `apiUrl`/`apiKey` | `frontend/src/lib/api.ts`, `SettingsPage.tsx` | A mobile-first settings screen for a tailnet URL | Saved URL is used by the next request | — | XS | A phone can be pointed at the laptop from the UI |
+| Device list with `last_seen` in the UI | `/v1/mobile/status` exposes counts | `nico/mobile_web.py`, `nico/remote.py` | A rendered list per device | Payload test | P0-1 | S | Each device shows label + last seen |
+| Offline app shell | workbox globs + `/m/sw.js` exist | `frontend/vite.config.ts`, `nico/mobile_web.py` | Offline queue for queued messages | Reload while offline shows the shell | P1-4 | S | App opens with no network and states it is offline |
+
+## P3 — Optional enhancements
+
+| Item | Existing | Files | Missing | Tests | Deps | Complexity | Acceptance |
+|---|---|---|---|---|---|---|---|
+| QR-code enrollment | 12-char code typed by hand | `nico/mobile.py`, `frontend` | A QR encoding a one-time enrollment URL | Token issued once, code expires | P0-1, P0-2 | S | Scanning enrolls a device without typing |
+| Per-device client certificates (mTLS) | TLS server context exists | `nico/tls.py` | Client CA and per-device certs | Handshake accepted/refused per device | P0-2 | M | Revocation is a CA operation |
+| Short-lived tokens with refresh | Digest-only long-lived tokens | `nico/remote.py` | Access/refresh pair | Expiry + refresh round-trip | P0-2 | M | A stolen access token expires in minutes |
+| Multi-user tenancy | Single-owner RBAC | `nico/rbac.py` | Subject isolation, per-user memory | Two-user isolation | — | L | Explicitly out of scope unless the owner asks |
+| Battery-aware scheduling on the laptop | `nico/power.py` UPS monitoring | `nico/power.py`, `nico/scheduler.py` | Defer heavy tasks while on battery | Deferral decision test | — | M | Heavy jobs wait for AC power |

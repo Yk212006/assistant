@@ -830,3 +830,183 @@ Nothing in the diagnostic writes: no timestamp rewrite, no id reordering, no
 delete, no hash or anchor change, no archive repair, no cleanup of temporaries,
 no chain verification bypass. It explains the condition and preserves the
 evidence.
+## 22. Personal multi-device architecture — target and 2026-11-22 audit
+
+This section was added by the multi-device audit pass. It states the **target**
+topology for one owner, then records what the code actually does today. Nothing
+below is a plan presented as an implementation: each row says which file exists
+and which behaviour is missing.
+
+### 22.1 Target topology
+
+```
+MAIN WINDOWS LAPTOP (the only backend)
+  jarvis serve  ── FastAPI + WebSocket (one process, one port)
+  Ollama / local models, embeddings, retrieval
+  memory.db   scheduler.db   approvals_gateway.db   audit.db
+  agent orchestration, permission gateway, audit log
+  backup/ (encrypted, scheduled)
+
+        ▲  secure private transport
+        │  Tailscale tailnet (100.64.0.0/10) + TLS, or WireGuard
+        │  one credential per device, revocable individually
+        │
+  ┌─────┴─────┬──────────┬──────────────┐
+  phone 1   phone 2    tablet     second laptop
+  installable PWA / /m/ client — no local model, no local memory,
+  no local task queue; all state is read from and written to the laptop
+```
+
+Six rules follow from "one owner, one backend":
+
+1. **One backend process.** Clients are front doors, not peer assistants. Only
+   the laptop holds a model, a memory database, a scheduler or a queue.
+2. **One memory system.** `memory.db` on the laptop; clients never keep their
+   own store of remembered facts.
+3. **One task queue.** `scheduler.db` on the laptop; a client can add or read a
+   task, never run one locally.
+4. **One permission gateway.** Every action from every device passes the same
+   `permission_gateway.py`, the same approval rows and the same risk ceiling.
+5. **One identity per device.** Each device gets its own credential, its own
+   `last_seen`, and individual revocation — not one shared secret.
+6. **No public surface.** The backend binds loopback or a tailnet address; a
+   wildcard or LAN bind is explicit, warned about, and paired with a key/TLS.
+
+### 22.2 What exists today
+
+| Capability | Where | Actual state |
+|---|---|---|
+| Single central state | `memory/service.py`, `scheduler/store.py`, `security/permission_gateway.py`, `security/audit.py` | **Implemented.** All state is SQLite under the config home; no client-side database exists in either frontend |
+| Installable desktop/tablet PWA | `frontend/vite.config.ts` (`VitePWA`, `display: standalone`, 192/512 icons, workbox `navigateFallbackDenylist` for `/v1/`, `/api/`, `/health`, `/dashboard`), served by `server/app.py` `spa_catch_all` from `server/static` | **Implemented.** Same-origin API by default, so a device that loads the app from the laptop origin needs no CORS change |
+| Installable phone client | `nico/mobile_web.py` — self-contained `http.server` app at `/m/`, own manifest/service worker/icon, CSP `default-src 'none'` | **Implemented**, but it is a *second server process*, not a client of `jarvis serve` |
+| API base resolution | `frontend/src/lib/api.ts` `getBase()`: saved `apiUrl` → `VITE_API_URL` → Tauri `get_api_base` → `''` (same origin) | **Implemented.** No hardcoded host in the shipped browser path; `localhost:8000` survives only as a dev proxy and desktop fallback |
+| API authentication | `server/auth_middleware.py` `AuthMiddleware` on `/v1/*`, `/api/*`, `/metrics`, `/docs`, `/openapi.json`, `/redoc`; `check_bind_safety` refuses a non-loopback bind without a key | **Implemented** as a *single per-install* key (`OPENJARVIS_API_KEY`), not per device |
+| WebSocket authentication | `server/api_routes.py` `/v1/chat/stream`, `server/ws_bridge.py` `/v1/agents/events`; `authenticate_websocket` accepts `Authorization: Bearer` or the browser-safe `openjarvis.key.b64url.<key>` subprotocol | **Implemented**, same single key; no per-device identity on the socket |
+| Device registry | `nico/remote.py` `DeviceRegistry`: SQLite, `nico_…` tokens, SHA-256 digest only, `created_at`/`last_seen`/`revoked_at`, `revoke()` per device | **Implemented but not the default path** — tokens are issued only by `nico remote devices issue <label>` on the host and typed into the app by hand |
+| Device enrollment over the network | `nico/mobile_web.py` `POST /v1/mobile/pair` | **Partial, and the key gap:** it verifies the code and returns `{"status": "paired", "code": <the same code>}`. No token is issued, so every device that pairs holds the *same* credential |
+| Pairing-code protection | `nico/mobile.py` `PairingStore`: SHA-256 digest, `0600` file, `hmac.compare_digest`, lockout after 8 failures in 300 s | **Implemented**; note the code has no expiry |
+| Bind policy | `nico/remote.py` `evaluate_bind`: loopback always; `100.64.0.0/10` tailnet; LAN needs `--allow-network`; wildcard refused unless explicit + warning; `remote_tailscale_only` | **Implemented** |
+| Tailscale discovery | `nico/remote.py` `tailscale_report` / `find_tailscale_ipv4`; `nico mobile web --tailscale` | **Implemented**; a missing CLI is reported as `installed: false`, never assumed |
+| Transport encryption | `nico/tls.py`: TLS ≥ 1.2 server context, self-signed generator with SANs; wired into `MobileHTTPServer` after `bind()` | **Implemented for the mobile server only and opt-in** via `nico.tls_cert_file`/`tls_key_file`. The FastAPI backend has no TLS of its own |
+| RBAC | `nico/rbac.py`: `owner`, `administrator`, `trusted_device`, `restricted_user`, `read_only`, `automation`; inheritance, tool globs, revocation list, `lockdown()`, 500-entry audit | **Implemented but opt-in** (`nico.rbac_enforce` default `False`) and not device-aware — see 22.6 |
+| Per-device approval | `security/permission_gateway.py` approvals table with `decided_by` (`local-user`, `mobile-web`, `whatsapp`, `nico.notifier`) | **Partial.** One gateway and one approvals table are shared by every device, so decisions are consistent; `decided_by` is a *surface* label, not a device identity |
+| Audit trail | `security/audit.py` Merkle-chained SQLite rows; `SecurityEvent(event_type, timestamp, findings, content_preview, action_taken)` | **Implemented**, but the record has no actor or device field |
+| Memory | `memory/service.py`, `memory/store.py`, `nico/memory.py`; `user:<id>` scoping via `nico.user_id` | **Implemented.** Central; agents and CLI read the same store |
+| Task queue | `scheduler/store.py`: `scheduled_tasks`, `task_run_logs`, `deferred_notifications`; `claim_notification`, `dedupe_key`, `client_id` persisted before send, `recover()` for crashed `running` tasks | **Implemented.** Single-writer, central |
+| Notifications | `nico/notifier.py` (WhatsApp only), statuses `sent`/`delivered`/`unavailable`/`failed`/`uncertain`/`approval-required`, quiet-hours deferral, retry backoff | **Partial.** No web-push or phone notification channel |
+| Voice | `server/api_routes.py` `/v1/speech/transcribe`, `/synthesize`, `/health`; `nico/voice.py` local PortAudio; frontend `useSpeech` → `getUserMedia` | **Implemented.** A phone can record and post audio when it can reach the server |
+| CORS | `server/app.py` `_origins`: `OPENJARVIS_CORS_ORIGINS` override, else `localhost:5173/5174`, Tauri origins; literal `"*"` stripped; CORS registered outermost so 401s are readable | **Implemented.** CORS is not an authentication mechanism here — Bearer/WS subprotocol is |
+| Origin check on the phone app | `nico/mobile_web.py` `_check_origin`: POST `Origin` must equal `http(s)://<Host>` | **Implemented**, but it is a same-origin check, not an allow-list |
+| Startup / service | `deploy/systemd`, `deploy/windows`, `deploy/launchd`, `deploy/docker`; `nico/installer.py`; `cli/serve.py --host/--port` + `check_bind_safety` | **Implemented** |
+| Backup and consistency | `nico/backup.py`: `sqlite3.Connection.backup` snapshots, hashed manifest, AES-256-GCM + scrypt or Windows DPAPI, verified restore, `backup_interval_hours`, `backup_keep` | **Implemented.** Covers `config.toml`, approvals, `nico_mobile.db`, `nico_pairing.json`, `nico_devices.db`, scheduler, memory, sessions, traces |
+
+### 22.3 Localhost and single-browser assumptions found
+
+These are the places that still assume one machine or one browser. None of them
+silently breaks the shipped same-origin path; they matter when a device reaches
+the backend across the network.
+
+1. `frontend/vite.config.ts` — dev proxy target defaults to
+   `http://localhost:8000`. Development only.
+2. `frontend/src/components/Desktop/hooks/useTauriApi.ts`,
+   `SettingsPanel.tsx`, `SettingsPage.tsx` — the desktop shell defaults to
+   `http://localhost:8000`. Desktop only, and already editable in Settings.
+3. `server/app.py` — the default CORS list is `localhost:5173/5174` plus Tauri
+   origins. A phone that loads the bundle from a *different* origin than the API
+   is blocked until `OPENJARVIS_CORS_ORIGINS` is set. Serving the bundle from the
+   backend itself (the default build) avoids this entirely.
+4. `nico/mobile_web.py` `_check_origin` — compares `Origin` to the request's own
+   `Host` header. Correct for same-origin use, but on a LAN/tailnet bind the
+   `Host` is supplied by the client, so this is not an allow-list of known
+   devices. The pairing code remains the actual credential.
+5. `cli/mobile_cmd.py` `mobile_web` — prints `http://…` for every reachable URL
+   even when `create_mobile_server` has resolved a TLS context from config, so
+   the printed scheme can be wrong.
+6. `server/app.py` `spa_catch_all` — serves the React bundle only when
+   `server/static` exists, i.e. after `npm run build`. A deployment that skips
+   the frontend build still answers `/health` but returns no app.
+7. Two chat histories exist: the FastAPI `sessions` store for the React PWA and
+   `nico_mobile.db` for the `/m/` app and the WhatsApp bridge. Memory is shared;
+   conversation history is not.
+
+### 22.4 Owner-only security requirements (Part E)
+
+Verdicts are about the code as committed at `a881c56`.
+
+| # | Requirement | Verdict | Evidence / gap |
+|---|---|---|---|
+| E1 | Owner-only access | **Partial** | One install, one API key, one pairing code, no multi-user accounts. But the main API has no per-device identity, so "which device" is unknown |
+| E2 | Secure device enrollment | **Partial** | Digest + constant-time check + lockout (`mobile.py`). Enrollment over HTTP returns the shared code instead of issuing a device token (`mobile_web.py` `_pair`) |
+| E3 | Individual device sessions | **Missing** on the API | The whole API is gated by one `OPENJARVIS_API_KEY`. `DeviceRegistry` provides per-device tokens but only for the `/m/` server, and only if the operator issued one by CLI |
+| E4 | Device revocation | **Partial** | `DeviceRegistry.revoke()` works per device. Revoking a device that paired with the shared code requires rotating the code for *all* devices (`PairingStore.pair(rotate=True)`) |
+| E5 | Authentication expiration and renewal | **Missing** | No `expires_at` on the API key, the pairing code or a device token; only `last_seen` is recorded. Approval TTL is the only expiry in the system |
+| E6 | Protection against session theft | **Partial** | Only digests at rest, `0600`, constant-time compare, no cookies (so no CSRF surface). But long-lived shared secrets sit in `localStorage` (`nico.pairing`, `openjarvis-settings.apiKey`), readable by any XSS in the bundle, and are never rotated |
+| E7 | Encrypted remote communication | **Partial** | `nico/tls.py` gives TLS ≥ 1.2 to the mobile server, opt-in. FastAPI serves plain HTTP; a tailnet bind relies on Tailscale's WireGuard. A LAN bind (`--allow-network`) is plain HTTP and the CLI says so |
+| E8 | No publicly exposed administrative endpoints | **Met** (when a key is set) | `AuthMiddleware` gates `/docs`, `/redoc`, `/openapi.json`, `/metrics`; loopback default; wildcard bind refused without explicit opt-in + warning |
+| E9 | Consistent approvals across devices | **Partial** | One gateway, one approvals table, one risk ceiling, one TTL → consistent by construction. But `mobile_allow_approvals` is a single global switch and `decided_by` cannot identify *which* phone approved |
+| E10 | Audit records identifying the requesting device | **Missing** | `SecurityEvent` has no actor/device field; approval rows store a surface label (`mobile-web`, `whatsapp`); RBAC audit stores `subject`, but no surface sets it (22.6) |
+| E11 | Protection against duplicate task submissions | **Partial** | Notifications: `dedupe_key` per task+occurrence and a `client_id` persisted before transmission. Chat and tool submissions: no idempotency key anywhere |
+| E12 | Safe handling of interrupted connections | **Partial** | A dropped `/v1/chat/stream` loses the in-flight answer with no way to reattach; `scheduler.recover()` returns crashed `running` tasks to the queue server-side |
+| E13 | No credentials embedded in frontend code | **Met** | The key is read at runtime from settings `localStorage` or an optional `VITE_OPENJARVIS_API_KEY` build value; nothing secret is committed. `VITE_SUPABASE_ANON_KEY` is a publishable anon key |
+| E14 | No reliance on CORS as authentication | **Met** | Authentication is Bearer / WS subprotocol; the mobile app adds an `Origin` check on top. CORS is configured for browser readability, not for access control |
+
+### 22.5 Reliability requirements (Part F)
+
+| Scenario | Verdict | What happens |
+|---|---|---|
+| Laptop sleeping | **Partial** | Ollama, uvicorn and scheduler threads stop; clients get connection errors; due tasks run on resume via `tick()` and `recover()`. No client-side queue or backoff |
+| Laptop restarting | **Implemented** (state) | Pairing, device tokens, approvals, tasks, notifications and memory are on disk; `NicoScheduler.start()` calls `recover()` before the loop. Live restart of the full stack is **not** re-verified in this pass |
+| Network interruption | **Missing** in the client | `apiFetch` is a single `fetch` with no retry/backoff; the WebSocket has no reconnect strategy in the shared client code |
+| Client disconnects during a task | **Missing** | Server-side work continues, but there is no run id for the client to reattach to; the streamed answer is lost |
+| Reconnection and task status recovery | **Partial** | Scheduled tasks have ids, statuses and run logs, so status is recoverable. Chat turns have no id/status endpoint |
+| Duplicate requests after reconnection | **Partial** | Notifications are deduped; chat POSTs are not. A retry creates a second turn and a second history row |
+| Backup and database consistency | **Implemented** | `Connection.backup` snapshots, hashed manifest, AEAD or DPAPI container, verified restore, scheduled retention |
+| Notifications when clients are offline | **Partial** | Notifications are persisted, deferred in quiet hours and retried with backoff through WhatsApp. There is no push channel to a phone that is not in WhatsApp |
+
+### 22.6 A documentation/code discrepancy found by this audit
+
+`docs/nico/PHASE1_IMPLEMENTATION_REPORT.md` states that "mobile and WhatsApp set
+`current_subject`". They do not: `current_subject.set(...)` has **zero matches
+in the repository**. `NicoMobileChat.decide_approval` and the WhatsApp bridge
+pass `decided_by=`, and `mobile_web` passes `decided_by="mobile-web"`, which are
+audit labels, not the RBAC principal.
+
+`PermissionGateway._authorize` resolves the RBAC subject as
+`subject or request.agent_id or current_subject.get() or local_subject`, and
+`local_subject` is `nico.user_id`. Because no surface sets the ContextVar and no
+call site passes `subject=`, role checks are evaluated against the **agent id**
+(`nico.model`, `nico.voice`, `nico-briefing`, …) or the single local owner — never
+against a device.
+
+Consequences, stated plainly:
+
+- With `rbac_enforce = true`, roles cannot be scoped per device. A second phone
+  cannot be given `trusted_device` while the first is `read_only`.
+- The RBAC audit rows therefore do not answer "which device did this".
+- Enforcement itself is not bypassed; it is evaluated against a different
+  principal than the documentation claims.
+
+This is a documentation defect plus a capability gap, not an exploitable hole.
+The narrowly scoped fix is to pass an explicit `subject` derived from the
+authenticated device (or set the ContextVar at each HTTP/mobile entry point) and
+to correct the PHASE1 claim. It is listed as P0-3 in
+`docs/NICO_IMPLEMENTATION_PROGRESS.md`.
+
+### 22.7 Consequence for the target architecture
+
+The state layer already matches the target: one memory database, one task queue,
+one approvals table, one audit chain, one backup set. What does not match is the
+**process** and **identity** layer:
+
+- Up to three entry points can each build their own engine:
+  `jarvis serve` (FastAPI), `nico mobile web` (`http.server`), and
+  `nico mobile whatsapp` (channel bridge). Each calls `SystemBuilder` in its own
+  process, so "one backend" is not enforced; state is shared, compute is
+  duplicated.
+- Credentials are per installation, not per device, except for CLI-issued
+  `DeviceRegistry` tokens that the app never receives automatically.
+
+Closing P0 in the roadmap therefore means: make the phone app a client of the
+single FastAPI backend (or explicitly document it as a second backend), issue a
+device token at enrollment, give credentials a lifetime, and thread the device
+identity into approvals and audit.

@@ -313,3 +313,51 @@ implemented, compiled and linted for Linux, **execution still pending CI**.
 | Concurrent executions keep independent process trees | per-run group; `concurrent_runs_terminate_only_their_own_groups` (four threads, four distinct descendant pids) |
 | Windows process-tree termination is unchanged | `taskkill /F /T /PID` retained; 15 Rust shell tests and 41 Python `shell_exec` tests pass on Windows |
 | POSIX tests actually run | **pending** — 13 POSIX tests exist and compile for `x86_64-unknown-linux-gnu`, but none has been executed; CI job `posix-shell` in `.github/workflows/ci.yml` is the first runtime |
+## Multi-device readiness audit (2026-11-22)
+
+Added by the audit pass described in `docs/NICO_ARCHITECTURE.md` §22. Verdicts
+describe the code at `a881c56`; "Implemented" means the code path exists and is
+reachable, not that a phone was ever used against it. No device, tailnet or
+second machine was involved.
+
+| Capability | Verdict | Evidence |
+|---|---|---|
+| One central state store | **Implemented** | `memory/store.py`, `scheduler/store.py`, `security/permission_gateway.py`, `security/audit.py` — all SQLite on the host; neither frontend keeps its own database |
+| Installable client (PWA) | **Implemented** | `vite-plugin-pwa` manifest, standalone display, 192/512 icons, workbox denylist for `/v1/`, `/api/`, `/health`, `/dashboard`; served from `server/static` |
+| Installable phone client | **Implemented** | `nico/mobile_web.py` `/m/` app with its own manifest, service worker, icon and CSP |
+| Same-origin API by default | **Implemented** | `lib/api.ts` `getBase()` returns `''` unless a saved URL or `VITE_API_URL` says otherwise |
+| API authentication | **Implemented (single key)** | `AuthMiddleware` on `/v1/*`, `/api/*`, `/metrics`, `/docs`, `/openapi.json`, `/redoc` |
+| Non-loopback bind requires a key | **Implemented** | `check_bind_safety` exits when the host is not loopback and no key is configured |
+| WebSocket authentication | **Implemented** | Header Bearer or `openjarvis.key.b64url.` subprotocol, checked before `accept()` |
+| Bind policy / Tailscale detection | **Implemented** | `evaluate_bind`, `tailscale_report`, `find_tailscale_ipv4`, `remote_tailscale_only`, `--tailscale` |
+| Per-device token store | **Implemented** | `DeviceRegistry`: digest-only, `last_seen`, per-device `revoke` |
+| Enrollment issues a device token | **Missing** | `/v1/mobile/pair` returns the same pairing code, not a token |
+| Individual revocation in normal use | **Missing** | Only CLI-issued tokens can be revoked individually; a paired phone shares the code, so rotation affects every device |
+| Credential expiry / renewal | **Missing** | No `expires_at` on API key, pairing code or device token |
+| Device identity in approvals | **Partial** | Approvals are shared and consistent; `decided_by` is a surface label (`mobile-web`, `whatsapp`), not a device id |
+| Device identity in audit | **Missing** | `SecurityEvent` has no actor/device field |
+| Device-scoped roles | **Missing** | `rbac_enforce` defaults off; no surface sets `current_subject`, so the subject resolves to the agent id or the local owner |
+| TLS on the backend | **Missing** | `nico/tls.py` is wired into the mobile server only; FastAPI serves plain HTTP |
+| TLS on the phone app | **Implemented (opt-in)** | `resolve_config_tls` + socket wrap after `bind()`; TLS 1.2 floor |
+| CORS not used as auth | **Implemented** | Bearer/subprotocol auth; literal `"*"` stripped from origins |
+| Admin/docs endpoints gated | **Implemented** | `/docs`, `/redoc`, `/openapi.json`, `/metrics` require the key when one is set |
+| Duplicate notification suppression | **Implemented** | `dedupe_key` per task+occurrence, `client_id` persisted before send, atomic claim |
+| Duplicate chat suppression | **Missing** | No request id on `/v1/mobile/chat` or `/v1/chat` |
+| Reattach to an in-flight turn | **Missing** | No turn id; a dropped WebSocket loses the answer |
+| Crashed task recovery | **Implemented** | `NicoScheduler.recover()` returns `running` rows to `active` before the loop starts |
+| Client retry / reconnect | **Missing** | `apiFetch` is a single fetch; no backoff in the shared client |
+| Backup completeness | **Implemented** | Config, approvals, mobile DB, pairing, device registry, scheduler, memory, sessions, traces; AEAD/DPAPI container, verified restore |
+| Offline notification to a phone | **Partial** | Persisted + deferred + retried through WhatsApp; no Web Push |
+
+### Not claimed by this pass
+
+- No phone, tablet or second laptop was connected. The capability rows are code
+  evidence, not a multi-device live run.
+- No tailnet was joined; `tailscale_report` was inspected, not executed against a
+  real daemon.
+- No TLS handshake was performed against a real device certificate in this pass
+  (the existing `tests/nico/test_tls.py` round-trip is prior evidence).
+- The gap between the PHASE1 report's claim ("mobile and WhatsApp set
+  `current_subject`") and the code (zero `current_subject.set` calls) is recorded
+  in §22.6 of the architecture document; the historical report was left as
+  written.

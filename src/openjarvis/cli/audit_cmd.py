@@ -77,10 +77,14 @@ def verify(as_json: bool) -> None:
 def retention(as_json: bool) -> None:
     """Show the retention policy and what has been archived so far."""
     from openjarvis.core.config import load_config
+    from openjarvis.security.audit_retention import diagnose
 
     config = load_config()
     path = _audit_path(config)
     days = int(getattr(config.security, "audit_retention_days", 0) or 0)
+    # Read-only: this used to open the log through AuditLogger, which creates
+    # tables and collapses duplicate anchors. A report must not write.
+    diagnostic = diagnose(Path(path).expanduser(), days, verify_archives=False)
     payload: dict[str, Any] = {
         "path": path,
         "retention_days": days,
@@ -89,34 +93,179 @@ def retention(as_json: bool) -> None:
             if days <= 0
             else f"archive and remove rows older than {days} day(s)"
         ),
-        "rows": 0,
-        "oldest": None,
-        "newest": None,
-        "archives": [],
+        "rows": diagnostic.total_rows,
+        "oldest": diagnostic.oldest_at,
+        "newest": diagnostic.newest_at,
+        "archives": diagnostic.history,
+        "state": diagnostic.state,
+        "held_back_rows": diagnostic.held_back_rows,
+        "progress": diagnostic.progress,
     }
-    if path and Path(path).expanduser().is_file():
-        logger = _open_logger(path)
-        try:
-            payload["rows"] = logger.count()
-            payload["archives"] = logger.retention_history()
-            events = logger.query(limit=1)
-            if events:
-                payload["newest"] = events[0].timestamp
-            all_events = logger.query(limit=logger.count() or 1)
-            if all_events:
-                payload["oldest"] = all_events[-1].timestamp
-        finally:
-            logger.close()
     if as_json:
         click.echo(json.dumps(payload, indent=2))
         return
     click.echo(f"audit log: {path or '(unset)'}")
     click.echo(f"policy: {payload['policy']}")
     click.echo(f"rows: {payload['rows']}")
+    if diagnostic.held_back_rows:
+        click.echo(
+            f"held back: {diagnostic.held_back_rows} record(s)"
+            f" ({diagnostic.progress}); see `nico audit held-back`"
+        )
     for entry in payload["archives"]:
         click.echo(
             f"  archived through row {entry['archived_through_id']}"
             f" ({entry['rows_archived']} row(s)) -> {entry['archive_path']}"
+        )
+
+
+def _print_retention_status(diagnostic: Any) -> None:
+    """Render the shared retention diagnostic for a person."""
+    click.echo(f"audit log: {diagnostic.db_path}")
+    if diagnostic.state == "disabled":
+        click.echo("policy: keep everything (retention disabled)")
+    else:
+        click.echo(
+            "policy: archive and remove rows older than"
+            f" {diagnostic.window_days} day(s)"
+        )
+    click.echo(f"state: {diagnostic.state}")
+    click.echo(f"  {diagnostic.message}")
+    click.echo(
+        f"records: {diagnostic.total_rows} total,"
+        f" {diagnostic.recent_rows} newer than the window,"
+        f" {diagnostic.eligible_rows} older"
+    )
+    click.echo(f"archivable now: {diagnostic.archivable_rows} record(s)")
+    if diagnostic.held_back_rows:
+        spans = ", ".join(
+            f"{start}" if start == end else f"{start}-{end}"
+            for start, end in diagnostic.held_back_ranges
+        )
+        click.echo(f"held back: {diagnostic.held_back_rows} record(s) (rows {spans})")
+        age = diagnostic.oldest_held_back_age_days or 0.0
+        click.echo(f"  oldest: {age:.1f} day(s) ago")
+        click.echo(f"  progress: {diagnostic.progress}")
+        if diagnostic.held_back_since_last_prune:
+            click.echo("  it survived at least one retention cycle")
+    if diagnostic.unarchived_rows:
+        click.echo(
+            "pending delete from an interrupted prune:"
+            f" {diagnostic.unarchived_rows} record(s)"
+        )
+    if diagnostic.chain_ok is None:
+        click.echo("chain: not checked")
+    elif diagnostic.chain_ok:
+        click.echo("chain: valid")
+    else:
+        click.echo(f"chain: BROKEN at row {diagnostic.chain_broken_at}")
+    click.echo(
+        f"archives: {diagnostic.archives_checked} verified,"
+        f" {diagnostic.archives_not_checked} not read,"
+        f" {len(diagnostic.archives_invalid)} invalid,"
+        f" {len(diagnostic.archives_missing)} missing"
+    )
+    if diagnostic.temporaries:
+        click.echo(
+            f"temporaries: {diagnostic.temporaries} present"
+            f" ({diagnostic.leased_temporaries} leased; not probed here)"
+        )
+    else:
+        click.echo("temporaries: none")
+
+
+@audit.command("status")
+@click.option("--json", "as_json", is_flag=True, help="Emit machine-readable JSON.")
+@click.option(
+    "--verify-archives/--no-verify-archives",
+    default=True,
+    show_default=True,
+    help="Read every published archive to confirm it still verifies.",
+)
+def status(as_json: bool, verify_archives: bool) -> None:
+    """Report what retention would do now, including held-back records.
+
+    Read-only: it never prunes, deletes, repairs an archive or touches an
+    anchor. Exit code 1 means an integrity check failed (broken chain or a
+    missing/invalid archive), not that records are being held back.
+    """
+    from openjarvis.core.config import load_config
+    from openjarvis.security.audit_retention import diagnose
+
+    config = load_config()
+    path = _audit_path(config)
+    if not path:
+        raise click.ClickException("security.audit_log_path is empty.")
+    days = int(getattr(config.security, "audit_retention_days", 0) or 0)
+    diagnostic = diagnose(
+        Path(path).expanduser(),
+        days,
+        verify_archives=verify_archives,
+        archives_limit=None,
+    )
+    if as_json:
+        click.echo(json.dumps(diagnostic.to_dict(), indent=2))
+    else:
+        _print_retention_status(diagnostic)
+    raise SystemExit(1 if diagnostic.integrity_failed else 0)
+
+
+@audit.command("held-back")
+@click.option("--json", "as_json", is_flag=True, help="Emit machine-readable JSON.")
+@click.option(
+    "--records",
+    is_flag=True,
+    help="Also show the withheld records (needs the audit:read capability).",
+)
+@click.option("--limit", default=50, show_default=True, help="Records to show.")
+def held_back(as_json: bool, records: bool, limit: int) -> None:
+    """List the records retention is holding back, and why.
+
+    Aggregate by default: counts, row ids and timestamps only. The records
+    themselves, including their logged preview text, need ``--records`` and the
+    ``audit:read`` capability.
+    """
+    from openjarvis.core.config import load_config
+    from openjarvis.security.audit_archives import iso_time
+    from openjarvis.security.audit_retention import diagnose, held_back_records
+
+    config = load_config()
+    path = _audit_path(config)
+    if not path or not Path(path).expanduser().is_file():
+        raise click.ClickException(f"No audit log at {path} yet.")
+    days = int(getattr(config.security, "audit_retention_days", 0) or 0)
+    diagnostic = diagnose(Path(path).expanduser(), days, verify_archives=False)
+    payload: dict[str, Any] = {"retention": diagnostic.to_dict(), "records": None}
+    if records and diagnostic.held_back_rows:
+        _require_audit_read(config, diagnostic.db_path)
+        payload["records"] = held_back_records(path, diagnostic, limit=limit)
+    if as_json:
+        click.echo(json.dumps(payload, indent=2))
+        return
+    if not diagnostic.held_back_rows:
+        click.echo("No records are held back; retention is not waiting on ordering.")
+        return
+    click.echo(f"held back: {diagnostic.held_back_rows} record(s)")
+    click.echo(f"  {diagnostic.message}")
+    for start, end in diagnostic.held_back_ranges:
+        click.echo(f"  rows {start}-{end}" if start != end else f"  row {start}")
+    age = diagnostic.oldest_held_back_age_days or 0.0
+    click.echo(
+        f"oldest: {iso_time(diagnostic.oldest_held_back)} ({age:.1f} day(s) ago)"
+    )
+    click.echo(f"newest: {iso_time(diagnostic.newest_held_back)}")
+    for record in payload["records"] or []:
+        click.echo(
+            f"\n  {iso_time(record['timestamp']) or '-'}  {record['event_type']}"
+            f"  {record['action_taken'] or '-'}  id={record['id']}"
+            f"  hash={record['row_hash'][:12] or '-'}"
+        )
+        if record["content_preview"]:
+            click.echo(f"    {record['content_preview']}")
+    if not records:
+        click.echo(
+            "Run with --records to show the withheld records"
+            " (needs the audit:read capability)."
         )
 
 

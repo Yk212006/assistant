@@ -246,3 +246,37 @@ Defects fixed in this pass:
 Both are covered by regression tests that fail against the previous code.
 
 NICO remains uninstalled and inactive, and nothing was pushed.
+
+## Fifth pass — retention diagnostics and health integration (2026-11-22)
+
+| Area | State |
+|---|---|
+| Held-back records | now visible: `security/audit_retention.py` reports counts, id ranges, oldest/newest timestamps, age, whether retention is blocked and whether the condition survived a cycle, in eight distinct states |
+| Owner-facing commands | `nico audit status` (read-only, `--json`, exit 1 only on an integrity failure) and `nico audit held-back` (aggregate by default, `--records` behind `audit:read`); `nico audit retention` now prints a held-back line |
+| NICO health | new `audit_retention` check: `ok` when nothing is held back, `warn` for held-back records on a valid chain, `fail` for a broken chain or a missing/invalid archive, `skipped` when there is no log or retention is off |
+| `jarvis doctor` | `_check_nico_audit` rewritten onto the shared diagnostic; it no longer opens the log read-write |
+| Duplicate calculations | removed: `row_chain_hash()` is the single chain formula, and `retention_view()` is the single verdict |
+| Automatic repair | none, deliberately: no timestamp rewrite, no id reordering, no deletion, no hash or anchor change, no archive repair, no temporary cleanup, no chain-verification bypass |
+
+Defect fixed in this pass:
+
+3. **`jarvis doctor` wrote to the audit log while diagnosing it.**
+   `_check_nico_audit` constructed `AuditLogger(db_path=...)`, whose constructor
+   runs `secure_create`, `CREATE TABLE`, schema migrations and a
+   `DELETE FROM audit_retention` duplicate collapse. A diagnostic was therefore
+   a writer, and a health run could change the very anchors it was reporting on.
+   It now reads through `diagnose()` with `mode=ro`;
+   `test_doctor_does_not_write_to_the_log` compares file digests before and
+   after.
+
+Limits of the diagnostics, stated plainly:
+
+- "Is it getting worse" is answered per cycle, not from persisted history: the
+  surfaces are stateless between runs, so `retention_view()` accepts an optional
+  `previous_held_back` that nothing currently stores, and otherwise reports
+  whether the oldest held-back row predates the last recorded prune. A stored
+  trend would need a new state file, which this pass deliberately did not add.
+- Health verifies only the newest archive's contents (existence of all of them);
+  `nico audit status` and `audit archives verify` read every archive.
+- Ages are computed from the database timestamps against the local clock, so a
+  machine whose clock jumps backwards can produce a surprising age.

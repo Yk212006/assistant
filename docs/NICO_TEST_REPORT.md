@@ -431,3 +431,82 @@ so the test cannot pass without the descendant having taken its lock.
 - No soak, no reboot, no real power loss, no second Windows account.
 - Retention mechanics are tested against local SQLite files only; no network
   filesystem was exercised, where `os.replace` is not guaranteed atomic.
+
+## Fifth pass — retention diagnostics and health integration (measured 2026-11-22)
+
+This section supersedes the fourth-pass numbers above for *current* status; the
+earlier measurements are kept as history.
+
+Scope: making `kept_out_of_order` answerable. A record older than the retention
+window that sits above a *newer* record cannot be archived, because one anchor
+covers only a contiguous prefix; retention keeps it, which is correct but was
+silent. The new read-only diagnostic in `security/audit_retention.py` reports it
+in eight states, and `nico health`, `jarvis doctor`, `nico audit status` and
+`nico audit held-back` all read that one source.
+
+### Measured — focused
+
+| Command | Result |
+|---|---|
+| `pytest tests/security/test_audit_retention_diagnostics.py` | **27 passed** (new file) |
+| `pytest tests/nico/test_health_retention.py` | **20 passed** (new file) |
+| Both new files together | **47 passed** in 31.25 s |
+| Seven affected files (`tests/security/{test_audit_retention,test_audit_archives,test_audit_retention_diagnostics}.py`, `tests/nico/{test_doctor_nico,test_health_cli,test_maintenance,test_health_retention}.py`) | **131 passed** in 49.97 s |
+| `cargo test -p openjarvis-tools shell` | **14 passed**, 0 failed (3.91 s) |
+| `cargo +1.89 clippy -p openjarvis-tools -p openjarvis-python --all-targets` | exit 0, one pre-existing `nom v1.2.4` future-incompatibility note |
+| `ruff check src/ tests/` | All checks passed |
+| `ruff format --check src/ tests/` | 1584 files already formatted |
+| `git diff --check` | clean (only the repository's usual LF→CRLF notices) |
+
+### Measured — regression
+
+```
+pytest tests/nico tests/security tests/channels tests/scheduler tests/tools \
+       tests/cli tests/memory tests/connectors tests/install \
+       -q -rs -p no:cacheprovider -m "not live and not cloud and not hub"
+
+5895 passed, 126 skipped, 5 deselected, 0 failed, 69 warnings in 1001.67s (0:16:41)
+```
+
+| Scope | Fourth pass | Fifth pass | Difference |
+|---|---|---|---|
+| Nine audited suites | 5848 / 126 / 5 / 0 | **5895 / 126 / 5 / 0** | +47 passed, same skips |
+| `tests/core` | 328 / 2 / 0 | **328 / 2 / 0** in 55.03 s | unchanged |
+| Rust shell tests | 14 | **14** | unchanged |
+
+The +47 is exactly the two new files (27 + 20). No skip was added, removed or
+relaxed: 126 skipped + 5 deselected in the audited suites, 2 POSIX-only skips in
+`tests/core`, both unchanged from the fourth pass.
+
+### End-to-end lifecycle (Part 5)
+
+`test_complete_retention_lifecycle` in `tests/nico/test_health_retention.py`
+walks the whole scenario in one test with real pruning:
+
+1. Three old rows, one 1-day-old row, then a backdated old row above it.
+2. `prune(30)` archives and deletes exactly the three prefix rows, reports
+   `kept_out_of_order: 1`, and leaves the backdated row in place.
+3. `verify_chain()` is `(True, None)` and the row count is 2 — nothing lost.
+4. The diagnostic reports `blocked`, 1 held-back row, range `(5, 5)`, valid chain.
+5. `nico health` reports `warn` with "Retention cannot progress: 1 record(s)"
+   and `jarvis doctor` reports `warn` with "held back by ordering" — the same
+   verdict from the same diagnostic.
+6. Two more old rows arrive; a second prune archives nothing (4 live rows stay),
+   the chain still verifies, and the held-back count grows to 3 —
+   `retention_view(previous_held_back=1)` therefore reports `worsening`.
+7. Archived rows plus live rows equal every row ever logged (7) — no loss.
+8. A prune with a window that finally passes the blocking row archives the rest:
+   `deleted == 4`, the log is empty and still verifies, the diagnostic returns to
+   `empty` with zero held back, every archive verifies, and health is `ok` again.
+
+Recovery is therefore tested, not assumed.
+
+### What this does not show
+
+- Still no POSIX host: shell termination, POSIX lease semantics and the
+  `posix_quickstart` skips are unverified here.
+- The diagnostic reads local SQLite files; no network filesystem, and no test
+  forces a mid-prune power cut.
+- "Getting worse over repeated checks" is cycle-based (see
+  `NICO_IMPLEMENTATION_PROGRESS.md`), not a persisted trend line.
+- No second human reviewer.

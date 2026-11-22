@@ -208,3 +208,25 @@ rustfmt all clean.
 **Not production ready.** The POSIX shell path has never been compiled or run,
 retention has not been exercised against a network filesystem or a real power
 cut, and the cross-account credential ACL claim remains unverified.
+
+## Fifth pass — retention diagnostics and health integration (2026-11-22)
+
+| Item | Status |
+|---|---|
+| Held-back records are discoverable | **ADDED** — `nico audit status` and `nico audit held-back` report counts, row-id ranges, timestamps, age and the reason, in 8 distinct states; aggregate only unless `--records` is authorised |
+| Health reports retention | **ADDED** — `nico health` and `jarvis doctor` share `retention_view()` from `security/audit_retention.py`; held-back rows on a valid chain are `warn`, a broken chain or missing/invalid archive is `fail`, no log or disabled retention is `skipped` |
+| Diagnosing the audit log no longer writes to it | **FIXED** — `_check_nico_audit` used to construct `AuditLogger`, which creates tables and collapses duplicate anchors; it is now `mode=ro` |
+| Duplicate chain formula | **REMOVED** — one `row_chain_hash()` shared by logging, live verification, archive verification and the diagnostic |
+| Automatic correction of held-back rows | **DELIBERATELY ABSENT** — no timestamp rewrite, id reordering, deletion, hash/anchor change, forced archival, archive repair, temporary cleanup or verification bypass |
+| Independent reviewer | still no second human reviewer. This pass is again a review-first self-review; the findings, the defect and its regression test are listed explicitly rather than summarised as "reviewed" |
+
+Current measured state: nine audited suites **5895 passed, 126 skipped,
+5 deselected, 0 failed** in 16:41; `tests/core` 328 passed / 2 skipped;
+`cargo test -p openjarvis-tools shell` 14 passed; clippy exit 0 (one pre-existing
+`nom` note); ruff and ruff format clean. `rustfmt --check` on `executor.rs`
+reports pre-existing formatting diffs; no Rust file was touched in this pass.
+
+Still **not production ready**, for the same reasons as the fourth pass: the
+POSIX shell path has never been compiled or run, retention has not met a
+network filesystem or a real power cut, and no second human has reviewed the
+lease and retention protocol.

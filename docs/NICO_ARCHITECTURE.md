@@ -701,6 +701,12 @@ opt-in, and hardware/disk. Missing optional dependencies are reported as
 `skipped`, never as `ok`; the desktop check warns when PowerShell is
 unavailable. `nico health` exits non-zero when a required check fails.
 
+Audit retention is reported from the single read-only diagnostic described in
+§21 (`_check_audit_retention`): held-back rows and a valid chain are `warn`, a
+broken chain or a missing/invalid archive is `fail`, and a window that keeps
+everything is `skipped`. `jarvis doctor` calls the same diagnostic, so the two
+surfaces cannot disagree.
+
 ## 18. CLI surface
 
 `nico` is a second console script over the same Click group:
@@ -772,3 +778,55 @@ would run is asserted in tests without touching the machine.
 - The gateway lives in `security/` (not `nico/`) because it is a security
   primitive that other OpenJarvis entry points may use without adopting the
   NICO brand.
+
+## 21. Audit retention diagnostics (`openjarvis/security/audit_retention.py`)
+
+Retention may only delete a *contiguous prefix* of the audit chain: the anchor in
+`audit_retention` records that prefix's last row, so a record older than the
+window that sits above a *newer* record cannot be archived yet. Retention keeps
+it instead (`kept_out_of_order`). That is the safe behaviour, but until now it
+was silent — the owner could not tell "nothing to do" from "stuck forever".
+
+`diagnose(db_path, window_days)` opens the database with `mode=ro`, recomputes
+the chain with the same `row_chain_hash()` helper `log()` and `verify_chain()`
+use, and returns a `RetentionDiagnostics`:
+
+| State | Meaning |
+|---|---|
+| `disabled` | `security.audit_retention_days` is 0 |
+| `no-log` | no database at the configured path yet (the probe never creates one) |
+| `unavailable` | the database exists but cannot be read |
+| `empty` | the log exists and holds no records |
+| `idle` | every record is inside the window |
+| `progressing` | a prune would archive records and nothing is held back |
+| `partial` | a prune would archive records, and older records above them must wait |
+| `blocked` | nothing is archivable: every old record sits above a newer one |
+
+The diagnostic carries counts (total, inside the window, older, archivable,
+held back), the row-id ranges held back, the oldest and newest held-back
+timestamps and the age of the oldest, whether a prune ran after the oldest
+held-back record was logged (so the condition has already survived a cycle), the
+chain result, archive and temporary-archive counts, the recorded anchor history,
+and a one-sentence explanation. It never carries findings, preview texts or
+record hashes.
+
+`retention_view(diagnostic)` classifies that into one `ok`/`warn`/`fail`/`skip`
+verdict, the same vocabulary `nico.notifier.evaluate_delivery` uses. Integrity is
+checked first and fails closed: a broken chain or a missing/invalid archive is
+`fail`, never `warn`; held-back records on a valid chain are `warn`; a window
+that keeps everything is `skip`.
+
+Three surfaces read that one source:
+
+- `nico audit status` — the diagnostic for a person, or `--json`.
+- `nico audit held-back` — aggregate only by default; `--records` adds the
+  withheld records and requires the `audit:read` capability.
+- `nico health` / `jarvis doctor` — one check each, from `retention_view`.
+  Health verifies only the newest archive (`archives_limit=1`) and never probes
+  an archive lease (`probe_leases=False`), so a long archive history or a held
+  lock cannot turn health into an outage.
+
+Nothing in the diagnostic writes: no timestamp rewrite, no id reordering, no
+delete, no hash or anchor change, no archive repair, no cleanup of temporaries,
+no chain verification bypass. It explains the condition and preserves the
+evidence.

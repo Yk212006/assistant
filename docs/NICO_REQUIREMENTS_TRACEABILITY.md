@@ -128,3 +128,25 @@ for record contents. POSIX shell termination remains **unverified**: this host
 has no WSL, container runtime or POSIX environment, and a Linux cross-check is
 blocked by `rusqlite`'s C build script. No claim of production readiness is
 made or implied.
+
+## Fifth pass (2026-11-22)
+
+No capability ID was added, renumbered or widened. This pass makes the existing
+audit-retention evidence observable:
+
+- `security/audit_retention.py` is the single read-only diagnostic
+  (`diagnose()` for the facts, `retention_view()` for the verdict), and
+  `row_chain_hash()` is the single chain formula shared with logging and archive
+  verification.
+- `nico audit status` / `nico audit held-back` expose that diagnostic to the
+  owner; record contents still require `audit:read` through the existing
+  `CapabilityPolicy`.
+- `nico health` and `jarvis doctor` report the same verdict: `warn` for held-back
+  records on a valid chain, `fail` for a broken chain or missing/invalid
+  archive, `skipped` when there is no log or retention is disabled.
+- A defect was found and fixed: `jarvis doctor` opened the audit log read-write
+  (`AuditLogger`) while diagnosing it, so a diagnostic could create tables and
+  collapse duplicate anchors. It now reads with `mode=ro`.
+
+POSIX shell termination remains **unverified** on this host, and no claim of
+production readiness is made or implied by this pass.

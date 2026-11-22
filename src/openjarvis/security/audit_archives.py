@@ -40,7 +40,6 @@ States reported for a temporary:
 
 from __future__ import annotations
 
-import hashlib
 import os
 import sqlite3
 import time
@@ -48,12 +47,17 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from openjarvis.security.audit import row_chain_hash
+
 VALID = "valid"
 INVALID = "invalid"
 UNREADABLE = "unreadable"
 MISSING = "missing"
 UNRECORDED = "unrecorded"
 ANCHOR_MISMATCH = "anchor-mismatch"
+#: Present but deliberately not read, because the caller asked for a bounded
+#: pass (health runs verify the newest archive only).
+NOT_CHECKED = "not-checked"
 
 ACTIVE = "active"
 ORPHAN = "orphan"
@@ -258,10 +262,10 @@ def _verify_rows(
             continue
         if str(stored_prev or "") != prev:
             return INVALID, f"broken link at row {rid}", chain
-        expected = hashlib.sha256(
-            f"{stored_prev}|{ts}|{etype}|{findings}|{preview}|{action}".encode()
-        ).hexdigest()
-        if expected != stored_hash:
+        if (
+            row_chain_hash(stored_prev, ts, etype, findings, preview, action)
+            != stored_hash
+        ):
             return INVALID, f"row hash mismatch at row {rid}", chain
         prev = str(stored_hash)
     return VALID, "", chain
@@ -277,6 +281,7 @@ def _check_archive(
     expected_prev: str,
     recorded: bool,
     name: Optional[str] = None,
+    verify: bool = True,
 ) -> ArchiveInfo:
     """Verify one archive file and describe it."""
     label = name or path.name
@@ -302,6 +307,15 @@ def _check_archive(
             **common,
             state=UNREADABLE,
             detail=f"cannot stat the archive: {exc}",
+        )
+    if not verify:
+        # Existence and size only: a bounded caller never opens the file.
+        return ArchiveInfo(
+            **common,
+            exists=True,
+            size=size,
+            state=NOT_CHECKED,
+            detail="content not verified in this pass",
         )
     rows, error = _read_rows(path)
     if error is not None:
@@ -373,7 +387,12 @@ def _probe_lease(lease_path: Path) -> str:
     return ORPHAN
 
 
-def inspect(db_path: Union[str, Path], *, probe_leases: bool = True) -> ArchiveReport:
+def inspect(
+    db_path: Union[str, Path],
+    *,
+    probe_leases: bool = True,
+    archives_limit: Optional[int] = None,
+) -> ArchiveReport:
     """Describe every archive of *db_path* without changing anything.
 
     Parameters
@@ -385,6 +404,11 @@ def inspect(db_path: Union[str, Path], *, probe_leases: bool = True) -> ArchiveR
         orphan. Probing takes the lock for an instant and releases it; on
         Windows a probe against a held lock retries for up to ~10 seconds, so
         a caller that must stay fast can turn it off and read ``unprobed``.
+    archives_limit:
+        Verify the contents of only the newest *n* recorded archives, still
+        checking that every other one exists. Health runs use this so a long
+        history cannot turn a diagnostic into a slow scan; ``None`` verifies
+        everything, which is what the ``audit archives`` commands do.
     """
     from openjarvis.security.audit import archive_name_pattern, archive_temp_pattern
 
@@ -436,7 +460,10 @@ def inspect(db_path: Union[str, Path], *, probe_leases: bool = True) -> ArchiveR
     expected_prev = ""
     accounted: set[str] = set()
     seen_anchor_ids: set[int] = set()
-    for anchor in anchors:
+    deepest = (
+        0 if archives_limit is None else max(0, len(anchors) - int(archives_limit))
+    )
+    for index, anchor in enumerate(anchors):
         if anchor["anchor_id"] in seen_anchor_ids:
             report.notes.append(
                 f"two anchors claim row {anchor['anchor_id']}; checked separately"
@@ -455,6 +482,7 @@ def inspect(db_path: Union[str, Path], *, probe_leases: bool = True) -> ArchiveR
             archived_at=anchor["archived_at"],
             expected_prev=expected_prev,
             recorded=True,
+            verify=index >= deepest,
         )
         if anchor["archive_path"] and archive_path.parent != directory:
             note = "stored outside the audit directory"
@@ -551,6 +579,7 @@ __all__ = [
     "ArchiveReport",
     "INVALID",
     "MISSING",
+    "NOT_CHECKED",
     "ORPHAN",
     "TemporaryInfo",
     "UNREADABLE",

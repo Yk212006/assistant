@@ -242,6 +242,8 @@ def run_health_checks(
             HealthCheck("audit_log", FAIL, f"Cannot write audit log at {audit_path}")
         )
 
+    report.checks.append(_check_audit_retention(config))
+
     config_dir = _config_dir(config)
     if _writable(config_dir):
         report.checks.append(
@@ -256,6 +258,45 @@ def run_health_checks(
     report.checks.append(_check_notifications(config, facts=facts))
     report.checks.append(_check_hardware(config))
     return report
+
+
+def _check_audit_retention(config: Any) -> HealthCheck:
+    """Report whether retention is progressing, and what it is holding back.
+
+    The verdict comes from ``audit_retention.retention_view``, the same
+    function ``jarvis doctor`` uses, so the two surfaces cannot disagree. The
+    probe is read-only (``mode=ro``), never prunes or cleans, verifies only the
+    newest archive and never takes a lease lock: a slow diagnostic must not
+    look like a system-health outage.
+    """
+    from openjarvis.security.audit_retention import diagnose, retention_view
+
+    security = getattr(config, "security", None)
+    raw = str(getattr(security, "audit_log_path", "") or "").strip()
+    if not raw:
+        return HealthCheck(
+            "audit_retention",
+            SKIPPED,
+            "Skipped: security.audit_log_path is empty",
+            required=False,
+        )
+    days = int(getattr(security, "audit_retention_days", 0) or 0)
+    try:
+        diagnostic = diagnose(Path(raw).expanduser(), days, archives_limit=1)
+        view = retention_view(diagnostic)
+    except Exception as exc:  # noqa: BLE001 - a diagnostic must not crash health
+        return HealthCheck(
+            "audit_retention",
+            FAIL,
+            f"Audit retention could not be evaluated: {exc}",
+        )
+    status = {"ok": OK, "warn": WARN, "fail": FAIL}.get(view["level"], SKIPPED)
+    return HealthCheck(
+        "audit_retention",
+        status,
+        str(view["message"]),
+        required=status == FAIL,
+    )
 
 
 def _config_status(facts: Any) -> HealthCheck:

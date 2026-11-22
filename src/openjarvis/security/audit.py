@@ -12,7 +12,7 @@ import threading
 import uuid
 from functools import wraps
 from pathlib import Path
-from typing import List, Optional, Tuple, Union
+from typing import Any, List, Optional, Tuple, Union
 
 from openjarvis.core.config import DEFAULT_CONFIG_DIR
 from openjarvis.core.events import Event, EventBus, EventType
@@ -142,6 +142,28 @@ _ARCHIVE_COLUMNS = (
     "SELECT id, timestamp, event_type, findings_json, content_preview,"
     " action_taken, row_hash, prev_hash"
 )
+
+
+def row_chain_hash(
+    prev_hash: str,
+    timestamp: Any,
+    event_type: Any,
+    findings_json: Any,
+    content_preview: Any,
+    action_taken: Any,
+) -> str:
+    """Return the chain hash of one audit row.
+
+    This is the single definition of the hash grammar: ``log()`` writes rows
+    with it and every verifier (``verify_chain``, the archive inspector, the
+    retention diagnostic) recomputes with it. A second copy of the formula in
+    another module would keep verifying after one side changed, which is the
+    silent failure a hash chain exists to prevent.
+    """
+    return hashlib.sha256(
+        f"{prev_hash}|{timestamp}|{event_type}|{findings_json}"
+        f"|{content_preview}|{action_taken}".encode()
+    ).hexdigest()
 
 
 def archive_temp_pattern(db_path: Union[str, Path]) -> "re.Pattern[str]":
@@ -302,11 +324,14 @@ class AuditLogger:
         self._conn.execute("BEGIN IMMEDIATE")
         try:
             prev_hash = self.tail_hash()
-            hash_input = (
-                f"{prev_hash}|{event.timestamp}|{event.event_type.value}"
-                f"|{findings_json}|{event.content_preview}|{event.action_taken}"
+            row_hash = row_chain_hash(
+                prev_hash,
+                event.timestamp,
+                event.event_type.value,
+                findings_json,
+                event.content_preview,
+                event.action_taken,
             )
-            row_hash = hashlib.sha256(hash_input.encode()).hexdigest()
 
             # The id is chosen here, not by SQLite: a plain ``INTEGER PRIMARY
             # KEY`` reuses 1 once retention has emptied the table, which would
@@ -443,8 +468,7 @@ class AuditLogger:
             if stored_prev != expected_prev:
                 return False, rid
             # Verify row_hash
-            hash_input = f"{stored_prev}|{ts}|{etype}|{fj}|{preview}|{action}"
-            computed = hashlib.sha256(hash_input.encode()).hexdigest()
+            computed = row_chain_hash(stored_prev, ts, etype, fj, preview, action)
             if computed != stored_hash:
                 return False, rid
             expected_prev = stored_hash

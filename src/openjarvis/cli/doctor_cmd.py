@@ -616,11 +616,18 @@ def _check_nico_notifications(
 
 
 def _check_nico_audit() -> CheckResult:
-    """Verify the audit log is writable and its Merkle chain is intact."""
+    """Verify the audit log, its retention progress and its archives.
+
+    Read-only: this used to construct ``AuditLogger``, which creates tables and
+    collapses duplicate anchors on open. A diagnostic must not write to the log
+    it is inspecting, so it reads through the same shared retention diagnostic
+    that ``nico health`` reports from.
+    """
     try:
         from pathlib import Path
 
         from openjarvis.core.config import load_config
+        from openjarvis.security.audit_retention import diagnose, retention_view
 
         config = load_config()
         path = str(getattr(config.security, "audit_log_path", "") or "")
@@ -632,46 +639,53 @@ def _check_nico_audit() -> CheckResult:
                 details="Approvals would not be auditable; set a writable path.",
             )
         target = Path(path).expanduser()
-        if not target.is_file():
-            if not target.parent.is_dir():
-                return CheckResult(
-                    "Audit log",
-                    "fail",
-                    f"Directory missing for {target}",
-                    details="Create it, or fix security.audit_log_path.",
-                )
-            return CheckResult(
-                "Audit log",
-                "ok",
-                f"No events yet at {path}; directory is writable",
-            )
-        from openjarvis.security.audit import AuditLogger
-
-        logger = AuditLogger(db_path=path)
-        try:
-            ok, broken_at = logger.verify_chain()
-            rows = logger.count()
-        finally:
-            logger.close()
-        if not ok:
+        if not target.is_file() and not target.parent.is_dir():
             return CheckResult(
                 "Audit log",
                 "fail",
-                f"Merkle chain broken at row {broken_at}",
+                f"Directory missing for {target}",
+                details="Create it, or fix security.audit_log_path.",
+            )
+        days = int(getattr(config.security, "audit_retention_days", 0) or 0)
+        diagnostic = diagnose(target, days, archives_limit=1)
+        view = retention_view(diagnostic)
+        if diagnostic.chain_ok is False:
+            return CheckResult(
+                "Audit log",
+                "fail",
+                f"Merkle chain broken at row {diagnostic.chain_broken_at}",
                 details="Do not prune; investigate the audit database first.",
             )
+        if view["level"] == "fail":
+            return CheckResult(
+                "Audit log",
+                "fail",
+                str(view["message"]),
+                details=(
+                    "Retention and archive inspection stay blocked until this"
+                    " is resolved; nothing was changed."
+                ),
+            )
+        if target.is_file():
+            message = f"{diagnostic.total_rows} event(s), chain valid ({path})"
+            if diagnostic.held_back_rows:
+                message += (
+                    f"; {diagnostic.held_back_rows} record(s) held back by ordering"
+                )
+        else:
+            message = f"No events yet at {path}; directory is writable"
+        details = (
+            "Retention: keep everything"
+            if days <= 0
+            else f"Retention: {days} day(s), archived"
+        )
+        if diagnostic.held_back_rows:
+            details += f". {diagnostic.message}"
         return CheckResult(
             "Audit log",
-            "ok",
-            f"{rows} event(s), chain valid ({path})",
-            details=(
-                "Retention: keep everything"
-                if int(getattr(config.security, "audit_retention_days", 0) or 0) <= 0
-                else (
-                    f"Retention: {config.security.audit_retention_days} day(s),"
-                    " archived"
-                )
-            ),
+            "warn" if view["level"] == "warn" else "ok",
+            message,
+            details=details,
         )
     except Exception as exc:
         return CheckResult("Audit log", "fail", f"Could not check: {exc}")

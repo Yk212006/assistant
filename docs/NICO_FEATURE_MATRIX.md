@@ -282,3 +282,16 @@ approval for later.
 | Retained archives can be inspected without changing anything | `nico audit archives list` / `show` / `verify`; 30 tests in `tests/security/test_audit_archives.py`, including a file-digest snapshot before and after every command |
 | Archive contents need a separate permission from archive metadata | `Capability.AUDIT_READ` (`audit:read`) via the existing `CapabilityPolicy`; `test_record_inspection_is_denied_by_the_capability_policy`, `test_record_inspection_is_denied_by_deny_by_default` |
 | POSIX shell termination | **not verified** — no WSL, no container, no POSIX host, and a Linux cross-check stops at `rusqlite`'s C build script; see `NICO_RUST_BACKEND.md` |
+
+## Fifth pass — retention diagnostics and health integration (2026-11-22)
+
+| Claim | Evidence |
+|---|---|
+| The owner can see that retention is holding records back, and why | `nico audit status`, `nico audit held-back`, and the shared `diagnose()` in `security/audit_retention.py`; 8 distinct states; `test_one_backdated_row_above_a_recent_row_is_held_back`, `test_multiple_held_back_rows_collapse_into_ranges`, `test_status_command_reports_held_back_rows` |
+| A held-back record is never reported as an integrity failure | `retention_view()` checks the chain and archives first, then warns for held-back rows; `test_view_warns_on_held_back_rows_and_flags_worsening`, `test_status_exits_nonzero_only_on_an_integrity_failure`, `test_health_warns_on_one_held_back_row` |
+| A missing or tampered archive is an error, never a warning | `test_a_missing_archive_is_an_error_not_a_warning`, `test_a_tampered_archive_is_an_error`, `test_health_fails_on_a_broken_archive_chain`, `test_doctor_fails_on_a_missing_archive` |
+| Health and doctor read the same diagnostic and cannot disagree | `_check_audit_retention` and `_check_nico_audit` both call `retention_view()`; `test_complete_retention_lifecycle` asserts the same verdict from both |
+| Health checks never prune, delete, repair, re-anchor or probe a lease | `mode=ro`, `probe_leases=False`, `archives_limit=1`; `test_health_changes_nothing_on_disk` (file digests), `test_health_leaves_the_anchor_alone`, `test_diagnose_writes_nothing`, `test_a_temporary_archive_is_reported_and_never_deleted` |
+| Diagnostics are aggregate; record contents still need `audit:read` | `diagnostic.to_dict()` carries no preview text (`test_the_diagnostic_carries_no_payloads`); `held-back --records` is denied by the capability policy (`test_held_back_records_require_audit_read`) |
+| The chain formula lives in one place | `row_chain_hash()` is used by `log()`, `verify_chain()`, `audit_archives._verify_rows()` and the diagnostic |
+| Doctor no longer opens the audit log read-write | `_check_nico_audit` used to construct `AuditLogger` (creating tables, collapsing duplicate anchors); `test_doctor_does_not_write_to_the_log` snapshots every file |

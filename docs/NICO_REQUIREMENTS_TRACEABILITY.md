@@ -150,3 +150,48 @@ audit-retention evidence observable:
 
 POSIX shell termination remains **unverified** on this host, and no claim of
 production readiness is made or implied by this pass.
+
+## Sixth pass — P0 POSIX shell execution (2026-11-22)
+
+This pass addresses the P0 that every previous pass left open: the POSIX shell
+path had not been compiled or executed.
+
+Requirement → evidence:
+
+- **A timed-out command must not leave descendants running.** `run` spawns the
+  shell with `process_group(0)`; `terminate_tree` signals that group with
+  `SIGTERM`, waits a bounded 500 ms, then `SIGKILL`s it. Evidence:
+  `a_timed_out_tree_terminates_a_sleeping_descendant`,
+  `repeated_timeouts_leave_no_orphans`,
+  `a_descendant_that_ignores_sigterm_is_force_killed`.
+- **Termination must not depend on `PATH`.** The group signal is `kill(2)` via
+  `libc`, not an external program. Evidence:
+  `a_shadowed_kill_on_path_does_not_weaken_termination` (fake `kill` first on
+  `PATH`, never executed, descendant still dies). This is the regression test
+  for the defect this pass found.
+- **Graceful first, forced after a bounded grace.** `SIGTERM`, `TERM_GRACE`,
+  `SIGKILL`. Evidence: `a_timed_out_tree_receives_sigterm_before_sigkill`
+  (marker written by the descendant's trap),
+  `a_descendant_that_ignores_sigterm_is_force_killed` (elapsed time shows the
+  grace was not skipped).
+- **Never signal the parent or unrelated processes.** `is_signalable_group`
+  refuses 0, 1, own group and own pid; the group is signalled only while the
+  child is unreaped, so its id cannot have been recycled. Evidence:
+  `this_process_and_its_group_are_never_signal_targets`,
+  `an_unrelated_process_is_not_signalled`.
+- **Reap the child; no zombies; no unbounded waits.** Bounded `reap` replaces
+  `Child::wait()` on the timeout path. Evidence:
+  `a_spawned_shell_leads_its_own_process_group` (child reaped).
+- **Preserve Windows behaviour.** `taskkill /F /T /PID` is unchanged; 15 Rust
+  shell tests and 41 Python `shell_exec` tests pass on Windows.
+- **Compile and execute on Linux.** Compiled for `x86_64-unknown-linux-gnu` with
+  `cargo check --all-targets` and clippy `-D warnings` (exit 0, test target
+  included); **execution is pending**. CI job `posix-shell` in
+  `.github/workflows/ci.yml` builds the crate, runs
+  `cargo test -p openjarvis-tools --lib -- builtin::shell`, clippy and a
+  `rustfmt --check` on the touched file.
+
+P0 status: **not closed.** Implementation, tests and CI exist; the Linux tests
+have not run, so no claim about POSIX runtime behaviour is made. A descendant
+that calls `setpgid`/`setsid` leaves the group and is not terminated, and macOS
+is untested.

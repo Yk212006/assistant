@@ -295,3 +295,21 @@ approval for later.
 | Diagnostics are aggregate; record contents still need `audit:read` | `diagnostic.to_dict()` carries no preview text (`test_the_diagnostic_carries_no_payloads`); `held-back --records` is denied by the capability policy (`test_held_back_records_require_audit_read`) |
 | The chain formula lives in one place | `row_chain_hash()` is used by `log()`, `verify_chain()`, `audit_archives._verify_rows()` and the diagnostic |
 | Doctor no longer opens the audit log read-write | `_check_nico_audit` used to construct `AuditLogger` (creating tables, collapsing duplicate anchors); `test_doctor_does_not_write_to_the_log` snapshots every file |
+
+## Sixth pass — POSIX process-tree termination (2026-11-22)
+
+The fifth-pass row that marks POSIX shell termination **not verified** described
+the state before this pass and is kept as written. Its current status:
+implemented, compiled and linted for Linux, **execution still pending CI**.
+
+| Claim | Evidence |
+|---|---|
+| Process-tree termination does not depend on `PATH` | `terminate_tree` calls `kill(2)` through `libc`; `a_shadowed_kill_on_path_does_not_weaken_termination` puts a fake `kill` first on `PATH`, asserts it is never executed and the descendant still dies |
+| A timed-out command's descendants die with it | `process_group(0)` at spawn; `kill(-pgid, SIGTERM)` then `SIGKILL`; `a_timed_out_tree_terminates_a_sleeping_descendant`, `repeated_timeouts_leave_no_orphans` |
+| Graceful termination comes before forced termination | 500 ms `TERM_GRACE`; `a_timed_out_tree_receives_sigterm_before_sigkill` (the descendant writes a marker from its own trap), `a_descendant_that_ignores_sigterm_is_force_killed` |
+| The shell leads a dedicated process group | `CommandExt::process_group(0)`; `a_spawned_shell_leads_its_own_process_group` asserts `getpgid(child) == child` |
+| The tool never signals its own group or an unrelated process | `is_signalable_group` refuses 0, 1, own group and own pid; `this_process_and_its_group_are_never_signal_targets`, `an_unrelated_process_is_not_signalled` |
+| No zombie and no unbounded wait on the timeout path | bounded `reap`; `a_spawned_shell_leads_its_own_process_group` asserts the direct child was reaped |
+| Concurrent executions keep independent process trees | per-run group; `concurrent_runs_terminate_only_their_own_groups` (four threads, four distinct descendant pids) |
+| Windows process-tree termination is unchanged | `taskkill /F /T /PID` retained; 15 Rust shell tests and 41 Python `shell_exec` tests pass on Windows |
+| POSIX tests actually run | **pending** — 13 POSIX tests exist and compile for `x86_64-unknown-linux-gnu`, but none has been executed; CI job `posix-shell` in `.github/workflows/ci.yml` is the first runtime |

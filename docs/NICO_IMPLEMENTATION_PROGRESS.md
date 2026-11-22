@@ -280,3 +280,80 @@ Limits of the diagnostics, stated plainly:
   `nico audit status` and `audit archives verify` read every archive.
 - Ages are computed from the database timestamps against the local clock, so a
   machine whose clock jumps backwards can produce a surprising age.
+
+## Sixth pass — POSIX process-tree termination (2026-11-22)
+
+The open P0 from the fifth pass was that the POSIX shell path had never been
+compiled or executed. This pass closes the implementation and compilation gap
+and leaves execution to Linux CI.
+
+### The defect
+
+`terminate_tree` (Unix branch) ran an external `kill` resolved through `PATH`.
+The process-group id was already right — `run` spawns the shell with
+`process_group(0)` — but the signalling program was not: with a minimal,
+restricted or shadowed `PATH`, `kill` was either not found or not the system
+`kill`, the group signal became no signal, and the fallback `Child::kill()`
+terminated only the shell. The tool still reported a timeout, and the
+descendants kept running. Nothing tested the path, because nothing on this host
+could run it.
+
+A second leak: when `try_wait` returned an error, `run` called
+`child.kill(); child.wait()` — again the shell only.
+
+### The design
+
+- **Group creation.** `CommandExt::process_group(0)` at spawn. The shell becomes
+  its own group leader, so `pgid == child pid`, and every descendant inherits
+  the group unless it deliberately leaves it.
+- **Group identity ownership.** The group is signalled only while the direct
+  child is unreaped. An alive or zombie child holds its pid, so the kernel
+  cannot have recycled the number onto an unrelated group. Signals are sent
+  before the reap, never after.
+- **Guarded targets.** `is_signalable_group` rejects 0, 1, this process's own
+  group and this process's own pid. If the guard fails, only the child is
+  killed; no group is signalled on an assumption that did not hold.
+- **Graceful, then forced.** `SIGTERM` to the group, a bounded 500 ms grace,
+  then `SIGKILL` to the same group. The grace is a sleep, not a poll on the
+  child: polling with `try_wait` reaps, and reaping before the final signal is
+  exactly what would allow group-id reuse. The price is one 500 ms grace per
+  timeout, paid only when a command actually times out.
+- **Bounded waits.** `reap` polls `try_wait` up to `REAP_BUDGET` (5 s) and gives
+  up rather than calling `Child::wait()`, which can block forever on an
+  uninterruptible process.
+- **No platform dependency.** `libc` is a `cfg(unix)` dependency only; Windows
+  keeps `taskkill /F /T /PID` and its existing semantics.
+
+The change is confined to `builtin/shell.rs` plus the two manifests
+(`libc` added to the workspace and, for Unix only, to `openjarvis-tools`).
+
+### Tests
+
+14 new Rust tests: 13 POSIX-only (`#[cfg(all(test, unix))]`) and one
+cross-platform non-zero-exit test. The POSIX set covers group leadership, the
+signal guard, a timed-out direct child, a sleeping descendant, a descendant that
+ignores `SIGTERM`, a descendant that proves `SIGTERM` arrived first, the
+just-before-deadline case, exit-vs-timeout races, repeated timeouts, four
+concurrent runs, an unrelated process outside the group, a shadowed `kill` on
+`PATH`, and runtime output truncation. Descendant death is proved from
+`/proc/<pid>/stat` and `kill(pid, 0)`, never from the parent shell's exit.
+
+### CI
+
+`.github/workflows/ci.yml` gains a `posix-shell` job: pinned toolchain from
+`rust-toolchain.toml` via `rustup show active-toolchain`, `build-essential` and
+`pkg-config`, `cargo build -p openjarvis-tools`, the shell test filter,
+`cargo clippy -p openjarvis-tools --all-targets -D warnings`, and
+`rustfmt --check` on the touched file. The Python parity suite is not duplicated
+there — the Ubuntu `test` matrix already runs all of `tests/`.
+
+### Limits, stated plainly
+
+- The POSIX tests have **never executed**. They compile for
+  `x86_64-unknown-linux-gnu` (checked here through a temporary scaffold) and a
+  Linux CI job exists, but the job has not run.
+- A descendant that creates its own session or process group with `setsid` /
+  `setpgid` escapes termination. Process groups are the mechanism, not a
+  sandbox; cgroups would be a different project.
+- The 500 ms grace is a fixed cost per timeout, not an adaptive wait.
+- Windows termination strategy is unchanged and re-verified only on Windows.

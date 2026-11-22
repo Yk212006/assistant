@@ -510,3 +510,111 @@ Recovery is therefore tested, not assumed.
 - "Getting worse over repeated checks" is cycle-based (see
   `NICO_IMPLEMENTATION_PROGRESS.md`), not a persisted trend line.
 - No second human reviewer.
+
+## Sixth pass — POSIX process-tree termination (2026-11-22)
+
+Scope: the Rust `shell_exec` backend's timeout path. Windows was executed on
+this host. Linux was **compiled and linted here but not executed**: this host has
+no POSIX environment (no WSL, no container, no Linux or macOS machine), and a
+full cross-target build stops at `rusqlite`'s bundled SQLite build script, which
+needs a Linux C toolchain.
+
+### Root cause
+
+`terminate_tree` spawned `Command::new("kill")` with `-KILL -<pid>` on Unix.
+The group id was correct — the shell is spawned with `process_group(0)` — but the
+program that was supposed to signal it came from `PATH`. On a host with a
+minimal, restricted or shadowed `PATH` the group signal silently became no
+signal at all, and the only remaining step was `Child::kill()`: the shell died,
+its descendants survived, and the command still reported a clean timeout.
+Nothing exercised that path on any runner, so the defect had no test to catch it.
+
+A second, smaller leak was in the same function's caller: when `try_wait` itself
+returned an error, the code called `child.kill(); child.wait()`, again leaving
+descendants behind.
+
+### What changed
+
+- `terminate_tree` signals the child's process group with a direct `kill(2)`
+  system call through `libc`: `SIGTERM`, a bounded 500 ms grace, then `SIGKILL`.
+  No external program is consulted, so `PATH` cannot disable it.
+- The group is signalled only while the direct child is unreaped. An alive or
+  zombie child holds its pid, so the kernel cannot have recycled the group id
+  onto an unrelated group. Ordering is deliberate: signal, then reap.
+- `is_signalable_group` refuses ids 0 and 1, this process's own group and this
+  process's own pid; if the guard fails, only the child is killed.
+- The reap is bounded (`REAP_BUDGET`, 5 s) instead of `Child::wait()`, so an
+  unkillable child cannot hang the tool.
+- The `try_wait` error path now calls `terminate_tree` instead of killing the
+  shell alone.
+- Windows is unchanged: `taskkill /F /T /PID` still terminates the tree.
+
+### What was executed here (Windows)
+
+| Check | Command | Result |
+|---|---|---|
+| Rust shell executor tests | `cargo test -p openjarvis-tools --lib -- shell --nocapture` | **15 passed**, 0 failed, 56 filtered out (3.98 s) |
+| Python `shell_exec` suite | `pytest tests/tools/test_shell_exec.py -q` | **41 passed** (20.32 s) |
+| Clippy, tools crate | `cargo clippy -p openjarvis-tools --all-targets -- -D warnings` | exit 0 (only the pre-existing `nom v1.2.4` future-incompat note) |
+| Formatting | `rustfmt --edition 2021 --check crates/openjarvis-tools/src/builtin/shell.rs` | exit 0 |
+
+The 15 include the 14 pre-existing tests — normal execution, timeout of a direct
+child (`ping`/`sleep`), repeated timeouts, environment isolation and passthrough,
+output truncation, argument validation — plus one new cross-platform non-zero
+exit test. The Windows descendant-termination test is
+`command_that_exceeds_the_deadline_is_terminated_and_reported`.
+
+### Linux compilation evidence (not execution)
+
+The `#[cfg(unix)]` code was compiled for `x86_64-unknown-linux-gnu` here, without
+running it, using a temporary scaffold that supplied `crate::traits` and a stub
+`openjarvis_core` and included the real `builtin/shell.rs` through `#[path]`:
+
+```
+cargo check  --target x86_64-unknown-linux-gnu --all-targets   # exit 0
+cargo clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings  # exit 0
+```
+
+`cargo check --all-targets -v` showed a `rustc --test` invocation, so the
+`posix_tests` module itself was type-checked and linted, not just the library.
+The scaffold was deleted afterwards and is not part of the change. This proves
+the POSIX code compiles and is lint-clean; it proves nothing about its runtime
+behaviour.
+
+### New POSIX tests (13, `#[cfg(all(test, unix))]`)
+
+1. `a_spawned_shell_leads_its_own_process_group` — `getpgid(child) == child`, the
+   child is reaped, the group is gone.
+2. `this_process_and_its_group_are_never_signal_targets` — the guard refuses 0, 1,
+   the test's own group and its own pid.
+3. `a_timed_out_direct_child_is_terminated`.
+4. `a_timed_out_tree_terminates_a_sleeping_descendant` — pid from `$!`, death
+   from `/proc/<pid>/stat` and `kill(pid, 0)`.
+5. `a_descendant_that_ignores_sigterm_is_force_killed` — `trap '' TERM`, death
+   still happens, and elapsed time shows the grace period was not skipped.
+6. `a_timed_out_tree_receives_sigterm_before_sigkill` — the descendant writes a
+   marker from its own `SIGTERM` trap, proving graceful-first.
+7. `a_child_that_finishes_just_before_the_deadline_is_not_timed_out`.
+8. `a_child_exiting_around_the_deadline_never_hangs` — three races at exactly 1 s.
+9. `repeated_timeouts_leave_no_orphans` — three rounds, then the tool still works.
+10. `concurrent_runs_terminate_only_their_own_groups` — four threads, four
+    distinct process groups.
+11. `an_unrelated_process_is_not_signalled` — a separate `sleep` survives.
+12. `a_shadowed_kill_on_path_does_not_weaken_termination` — a fake `kill` first
+    on `PATH` is never run and the descendant still dies.
+13. `output_past_the_limit_is_truncated_without_a_timeout`.
+
+Synchronisation is by pid files and `SIGTERM` markers, not sleeps; every test is
+bounded and cleans up its own processes.
+
+### What is still unverified
+
+- No POSIX signal was ever delivered on this host: **tests 1-13 have never run**.
+  Their first execution is the `posix-shell` job in `.github/workflows/ci.yml`,
+  which has been added but not triggered.
+- `setsid` is not used, so a descendant that deliberately calls `setpgid` or
+  `setsid` leaves the group and is not terminated. The tests cover inherited
+  group membership only.
+- macOS is untested in every sense.
+- The Python fallback path (`subprocess` when the extension is absent) is
+  unchanged and not covered by the POSIX tests.

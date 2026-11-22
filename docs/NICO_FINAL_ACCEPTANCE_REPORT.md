@@ -230,3 +230,44 @@ Still **not production ready**, for the same reasons as the fourth pass: the
 POSIX shell path has never been compiled or run, retention has not met a
 network filesystem or a real power cut, and no second human has reviewed the
 lease and retention protocol.
+
+## Sixth pass — P0 POSIX shell execution (2026-11-22)
+
+| Item | Status |
+|---|---|
+| POSIX termination depended on an external `kill` found through `PATH` | **FIXED** — `kill(2)` through `libc`; regression test `a_shadowed_kill_on_path_does_not_weaken_termination` |
+| No graceful step before forced termination | **ADDED** — `SIGTERM` to the group, a bounded 500 ms grace, then `SIGKILL` |
+| Descendants could outlive a timeout when `try_wait` itself failed | **FIXED** — that error path now calls `terminate_tree` |
+| Unbounded `Child::wait()` on the timeout path | **REMOVED** — bounded `reap` (5 s) |
+| POSIX test suite | **ADDED, NOT EXECUTED** — 13 `#[cfg(unix)]` tests; the first run is the new CI job |
+| Linux CI | **ADDED, NOT TRIGGERED** — `posix-shell` job in `.github/workflows/ci.yml` |
+| Windows process-tree behaviour | **PRESERVED** — `taskkill /F /T /PID` unchanged; 15 Rust shell tests and 41 Python `shell_exec` tests pass |
+| P0 closure | **PENDING** — no POSIX shell code has ever executed |
+
+Measured on this host (Windows 11, Rust 1.89, Python 3.11.9):
+
+- `cargo test -p openjarvis-tools --lib -- shell --nocapture`: **15 passed**,
+  0 failed, 56 filtered out (3.98 s).
+- `cargo test -p openjarvis-tools`: **71 passed**, 0 failed (the crate's whole
+  suite, including the 15 shell tests).
+- `pytest tests/tools/test_shell_exec.py -q`: **41 passed** (20.32 s).
+- `cargo clippy -p openjarvis-tools --all-targets -- -D warnings`: exit 0
+  (only the pre-existing `nom v1.2.4` future-incompat note).
+- `rustfmt --edition 2021 --check crates/openjarvis-tools/src/builtin/shell.rs`:
+  exit 0. The pre-existing formatting diffs in `executor.rs` are untouched.
+- Wide Python regression (`tests/nico tests/security tests/channels
+  tests/scheduler tests/tools tests/cli tests/memory tests/connectors
+  tests/install`, `-m "not live and not cloud and not hub"`): **5895 passed,
+  126 skipped, 5 deselected, 0 failed** in 855.70 s.
+- `pytest tests/core`: **328 passed, 2 skipped** in 53.58 s.
+
+Compiled but not executed: the `#[cfg(unix)]` code and its tests were built for
+`x86_64-unknown-linux-gnu` with `cargo check --target ... --all-targets` and
+`cargo clippy --target ... --all-targets -- -D warnings`, both exit 0, through a
+temporary scaffold that was deleted afterwards. Compilation is not execution:
+the 13 POSIX tests have never run.
+
+Still **not production ready**. The P0 remains open until the `posix-shell` CI
+job executes and passes; a descendant that deliberately calls
+`setpgid`/`setsid` leaves the process group and is not terminated; macOS is
+untested; and no second human has reviewed this change.

@@ -1285,6 +1285,7 @@ dependencies = [
 name = "openjarvis-tools"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "meval",
  "once_cell",
  "openjarvis-core",

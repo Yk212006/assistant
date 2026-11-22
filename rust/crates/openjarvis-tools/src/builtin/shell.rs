@@ -43,6 +43,23 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// so the readers are given a grace period and then abandoned.
 const READER_GRACE: Duration = Duration::from_secs(5);
 
+/// How long a timed-out command has to honour ``SIGTERM`` before its process
+/// group is killed outright.
+///
+/// POSIX only: Windows terminates with ``taskkill /F``, which has no graceful
+/// step. The value is deliberately short — it bounds how long a timeout can
+/// overrun — but long enough for a shell that traps the signal to run its
+/// cleanup.
+#[cfg(unix)]
+const TERM_GRACE: Duration = Duration::from_millis(500);
+
+/// Bound on reaping the direct child after the termination signal.
+///
+/// ``Child::wait`` blocks forever, which on a child stuck in an
+/// uninterruptible sleep would hang the tool for good. The reap is bounded
+/// instead and an unkillable child is given up on.
+const REAP_BUDGET: Duration = Duration::from_secs(5);
+
 /// Environment variables always passed through on every platform.
 const PORTABLE_ENV_KEYS: [&str; 5] = ["PATH", "HOME", "USER", "LANG", "TERM"];
 
@@ -226,8 +243,9 @@ impl ShellExecTool {
                     thread::sleep(POLL_INTERVAL);
                 }
                 Err(err) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    // The wait itself failed. Take the tree down rather than
+                    // leaving descendants behind, then report the error.
+                    terminate_tree(&mut child);
                     return Err(format!("Failed to wait for the command: {err}"));
                 }
             }
@@ -389,11 +407,17 @@ fn resolve_timeout(params: &Value) -> u64 {
 }
 
 /// Terminate the child and its descendants, then reap it.
+///
+/// Windows terminates the tree with ``taskkill /T``. POSIX signals the child's
+/// process group directly: ``SIGTERM`` first, then ``SIGKILL`` once the grace
+/// period has elapsed, so a command that handles termination can clean up and
+/// one that ignores it still dies. The shell was spawned with
+/// ``process_group(0)``, so it leads that group and every descendant inherits
+/// it unless it deliberately leaves.
 fn terminate_tree(child: &mut Child) {
-    let pid = child.id();
-
     #[cfg(windows)]
     {
+        let pid = child.id();
         // Child::kill terminates exactly one process; a shell that already
         // started a grandchild would leave it running.
         let _ = Command::new("taskkill")
@@ -405,21 +429,90 @@ fn terminate_tree(child: &mut Child) {
     }
     #[cfg(unix)]
     {
-        // The shell leads its own process group (see process_group(0) above),
-        // so a negative pid signals the shell and every descendant.
-        let _ = Command::new("kill")
-            .args(["-KILL", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        // The group id is the child's own pid, and the group is only signalled
+        // while the child is unreaped: an unreaped child (alive or zombie)
+        // still holds that pid, so the kernel cannot have recycled it onto an
+        // unrelated process group.
+        let group = libc::pid_t::try_from(child.id())
+            .ok()
+            .filter(|pgid| is_signalable_group(*pgid));
+        match group {
+            Some(pgid) => {
+                signal_group(pgid, libc::SIGTERM);
+                // A bounded, unconditional wait rather than a poll on the
+                // child: polling with try_wait reaps it, and reaping before the
+                // final signal is exactly what would let the kernel recycle the
+                // group id under us. The cost is one grace period per timeout.
+                thread::sleep(TERM_GRACE);
+                // Sent before the reap, so a shell that died from SIGTERM still
+                // has any descendant that ignored it killed here.
+                signal_group(pgid, libc::SIGKILL);
+            }
+            // The group assumption did not hold (a pid that does not fit
+            // ``pid_t``, or a group that is this process's own). Signal the
+            // child alone rather than risk an unrelated process group.
+            None => {
+                let _ = child.kill();
+            }
+        }
     }
 
-    // Backstop for platforms without the helpers above, and for a shell that
-    // ignored the group signal. Waiting reaps the child so it cannot linger as
-    // a zombie and its pipe handles are released.
-    let _ = child.kill();
-    let _ = child.wait();
+    // Reap the direct child so it cannot linger as a zombie and its pipe
+    // handles are released.
+    if !reap(child, REAP_BUDGET) {
+        let _ = child.kill();
+        let _ = reap(child, REAP_BUDGET);
+    }
+}
+
+/// Send *signal* to the process group led by *pgid*.
+///
+/// A negative pid is the POSIX process-group form of ``kill(2)``. This is a
+/// direct system call: an earlier version ran an external ``kill`` resolved
+/// through ``PATH``, so on a host whose ``PATH`` was minimal, shadowed or
+/// restricted the group signal silently became no signal at all and only
+/// ``Child::kill`` — the shell alone — ran.
+#[cfg(unix)]
+fn signal_group(pgid: libc::pid_t, signal: libc::c_int) {
+    // SAFETY: kill(2) takes two integers. The caller has already checked that
+    // *pgid* is a positive group id that is not this process's own.
+    unsafe {
+        libc::kill(-pgid, signal);
+    }
+}
+
+/// Whether *pgid* may be signalled as a process group by this process.
+///
+/// ``process_group(0)`` makes the shell its own group leader, so the group id
+/// equals the child's pid. Anything else — the reserved ids 0 and 1, this
+/// process's own group, or this process's own pid — means the assumption did
+/// not hold, and the caller must not signal a group at all.
+#[cfg(unix)]
+fn is_signalable_group(pgid: libc::pid_t) -> bool {
+    // SAFETY: getpgrp(2) and getpid(2) take no arguments and cannot fail.
+    let (own_group, own_pid) = unsafe { (libc::getpgrp(), libc::getpid()) };
+    pgid > 1 && pgid != own_group && pgid != own_pid
+}
+
+/// Reap the direct child, waiting at most *budget*.
+///
+/// Returns ``false`` when the child is still alive after the budget. Nothing on
+/// this path may wait without a bound.
+fn reap(child: &mut Child, budget: Duration) -> bool {
+    let deadline = Instant::now() + budget;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                thread::sleep(POLL_INTERVAL.min(deadline - now));
+            }
+            Err(_) => return false,
+        }
+    }
 }
 
 /// Read *stream* to EOF, keeping at most *limit* bytes.
@@ -725,5 +818,448 @@ mod tests {
         for bad in ["", "1ABC", "A-B", "A B", "A=B", "A\0B"] {
             assert!(!is_valid_env_name(bad), "{bad} should be rejected");
         }
+    }
+}
+#[cfg(test)]
+mod exit_status_tests {
+    use super::*;
+
+    /// A command that exits with *code* on this platform's shell.
+    fn shell_exit(code: i32) -> String {
+        if cfg!(windows) {
+            format!("exit /b {code}")
+        } else {
+            format!("exit {code}")
+        }
+    }
+
+    #[test]
+    fn a_non_zero_exit_status_is_reported_without_a_timeout() {
+        let output = ShellExecTool
+            .run(&serde_json::json!({"command": shell_exit(7), "timeout": 20}))
+            .expect("shell_exec failed");
+        assert!(
+            !output.timed_out,
+            "a fast failure must not be reported as a timeout"
+        );
+        assert_eq!(output.exit_code, 7);
+        assert!(!output.success());
+        assert!(!output.truncated());
+    }
+}
+
+/// POSIX-only verification of the timeout path.
+///
+/// Every test proves a descendant's fate from its own OS state, or from a
+/// marker the descendant itself wrote -- never from the parent shell's exit. A
+/// shell that died while its child kept running would otherwise look like a
+/// success. Synchronisation is by pid and marker files, not by arbitrary
+/// sleeps, and every test is bounded and leaves nothing running.
+#[cfg(all(test, unix))]
+mod posix_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::{Mutex, MutexGuard, OnceLock};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    fn run(params: serde_json::Value) -> ShellOutput {
+        ShellExecTool
+            .run(&params)
+            .unwrap_or_else(|err| panic!("shell_exec failed: {err}"))
+    }
+
+    /// Serialises the tests that rewrite the process-wide ``PATH``.
+    fn path_lock() -> MutexGuard<'static, ()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Restores ``PATH`` even when the test body panics.
+    struct PathRestore(std::ffi::OsString);
+
+    impl Drop for PathRestore {
+        fn drop(&mut self) {
+            std::env::set_var("PATH", &self.0);
+        }
+    }
+
+    /// Whether *pid* names a live, non-zombie process.
+    ///
+    /// A zombie has already exited and is only waiting to be reaped, so it must
+    /// not be reported as a survivor. ``kill(pid, 0)`` alone cannot tell the two
+    /// apart on Linux.
+    fn is_alive(pid: i32) -> bool {
+        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            if let Some((_, rest)) = stat.rsplit_once(')') {
+                if rest.trim_start().starts_with('Z') {
+                    return false;
+                }
+            }
+        }
+        // SAFETY: signal 0 performs only the existence/permission check.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    /// Wait for the descendant to report its pid, and return it.
+    fn wait_for_pid(path: &Path) -> i32 {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if let Ok(pid) = text.trim().parse::<i32>() {
+                    return pid;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the descendant never reported its pid: {}",
+                path.display()
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Assert *pid* stops being a live process within a bounded window.
+    fn assert_dead(pid: i32) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while is_alive(pid) {
+            assert!(
+                Instant::now() < deadline,
+                "descendant {pid} survived the terminated process group"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, body).expect("write the descendant script");
+        path
+    }
+
+    /// A path quoted for a POSIX shell.
+    fn quoted(path: &Path) -> String {
+        format!("'{}'", path.display())
+    }
+
+    /// A command that starts *script* in the background, records its pid and
+    /// then waits, so the shell lives at least as long as the descendant.
+    fn descendant_command(script: &Path, pid_file: &Path) -> String {
+        format!(
+            "sh {} & echo $! > {}; wait",
+            quoted(script),
+            quoted(pid_file)
+        )
+    }
+
+    /// Spawn a shell in its own process group, exactly as ``run`` does.
+    fn spawn_grouped(script: &str) -> Child {
+        Command::new("sh")
+            .args(["-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("spawn a grouped shell")
+    }
+
+    #[test]
+    fn a_spawned_shell_leads_its_own_process_group() {
+        let mut child = spawn_grouped("sleep 30");
+        let pid = child.id() as libc::pid_t;
+        // SAFETY: getpgid only reads process state.
+        assert_eq!(
+            unsafe { libc::getpgid(pid) },
+            pid,
+            "the shell is not the leader of a dedicated group"
+        );
+        assert!(is_signalable_group(pid));
+        terminate_tree(&mut child);
+        assert!(!is_alive(pid), "the group leader survived termination");
+        assert!(
+            matches!(child.try_wait(), Ok(Some(_))),
+            "the direct child was not reaped"
+        );
+    }
+
+    #[test]
+    fn this_process_and_its_group_are_never_signal_targets() {
+        // SAFETY: getpgrp/getpid take no arguments and cannot fail.
+        let (own_group, own_pid) = unsafe { (libc::getpgrp(), libc::getpid()) };
+        assert!(!is_signalable_group(0), "group 0 must never be signalled");
+        assert!(!is_signalable_group(1), "group 1 must never be signalled");
+        assert!(
+            !is_signalable_group(own_group),
+            "the test process's own group was considered a target"
+        );
+        assert!(
+            !is_signalable_group(own_pid),
+            "the test process's own pid was considered a target"
+        );
+    }
+
+    #[test]
+    fn a_timed_out_direct_child_is_terminated() {
+        let started = Instant::now();
+        let output = run(serde_json::json!({"command": "sleep 30", "timeout": 1}));
+        assert!(output.timed_out);
+        assert_eq!(output.exit_code, -1);
+        assert!(
+            started.elapsed() < Duration::from_secs(6),
+            "the timeout took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_timed_out_tree_terminates_a_sleeping_descendant() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = write_script(dir.path(), "child.sh", "sleep 30\n");
+        let pid_file = dir.path().join("child.pid");
+
+        let output = run(serde_json::json!({
+            "command": descendant_command(&script, &pid_file),
+            "timeout": 1
+        }));
+
+        assert!(output.timed_out);
+        assert_eq!(output.exit_code, -1);
+        let pid = wait_for_pid(&pid_file);
+        assert!(
+            !is_alive(pid),
+            "the descendant was alive before termination"
+        );
+        assert_dead(pid);
+    }
+
+    #[test]
+    fn a_descendant_that_ignores_sigterm_is_force_killed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = write_script(
+            dir.path(),
+            "stubborn.sh",
+            "trap '' TERM\nwhile :; do sleep 0.05; done\n",
+        );
+        let pid_file = dir.path().join("child.pid");
+
+        let started = Instant::now();
+        let output = run(serde_json::json!({
+            "command": descendant_command(&script, &pid_file),
+            "timeout": 1
+        }));
+        let elapsed = started.elapsed();
+
+        assert!(output.timed_out);
+        // One second of timeout plus the grace period: a shorter run would mean
+        // the escalation was skipped and only SIGTERM was sent.
+        assert!(
+            elapsed >= Duration::from_millis(1_400),
+            "the grace period was skipped ({elapsed:?})"
+        );
+        let pid = wait_for_pid(&pid_file);
+        // The descendant ignores SIGTERM by construction, so only SIGKILL can
+        // have ended it.
+        assert_dead(pid);
+    }
+
+    #[test]
+    fn a_timed_out_tree_receives_sigterm_before_sigkill() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("term.marker");
+        let script = write_script(
+            dir.path(),
+            "graceful.sh",
+            &format!(
+                "trap \"printf term > {}; exit 0\" TERM\nwhile :; do sleep 0.05; done\n",
+                quoted(&marker)
+            ),
+        );
+        let pid_file = dir.path().join("child.pid");
+
+        let output = run(serde_json::json!({
+            "command": descendant_command(&script, &pid_file),
+            "timeout": 1
+        }));
+
+        assert!(output.timed_out);
+        let pid = wait_for_pid(&pid_file);
+        assert_dead(pid);
+        assert!(
+            marker.exists(),
+            "the descendant was killed without a graceful termination first"
+        );
+    }
+
+    #[test]
+    fn a_child_that_finishes_just_before_the_deadline_is_not_timed_out() {
+        let output = run(serde_json::json!({"command": "sleep 0.2", "timeout": 10}));
+        assert!(!output.timed_out);
+        assert_eq!(output.exit_code, 0);
+        assert!(output.success());
+    }
+
+    #[test]
+    fn a_child_exiting_around_the_deadline_never_hangs() {
+        for round in 0..3 {
+            let started = Instant::now();
+            let output = run(serde_json::json!({"command": "sleep 1", "timeout": 1}));
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < Duration::from_secs(5),
+                "round {round} hung for {elapsed:?}"
+            );
+            if output.timed_out {
+                assert_eq!(output.exit_code, -1);
+            } else {
+                assert_eq!(output.exit_code, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_timeouts_leave_no_orphans() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for round in 0..3 {
+            let script = write_script(dir.path(), &format!("child{round}.sh"), "sleep 30\n");
+            let pid_file = dir.path().join(format!("child{round}.pid"));
+            let output = run(serde_json::json!({
+                "command": descendant_command(&script, &pid_file),
+                "timeout": 1
+            }));
+            assert!(output.timed_out);
+            assert_dead(wait_for_pid(&pid_file));
+        }
+        // The backend still works normally afterwards.
+        let output = run(serde_json::json!({"command": "echo after", "timeout": 10}));
+        assert!(!output.timed_out);
+        assert!(output.stdout.contains("after"));
+    }
+
+    #[test]
+    fn concurrent_runs_terminate_only_their_own_groups() {
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            handles.push(thread::spawn(|| {
+                let dir = tempfile::tempdir().expect("tempdir");
+                let script = write_script(dir.path(), "child.sh", "sleep 30\n");
+                let pid_file = dir.path().join("child.pid");
+                let output = run(serde_json::json!({
+                    "command": descendant_command(&script, &pid_file),
+                    "timeout": 1
+                }));
+                (output.timed_out, wait_for_pid(&pid_file))
+            }));
+        }
+        let results: Vec<(bool, i32)> = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("a concurrent run panicked"))
+            .collect();
+
+        for (timed_out, pid) in &results {
+            assert!(*timed_out);
+            assert_dead(*pid);
+        }
+        let unique: std::collections::HashSet<i32> = results.iter().map(|(_, pid)| *pid).collect();
+        assert_eq!(
+            unique.len(),
+            results.len(),
+            "two runs reported the same descendant"
+        );
+    }
+
+    #[test]
+    fn an_unrelated_process_is_not_signalled() {
+        let mut unrelated = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn an unrelated sleep");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = write_script(dir.path(), "child.sh", "sleep 30\n");
+        let pid_file = dir.path().join("child.pid");
+        let output = run(serde_json::json!({
+            "command": descendant_command(&script, &pid_file),
+            "timeout": 1
+        }));
+
+        let survivor = is_alive(unrelated.id() as i32);
+        let _ = unrelated.kill();
+        let _ = unrelated.wait();
+
+        assert!(output.timed_out);
+        assert!(
+            survivor,
+            "termination leaked into an unrelated process outside the group"
+        );
+    }
+
+    #[test]
+    fn a_shadowed_kill_on_path_does_not_weaken_termination() {
+        let _guard = path_lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // A ``kill`` earlier on PATH that does nothing but record the call. The
+        // old implementation ran exactly this program, so its marker is the
+        // regression signal: if termination depends on PATH, the script is
+        // found, the group is never signalled, and the descendant survives.
+        let shim = dir.path().join("kill");
+        let shim_log = dir.path().join("kill-called");
+        std::fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\nprintf called >> {}\nexit 0\n",
+                quoted(&shim_log)
+            ),
+        )
+        .expect("write the kill shim");
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))
+            .expect("make the kill shim executable");
+
+        let original = std::env::var_os("PATH").unwrap_or_default();
+        let mut paths = vec![dir.path().to_path_buf()];
+        paths.extend(std::env::split_paths(&original));
+        std::env::set_var(
+            "PATH",
+            std::env::join_paths(paths).expect("join PATH entries"),
+        );
+        let _restore = PathRestore(original);
+
+        let script = write_script(dir.path(), "child.sh", "sleep 30\n");
+        let pid_file = dir.path().join("child.pid");
+        let output = run(serde_json::json!({
+            "command": descendant_command(&script, &pid_file),
+            "timeout": 1
+        }));
+
+        assert!(output.timed_out);
+        let pid = wait_for_pid(&pid_file);
+        assert_dead(pid);
+        assert!(
+            !shim_log.exists(),
+            "process-tree termination ran the ``kill`` it found on PATH"
+        );
+    }
+
+    #[test]
+    fn output_past_the_limit_is_truncated_without_a_timeout() {
+        let output = run(serde_json::json!({
+            "command": "yes A | head -c 300000",
+            "timeout": 20
+        }));
+        assert!(output.stdout_truncated);
+        assert!(!output.stderr_truncated);
+        assert!(output.truncated());
+        assert_eq!(output.stdout.len(), MAX_OUTPUT_BYTES);
+        assert!(output.stdout.chars().all(|ch| ch == 'A'));
+        assert!(!output.timed_out);
     }
 }

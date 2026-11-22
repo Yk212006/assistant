@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
+import re
 import sqlite3
 import threading
+import uuid
 from functools import wraps
 from pathlib import Path
 from typing import List, Optional, Tuple, Union
@@ -19,6 +23,11 @@ from openjarvis.security.types import (
     ThreatLevel,
 )
 
+logger = logging.getLogger(__name__)
+
+#: Suffix of the advisory-lock file that marks one archive temporary as live.
+_ARCHIVE_LEASE_SUFFIX = ".lock"
+
 
 def _db_locked(func):
     """Serialize access to an audit connection shared by worker threads."""
@@ -29,6 +38,103 @@ def _db_locked(func):
             return func(self, *args, **kwargs)
 
     return wrapped
+
+
+def _lock_exclusive(handle) -> None:
+    """Take a non-blocking exclusive lock, raising ``OSError`` when busy."""
+    if os.name == "nt":
+        import msvcrt
+
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock(handle) -> None:
+    """Release a lock taken by :func:`_lock_exclusive`."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except OSError:  # pragma: no cover - closing the handle releases it anyway
+        pass
+
+
+def _open_lease_file(lease_path: Path):
+    """Open (creating when needed) the lease file for one temporary archive."""
+    try:
+        return open(lease_path, "r+b")
+    except FileNotFoundError:
+        pass
+    try:
+        return open(lease_path, "x+b")
+    except FileExistsError:  # a crashed run left it behind
+        return open(lease_path, "r+b")
+
+
+def _acquire_archive_lease(lease_path: Path):
+    """Create and lock the lease that keeps one archive temporary live.
+
+    The operating system drops this lock when the owning process dies, even on
+    a hard kill. A *locked* lease therefore means "a pruner owns this file now"
+    and an *unlocked* one means "its owner is gone" — evidence a later cleanup
+    can trust, unlike a PID (which gets reused) or a timestamp (which a slow but
+    healthy operation can outlive).
+    """
+    try:
+        handle = _open_lease_file(lease_path)
+    except OSError:
+        return None
+    try:
+        if lease_path.stat().st_size == 0:
+            # Windows byte-range locks cover a range, not a whole file; one
+            # byte makes the range unambiguous on every platform.
+            handle.write(b"L")
+            handle.flush()
+        handle.seek(0)
+        _lock_exclusive(handle)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def _try_lock_lease(lease_path: Path):
+    """Lock an existing lease, or return ``None`` when someone else holds it."""
+    try:
+        handle = open(lease_path, "r+b")
+    except OSError:
+        return None
+    try:
+        handle.seek(0)
+        _lock_exclusive(handle)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def _release_archive_lease(handle, lease_path: Path) -> None:
+    """Unlock and remove a lease once its temporary is published or gone."""
+    if handle is None:
+        return
+    _unlock(handle)
+    handle.close()
+    try:
+        lease_path.unlink()
+    except OSError:
+        # Windows refuses to unlink a path another handle still holds open.
+        # The lease is already unlocked, so a later cleanup removes it.
+        pass
 
 
 class AuditLogger:
@@ -322,6 +428,187 @@ class AuditLogger:
             for row in rows
         ]
 
+    def _archive_temp_pattern(self) -> "re.Pattern[str]":
+        """Match only this log's abandoned archive temporaries, by exact name.
+
+        The name is the only thing cleanup may act on, so the pattern is
+        anchored to this database's stem, the archive prefix, the ``.db``
+        extension, the ``.tmp-`` marker, a PID and the 16-hex-digit token the
+        publisher generated. A published archive never matches, and neither
+        does anything a user put in the directory by hand under another name.
+        """
+        return re.compile(
+            rf"^{re.escape(self._db_path.stem)}"
+            rf"\.archive-[^\\/]*\.db\.tmp-\d+-[0-9a-f]{{16}}$"
+        )
+
+    def cleanup_orphan_archives(self) -> dict:
+        """Remove archive temporaries abandoned by a pruner that died.
+
+        A temporary archive holds audit records, so it must never be deleted on
+        a guess. This method removes one only when it can take the exclusive
+        lease lock its publisher held from before the file was created until
+        after it was published. The operating system releases that lock when
+        the owning process ends — including a hard kill — so acquiring it is
+        proof that no pruner is using the file any more.
+
+        Files are left untouched when:
+
+        * they have no lease (ownership cannot be proved),
+        * their lease is held (a pruner is using them right now),
+        * they are not a regular file, or are a symlink,
+        * they do not match this log's exact temporary naming.
+
+        Published archives, the database itself and anything outside the
+        archive directory are never candidates. Failures are reported and
+        never propagate: cleanup must not break retention.
+        """
+        summary = {
+            "removed": [],
+            "active": [],
+            "unverified": [],
+            "failed": [],
+        }
+        directory = self._db_path.parent
+        pattern = self._archive_temp_pattern()
+        try:
+            entries = list(os.scandir(directory))
+        except OSError as exc:
+            logger.debug("audit archive cleanup cannot scan %s: %s", directory, exc)
+            summary["error"] = str(exc)
+            return summary
+
+        temporaries: dict[str, str] = {}
+        leases: list[str] = []
+        for entry in entries:
+            if entry.is_symlink():
+                # Never follow a link out of the archive directory, and never
+                # delete through one.
+                continue
+            if not entry.is_file(follow_symlinks=False):
+                continue
+            if entry.name.endswith(_ARCHIVE_LEASE_SUFFIX):
+                base = entry.name[: -len(_ARCHIVE_LEASE_SUFFIX)]
+                if pattern.match(base):
+                    leases.append(entry.path)
+                continue
+            if pattern.match(entry.name):
+                temporaries[entry.name] = entry.path
+
+        for name in sorted(temporaries):
+            path = temporaries[name]
+            lease_path = Path(f"{path}{_ARCHIVE_LEASE_SUFFIX}")
+            if not os.path.exists(lease_path):
+                summary["unverified"].append(name)
+                continue
+            lease = _try_lock_lease(lease_path)
+            if lease is None:
+                summary["active"].append(name)
+                continue
+            try:
+                os.unlink(path)
+                summary["removed"].append(name)
+            except OSError as exc:
+                summary["failed"].append(name)
+                logger.warning(
+                    "could not remove orphaned audit archive temporary %s: %s",
+                    name,
+                    exc,
+                )
+            finally:
+                _unlock(lease)
+                lease.close()
+            try:
+                os.unlink(lease_path)
+            except OSError:  # a concurrent cleaner won the race
+                pass
+
+        # A crash between creating the lease and creating its temporary leaves
+        # a lone, unlocked lease. It protects nothing, so it goes too.
+        for lease_path in leases:
+            if os.path.exists(lease_path[: -len(_ARCHIVE_LEASE_SUFFIX)]):
+                continue  # handled with its temporary above
+            lease = _try_lock_lease(Path(lease_path))
+            if lease is None:
+                continue
+            _unlock(lease)
+            lease.close()
+            try:
+                os.unlink(lease_path)
+                summary["removed"].append(os.path.basename(lease_path))
+            except OSError:
+                pass
+
+        if summary["removed"]:
+            logger.info(
+                "removed %d orphaned audit archive temporary file(s)",
+                len(summary["removed"]),
+            )
+        return summary
+
+    def _publish_archive(
+        self,
+        temporary: Path,
+        target: Path,
+        rows: list,
+        through_id: int,
+        through_hash: str,
+    ) -> None:
+        """Write *rows* beside *target* and publish the file atomically."""
+        import time as _time
+
+        try:
+            archive = sqlite3.connect(str(temporary))
+        except sqlite3.Error:
+            temporary.unlink(missing_ok=True)
+            raise
+        try:
+            archive.execute(
+                """
+                CREATE TABLE security_events (
+                    id INTEGER PRIMARY KEY,
+                    timestamp REAL,
+                    event_type TEXT,
+                    findings_json TEXT,
+                    content_preview TEXT,
+                    action_taken TEXT,
+                    row_hash TEXT DEFAULT '',
+                    prev_hash TEXT DEFAULT ''
+                )
+                """
+            )
+            archive.executemany(
+                "INSERT INTO security_events (id, timestamp, event_type,"
+                " findings_json, content_preview, action_taken, row_hash,"
+                " prev_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+            archive.commit()
+        except sqlite3.Error:
+            # Close before unlinking: Windows refuses to remove a file that a
+            # live SQLite handle still holds open.
+            archive.close()
+            temporary.unlink(missing_ok=True)
+            raise
+        finally:
+            archive.close()
+        try:
+            os.replace(temporary, target)
+        except OSError:
+            # Windows refuses a simultaneous rename onto the same destination
+            # (ERROR_ACCESS_DENIED). Two pruners write the same rows under the
+            # same deterministic name, so wait briefly for the other one to
+            # publish and then accept its archive as ours. Any other failure
+            # still raises.
+            for _ in range(20):
+                if self._archive_has_row(target, through_id, through_hash):
+                    break
+                _time.sleep(0.05)
+            else:
+                temporary.unlink(missing_ok=True)
+                raise
+        temporary.unlink(missing_ok=True)
+
     def prune(
         self,
         retention_days: int,
@@ -344,6 +631,15 @@ class AuditLogger:
         days = int(retention_days)
         if days <= 0:
             return {"deleted": 0, "dry_run": dry_run, "reason": "retention disabled"}
+        if not dry_run:
+            # Recover from an interrupted prune before starting this one. A
+            # hard crash can leave a temporary archive behind, and this is the
+            # only point where no archive of ours exists yet. Cleanup failure
+            # must never block retention, so it cannot raise here.
+            try:
+                self.cleanup_orphan_archives()
+            except Exception:  # pragma: no cover - defensive, cleanup is safe
+                logger.warning("orphaned archive cleanup failed", exc_info=True)
         cutoff = (now if now is not None else _time.time()) - days * 86400.0
         with self._db_lock:
             valid, broken_at = self.verify_chain()
@@ -401,59 +697,19 @@ class AuditLogger:
                 import os as _os
 
                 temporary = target.with_name(
-                    f"{target.name}.tmp-{_os.getpid()}-{id(rows)}"
+                    f"{target.name}.tmp-{_os.getpid()}-{uuid.uuid4().hex[:16]}"
                 )
+                # Hold a lease for the whole write-publish window. The lock is
+                # released by the OS if this process dies, which is what lets a
+                # later cleanup tell this file apart from a live one.
+                lease_path = Path(f"{temporary}{_ARCHIVE_LEASE_SUFFIX}")
+                lease = _acquire_archive_lease(lease_path)
                 try:
-                    archive = sqlite3.connect(str(temporary))
-                except sqlite3.Error:
-                    temporary.unlink(missing_ok=True)
-                    raise
-                try:
-                    archive.execute(
-                        """
-                        CREATE TABLE security_events (
-                            id INTEGER PRIMARY KEY,
-                            timestamp REAL,
-                            event_type TEXT,
-                            findings_json TEXT,
-                            content_preview TEXT,
-                            action_taken TEXT,
-                            row_hash TEXT DEFAULT '',
-                            prev_hash TEXT DEFAULT ''
-                        )
-                        """
+                    self._publish_archive(
+                        temporary, target, rows, through_id, through_hash
                     )
-                    archive.executemany(
-                        "INSERT INTO security_events (id, timestamp, event_type,"
-                        " findings_json, content_preview, action_taken, row_hash,"
-                        " prev_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                        rows,
-                    )
-                    archive.commit()
-                except sqlite3.Error:
-                    # Close before unlinking: Windows refuses to remove a file
-                    # that a live SQLite handle still holds open.
-                    archive.close()
-                    temporary.unlink(missing_ok=True)
-                    raise
                 finally:
-                    archive.close()
-                try:
-                    _os.replace(temporary, target)
-                except OSError:
-                    # Windows refuses a simultaneous rename onto the same
-                    # destination (ERROR_ACCESS_DENIED). Two pruners write the
-                    # same rows under the same deterministic name, so wait
-                    # briefly for the other one to publish and then accept its
-                    # archive as ours. Any other failure still raises.
-                    for _ in range(20):
-                        if self._archive_has_row(target, through_id, through_hash):
-                            break
-                        _time.sleep(0.05)
-                    else:
-                        temporary.unlink(missing_ok=True)
-                        raise
-                temporary.unlink(missing_ok=True)
+                    _release_archive_lease(lease, lease_path)
 
             try:
                 self._conn.execute(

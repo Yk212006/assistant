@@ -2,11 +2,16 @@
 
 Date: 2026-11-21 (created) · **2026-11-22 (built, verified, BM25 surface closed)**
 Status on this host: **built from source, installed into `.venv`, imported and
-exercised by the test suite.** Latest measurement (2026-11-22, after the BM25
-binding and Windows-permission pass): `tests/memory` **260 passed, 9 skipped**;
-the nine audited suites **5779 passed, 129 skipped, 5 deselected, 0 failed**.
+exercised by the test suite.** Latest measurement (2026-11-22, after the Rust
+`shell_exec` parity pass): `tests/memory` **260 passed, 9 skipped**; the nine
+audited suites **5810 passed, 126 skipped, 5 deselected, 0 failed**.
 **No remaining skip names `openjarvis_rust`** — measured, the string does not
-appear once in the `-rs` skip summary of that run.
+appear once in the `-rs` skip summary of that run, and no skip names
+`shell_exec` either.
+
+The earlier same-day measurement after the BM25 binding and Windows-permission
+pass — 5779 passed / 129 skipped, with four open Rust `shell_exec` gaps — is kept
+below as history; the shell section records what closed them.
 
 The 186 Rust-path skips recorded below (2026-11-21) are all resolved. The last
 four were a genuine **binding** gap rather than a missing build: the Rust PyO3
@@ -150,13 +155,43 @@ over from the removed Python fallback. With `rank_bm25` absent it skipped the wh
 module, hiding 12 pre-existing BM25 tests; it was removed because the backend no
 longer imports that library. No other skip condition was touched.
 
+## Rust `shell_exec` — execution parity closed 2026-11-22
+
+The Rust shell tool was the *primary* backend while being the least complete: it
+called `Command::output()`, which blocks until the child exits, inherits the whole
+parent environment and buffers unlimited output. The Python wrapper owned the
+security contract but only ever passed `(command, cwd)` across the boundary, so
+timeout, isolation, `env_passthrough` and truncation applied to the fallback path
+only.
+
+| Aspect | Before | After |
+|---|---|---|
+| Timeout | none — `Command::output()` waited forever | 1–300 s (default 30, clamped in both layers); the child is spawned, polled and terminated at the deadline; `taskkill /F /T /PID` on Windows, `kill -KILL -<pgid>` on POSIX after `process_group(0)`, then `wait()` reaps it |
+| Environment | the daemon's entire environment, including API keys | `env_clear()` plus the same allowlist the Python fallback uses (`PATH`, `HOME`, `USER`, `LANG`, `TERM`, and on Windows `SystemRoot`, `SystemDrive`, `COMSPEC`, `PATHEXT`, `TEMP`, `TMP`, `USERPROFILE`, `LOCALAPPDATA`, `APPDATA`) |
+| `env_passthrough` | ignored | names validated (`[A-Za-z_][A-Za-z0-9_]*`), values copied from the parent only, so a caller can select a variable but never inject one; a rejected entry is reported by index and its text is not echoed |
+| Output | unbounded `Vec<u8>` per stream | 102,400 bytes per stream, drained past the limit so a chatty child never blocks on a full pipe; both pipes read on separate threads, so simultaneous stdout/stderr cannot deadlock |
+| Truncation marker | n/a | `... (stdout truncated)` / `... (stderr truncated)` in the content plus structured flags |
+| Exit status | Python forced `success=True`, `returncode=0` for every Rust reply | the PyO3 method returns a dict (`content`, `stdout`, `stderr`, `returncode`, `timed_out`, `truncated`, `timeout_seconds`); the wrapper reports `success = returncode == 0 and not timed_out` |
+| Quoted commands | mangled on Windows — std re-quoted the whole argument before `cmd /C` | `raw_arg` passes the command verbatim, matching `subprocess(shell=True)` |
+
+Security posture is unchanged: authorization, risk classification, approval,
+command validation and audit still run in Python before the backend is reached;
+the Rust change adds no path around the gateway and no new dependency.
+
+| Evidence | Result |
+|---|---|
+| `cargo test -p openjarvis-tools shell` | **14 passed, 0 failed** — timeout bound and elapsed-time ceiling, repeated timeouts, parent-env isolation, passthrough allow/deny, invalid names, `read_capped` below/at/above the limit, UTF-8 boundary trimming |
+| `tests/tools/test_shell_exec.py` | **40 passed, 0 skipped** (was 22 passed / 4 skipped) |
+| `cargo clippy -p openjarvis-tools -p openjarvis-python --all-targets` | exit 0, no new warning |
+| `rustfmt --check` on both modified files | clean |
+
 ## Remaining gaps (measured 2026-11-22)
 
 | Item | Detail |
 |---|---|
 | BM25 `delete()`/`clear()` | **Closed 2026-11-22** — both are exposed by `PyBM25Memory` and covered by Rust and Python tests; the 4 `tests/memory/test_storage_suite.py` skips are gone. |
 | Optional backends | 9 skips in `tests/memory` for `faiss`, `colbert-ai` and `sentence-transformers` — unrelated to Rust. (`rank_bm25` is no longer relevant: BM25 runs in Rust.) |
-| Rust `shell_exec` surfaces | 4 skips in `tests/tools/test_shell_exec.py` name real gaps in the Rust shell tool: no timeout, no env isolation, no `env_passthrough`, no output truncation. Unrelated to the memory backend; still open. |
+| Rust `shell_exec` surfaces | **Closed 2026-11-22** — the Rust shell tool now enforces a bounded timeout that terminates the process tree, replaces the inherited environment with an allowlist, honours `env_passthrough` and truncates each output stream; the exit status crosses the boundary as structured data. The 4 skips in `tests/tools/test_shell_exec.py` are gone and 40 tests pass. See the shell section below. |
 | Platform skips | Symlink and POSIX-only installer/permission tests still skip on Windows; none mentions `openjarvis_rust`. |
 | Activation | The extension lives in the local `.venv` only. NICO is still **not installed and not activated**. |
 

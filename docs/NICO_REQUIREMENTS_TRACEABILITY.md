@@ -2,12 +2,15 @@
 
 Date: 2026-11-21
 Branch: `feature/nico-complete-remediation` (HEAD `37385ad`, committed locally, not pushed)
-State 2026-11-22: HEAD unchanged; the native `openjarvis_rust` extension was built
-into `.venv`, then its `BM25Memory.delete()`/`clear()` bindings were added and the
-`test_credentials.py` Windows DACL assertion replaced the POSIX-mode assertion
-(`tests/memory` 260 passed / 9 skipped, `tests/core` 328 passed / 2 skipped / 0
-failed, nine suites 5779 passed / 129 skipped). No push; NICO not installed and
-not activated.
+State 2026-11-22: the native `openjarvis_rust` extension was built into `.venv`,
+its `BM25Memory.delete()`/`clear()` bindings were added, the
+`test_credentials.py` Windows DACL assertion replaced the POSIX-mode assertion,
+and then the Rust `shell_exec` gaps were closed (timeout, environment isolation,
+`env_passthrough`, output truncation), audit pruning gained forced-order
+cross-process tests, and orphaned archive temporaries gained lease-based cleanup.
+Measured: `tests/memory` 260 passed / 9 skipped, `tests/core` 328 passed / 2
+skipped / 0 failed, nine suites 5810 passed / 126 skipped, `cargo test -p
+openjarvis-tools shell` 14 passed. No push; NICO not installed and not activated.
 
 ## Purpose
 

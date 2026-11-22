@@ -12,17 +12,51 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from openjarvis._rust_bridge import RUST_AVAILABLE
 from openjarvis.core import get_python_executable
-from openjarvis.tools.shell_exec import ShellExecTool
+from openjarvis.tools.shell_exec import _MAX_OUTPUT_BYTES, ShellExecTool
 
 
 def _rust_output(stdout: str = "", stderr: str = "", code: int = 0) -> str:
     """Build the Rust shell_exec output format."""
     return f"Exit code: {code}\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}"
+
+
+def _rust_payload(
+    stdout: str = "",
+    stderr: str = "",
+    code: int = 0,
+    *,
+    timed_out: bool = False,
+    truncated: bool = False,
+) -> dict:
+    """Build the structured reply the Rust backend returns.
+
+    The extension returns a mapping (content plus exit status and flags) so the
+    wrapper never re-parses human-readable text to learn what happened.
+    """
+    return {
+        "content": _rust_output(stdout, stderr, code),
+        "stdout": stdout,
+        "stderr": stderr,
+        "returncode": code,
+        "timed_out": timed_out,
+        "truncated": truncated,
+        "timeout_seconds": 30,
+    }
+
+
+def _python_command(script: str) -> str:
+    """Quote a Python one-liner for this platform's shell."""
+    executable = get_python_executable()
+    if os.name == "nt":
+        return subprocess.list2cmdline([executable, "-c", script])
+    return f"{shlex.quote(executable)} -c {shlex.quote(script)}"
 
 
 def _make_mock_rust(side_effect=None, return_value=None):
@@ -73,7 +107,7 @@ class TestShellExecTool:
 
     def test_simple_echo(self):
         mock_mod = _make_mock_rust(
-            return_value=_rust_output(stdout="hello\n"),
+            return_value=_rust_payload(stdout="hello\n"),
         )
         tool = ShellExecTool()
         with patch(
@@ -87,7 +121,7 @@ class TestShellExecTool:
 
     def test_capture_stderr(self):
         mock_mod = _make_mock_rust(
-            return_value=_rust_output(stderr="error_msg\n"),
+            return_value=_rust_payload(stderr="error_msg\n"),
         )
         tool = ShellExecTool()
         with patch(
@@ -98,21 +132,26 @@ class TestShellExecTool:
         assert "error_msg" in result.content
         assert "--- stderr ---" in result.content
 
-    @pytest.mark.skip(
-        reason="Rust backend has no timeout — Command::output() blocks",
-    )
     def test_timeout_exceeded(self):
-        tool = ShellExecTool()
-        result = tool.execute(command="sleep 60", timeout=1)
+        """A command that outlives its timeout is terminated, not awaited."""
+        started = time.monotonic()
+        result = ShellExecTool().execute(
+            command=_python_command("import time; time.sleep(30)"),
+            timeout=1,
+        )
+        elapsed = time.monotonic() - started
+
         assert result.success is False
         assert "timed out" in result.content
         assert result.metadata["returncode"] == -1
         assert result.metadata["timeout_used"] == 1
+        assert result.metadata["timed_out"] is True
+        assert elapsed < 20, f"the timeout did not terminate the command ({elapsed})"
 
     def test_timeout_capped_at_max(self):
-        """timeout param is still capped in Python; Rust ignores it."""
+        """The timeout is capped in Python before it reaches the backend."""
         mock_mod = _make_mock_rust(
-            return_value=_rust_output(stdout="ok\n"),
+            return_value=_rust_payload(stdout="ok\n"),
         )
         tool = ShellExecTool()
         with patch(
@@ -125,7 +164,7 @@ class TestShellExecTool:
 
     def test_working_dir(self, tmp_path):
         mock_mod = _make_mock_rust(
-            return_value=_rust_output(stdout=str(tmp_path) + "\n"),
+            return_value=_rust_payload(stdout=str(tmp_path) + "\n"),
         )
         tool = ShellExecTool()
         with patch(
@@ -151,40 +190,41 @@ class TestShellExecTool:
         assert result.success is False
         assert "not a directory" in result.content
 
-    @pytest.mark.skip(reason="Rust backend inherits parent env — no env isolation")
     def test_env_clearing(self):
         """Verify that arbitrary env vars are NOT passed through."""
         marker = "OPENJARVIS_TEST_SECRET_12345"
         os.environ[marker] = "leaked"
         try:
-            tool = ShellExecTool()
-            result = tool.execute(command=f"echo ${marker}")
-            assert result.success is True
-            assert "leaked" not in result.content
+            result = ShellExecTool().execute(
+                command=_python_command(
+                    f"import os; print(os.environ.get({marker!r}, '<unset>'))"
+                )
+            )
         finally:
             os.environ.pop(marker, None)
+        assert result.success is True, result.content
+        assert "leaked" not in result.content
+        assert "<unset>" in result.content
 
-    @pytest.mark.skip(
-        reason="Rust backend inherits parent env — no env_passthrough",
-    )
     def test_env_passthrough(self):
         """Verify that explicitly listed env vars ARE passed through."""
         marker = "OPENJARVIS_TEST_PASSTHROUGH_67890"
         os.environ[marker] = "allowed_value"
         try:
-            tool = ShellExecTool()
-            result = tool.execute(
-                command=f"echo ${marker}",
+            result = ShellExecTool().execute(
+                command=_python_command(
+                    f"import os; print(os.environ.get({marker!r}, '<unset>'))"
+                ),
                 env_passthrough=[marker],
             )
-            assert result.success is True
-            assert "allowed_value" in result.content
         finally:
             os.environ.pop(marker, None)
+        assert result.success is True, result.content
+        assert "allowed_value" in result.content
 
     def test_returncode_in_metadata(self):
         mock_mod = _make_mock_rust(
-            return_value=_rust_output(stdout="ok\n"),
+            return_value=_rust_payload(stdout="ok\n"),
         )
         tool = ShellExecTool()
         with patch(
@@ -196,12 +236,15 @@ class TestShellExecTool:
         assert result.metadata["returncode"] == 0
 
     def test_nonzero_returncode(self):
-        """Non-zero exit in Rust returns ToolResult::failure() but PyO3 binding
-        returns Ok(content).  The Python wrapper currently treats that as
-        success=True (it only sets success=False on exception).  The Rust
-        output still contains the exit code in the formatted string."""
+        """A non-zero exit is a failed call, not a successful one.
+
+        The mapping the backend returns carries the real exit status; the
+        wrapper used to report every Rust reply as success=True with
+        returncode 0, which made a failing command indistinguishable from a
+        successful one.
+        """
         mock_mod = _make_mock_rust(
-            return_value=_rust_output(code=42),
+            return_value=_rust_payload(code=42),
         )
         tool = ShellExecTool()
         with patch(
@@ -209,27 +252,24 @@ class TestShellExecTool:
             return_value=mock_mod,
         ):
             result = tool.execute(command="exit 42")
-        # PyO3 binding returns content for both success/failure ToolResults,
-        # so Python wrapper sets success=True and returncode=0.
-        assert result.success is True
+        assert result.success is False
+        assert result.metadata["returncode"] == 42
         assert "Exit code: 42" in result.content
 
-    @pytest.mark.skip(reason="Rust backend has no output truncation")
-    def test_max_output_truncation(self, tmp_path):
+    def test_max_output_truncation(self):
         """Stdout exceeding 100 KB is truncated."""
-        tool = ShellExecTool()
-        result = tool.execute(
-            command=(
-                f"{shlex.quote(get_python_executable())} -c \"print('A' * 200000)\""
-            ),
+        result = ShellExecTool().execute(
+            command=_python_command("import sys; sys.stdout.write('A' * 200_000)")
         )
+        assert result.success is True, result.content
         assert "truncated" in result.content
         assert len(result.content) < 200_000
+        assert result.metadata["truncated"] is True
 
     def test_no_output(self):
         """Rust always returns the format string even when stdout/stderr are empty."""
         mock_mod = _make_mock_rust(
-            return_value=_rust_output(),
+            return_value=_rust_payload(),
         )
         tool = ShellExecTool()
         with patch(
@@ -255,7 +295,7 @@ class TestShellExecTool:
 
     def test_default_timeout_metadata(self):
         mock_mod = _make_mock_rust(
-            return_value=_rust_output(stdout="ok\n"),
+            return_value=_rust_payload(stdout="ok\n"),
         )
         tool = ShellExecTool()
         with patch(
@@ -377,3 +417,120 @@ class TestSanitizedEnvWindowsKeys:
         assert payload["SystemRoot"] == os.environ["SystemRoot"]
         assert payload["LOCALAPPDATA"] == local_app_data
         assert payload["dns_ok"] is True
+
+
+class TestShellBackendContract:
+    """Execution semantics both backends must keep, exercised end to end.
+
+    These are the behaviours the four former skip guards said were missing: a
+    real timeout, environment isolation, ``env_passthrough`` and output
+    truncation. They run against whichever backend is installed, so the same
+    assertions hold for the Rust backend and for the Python fallback.
+    """
+
+    @pytest.mark.skipif(not RUST_AVAILABLE, reason="compiled extension not installed")
+    def test_the_rust_backend_serves_the_call(self):
+        """The parity claims below are only meaningful if Rust ran them."""
+        result = ShellExecTool().execute(command="echo rust-backend")
+        assert result.success is True, result.content
+        assert result.metadata["backend"] == "rust"
+        assert "rust-backend" in result.content
+
+    def test_output_exactly_at_the_limit_is_not_truncated(self):
+        result = ShellExecTool().execute(
+            command=_python_command(
+                f"import sys; sys.stdout.write('A' * {_MAX_OUTPUT_BYTES})"
+            )
+        )
+        assert result.success is True, result.content
+        assert "truncated" not in result.content
+        assert result.metadata["truncated"] is False
+        assert result.content.count("A") >= _MAX_OUTPUT_BYTES
+
+    def test_large_stdout_and_stderr_do_not_deadlock(self):
+        script = (
+            "import sys;"
+            "sys.stdout.write('O' * 150000); sys.stdout.flush();"
+            "sys.stderr.write('E' * 150000); sys.stderr.flush()"
+        )
+        started = time.monotonic()
+        result = ShellExecTool().execute(command=_python_command(script))
+        elapsed = time.monotonic() - started
+
+        assert elapsed < 60, f"simultaneous output streams stalled ({elapsed}s)"
+        assert "stdout truncated" in result.content
+        assert "stderr truncated" in result.content
+
+    def test_multibyte_output_is_truncated_at_a_character_boundary(self):
+        # Written as bytes so the child emits UTF-8 ("é" twice) regardless of
+        # the console codepage: 200,000 bytes, cut at 102,400.
+        result = ShellExecTool().execute(
+            command=_python_command(
+                "import sys; sys.stdout.buffer.write(bytes([0xC3, 0xA9]) * 100_000)"
+            )
+        )
+        assert result.success is True, result.content
+        assert "stdout truncated" in result.content
+        # A byte-count cut must not leave a replacement character behind.
+        assert "\ufffd" not in result.content
+
+    def test_a_disallowed_variable_is_not_passed_through(self):
+        marker = "OPENJARVIS_TEST_NOT_LISTED_24680"
+        os.environ[marker] = "not_allowed"
+        try:
+            result = ShellExecTool().execute(
+                command=_python_command(
+                    f"import os; print(os.environ.get({marker!r}, '<unset>'))"
+                ),
+                env_passthrough=[],
+            )
+        finally:
+            os.environ.pop(marker, None)
+        assert result.success is True, result.content
+        assert "not_allowed" not in result.content
+        assert "<unset>" in result.content
+
+    def test_an_empty_passthrough_list_is_accepted(self):
+        result = ShellExecTool().execute(command="echo ok", env_passthrough=[])
+        assert result.success is True, result.content
+
+    @pytest.mark.parametrize("name", ["", "1BAD", "WITH=EQ", "WITH-DASH", "SPACE NAME"])
+    def test_invalid_env_names_are_rejected(self, name):
+        result = ShellExecTool().execute(command="echo hi", env_passthrough=[name])
+        assert result.success is False
+        assert "not a valid" in result.content
+        if name:
+            assert name not in result.content
+
+    def test_passthrough_must_be_a_list(self):
+        result = ShellExecTool().execute(command="echo hi", env_passthrough="PATH")
+        assert result.success is False
+        assert "list" in result.content
+
+    def test_a_secret_passed_as_a_name_is_not_echoed(self):
+        """A caller that mistakes a value for a name must not leak it."""
+        result = ShellExecTool().execute(
+            command="echo hi", env_passthrough=["TOKEN=sup3r-s3cret-value"]
+        )
+        assert result.success is False
+        assert "sup3r-s3cret-value" not in result.content
+
+    def test_repeated_timeouts_leave_the_tool_usable(self):
+        tool = ShellExecTool()
+        for _ in range(2):
+            timed_out = tool.execute(
+                command=_python_command("import time; time.sleep(30)"), timeout=1
+            )
+            assert timed_out.success is False
+            assert "timed out" in timed_out.content
+
+        after = tool.execute(command="echo still-usable")
+        assert after.success is True, after.content
+        assert "still-usable" in after.content
+
+    def test_a_failing_command_reports_a_failure(self):
+        result = ShellExecTool().execute(
+            command=_python_command("import sys; sys.exit(3)")
+        )
+        assert result.success is False
+        assert result.metadata["returncode"] == 3

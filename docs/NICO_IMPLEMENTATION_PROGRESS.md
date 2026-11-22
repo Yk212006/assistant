@@ -199,3 +199,24 @@ on `feature/nico-complete-remediation`. It was **not pushed** to a remote, NICO
 was **not installed** and **not activated** (`local_only = true`, no startup
 entry created), and no external action was performed. "Committed locally" is
 the only state change; every capability status above is unchanged.
+
+### 2026-11-22 — shell execution parity, deterministic pruning, archive recovery
+
+Starting HEAD for this pass was `6564af8475c4b239ded2554c599086704b579577`
+(the BM25 binding + Windows DACL pass).
+
+| Area | Change |
+|---|---|
+| Rust `shell_exec` | bounded timeout with process-tree termination, `env_clear` plus the Python fallback's allowlist, validated `env_passthrough`, 100 KB per-stream truncation, and a structured PyO3 reply carrying the real exit status; on Windows the command now reaches `cmd /C` verbatim (`raw_arg`) instead of being re-quoted |
+| Why the four skips were real | the primary backend had none of those four behaviours and blocked inside `Command::output()`; the wrapper additionally reported `success=True` / `returncode=0` for every Rust reply, so a failing command looked successful |
+| Audit pruning determinism | one pruner publishes its archive and parks on an event until the other has committed its anchor, so the losing (`IntegrityError`) path runs on every attempt; both roles are parametrised instead of relying on a timed race |
+| Orphaned archive temporaries | each temporary holds an exclusive OS lease lock from before it is created until after publication; cleanup removes a temporary only after acquiring that lock (the OS releases it when a process dies) and runs at the start of every prune; unleased, locked, published, foreign and symlinked files are left alone |
+
+Measured: `cargo test -p openjarvis-tools shell` 14 passed;
+`tests/tools/test_shell_exec.py` 40 passed / 0 skipped (was 21 passed / 4 skipped);
+nine audited suites **5810 passed, 126 skipped, 5 deselected, 0 failed** in 20:36;
+`tests/core` 328 passed / 2 skipped; `tests/memory` 260 passed / 9 skipped;
+`ruff check` and `ruff format --check` clean; `cargo clippy` exit 0;
+`rustfmt --check` clean on both modified Rust files.
+
+NICO remains uninstalled and inactive, and nothing was pushed.

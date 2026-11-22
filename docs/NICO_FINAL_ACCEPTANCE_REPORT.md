@@ -21,14 +21,15 @@ Measured proof:
 1139 passed, 4 skipped in 134.55s
 ```
 
-The nine audited suites together: **5779 passed, 129 skipped, 5 deselected,
-0 failed** (2026-11-22, after the `openjarvis_rust` extension was built into
-`.venv` and its BM25 `delete()`/`clear()` bindings were added; see
-`NICO_RUST_BACKEND.md`). `tests/memory` is **260 passed, 9 skipped** and
-`tests/core` is **328 passed, 2 skipped, 0 failed**. The same-day 5755 passed /
-134 skipped result (taken before the BM25 bindings), the 5577 passed / 312
-skipped result from 2026-11-21 and the 2026-11-20 measurement below are kept as
-history.
+The nine audited suites together: **5810 passed, 126 skipped, 5 deselected,
+0 failed** (2026-11-22, after the Rust `shell_exec` parity fix, the deterministic
+pruning tests and the orphan-archive cleanup; see `NICO_RUST_BACKEND.md` and
+`NICO_TEST_REPORT.md`). `tests/memory` is **260 passed, 9 skipped** and
+`tests/core` is **328 passed, 2 skipped, 0 failed**. The earlier same-day 5779
+passed / 129 skipped result (after the BM25 bindings, with four Rust
+`shell_exec` skips still open), the same-day 5755 passed / 134 skipped result
+(before those bindings), the 5577 passed / 312 skipped result from 2026-11-21 and
+the 2026-11-20 measurement below are kept as history.
 
 `ruff check` and `ruff format --check` are clean across
 `nico/`, `tools/`, `cli/`, `security/` and `tests/nico`.
@@ -56,7 +57,9 @@ deleted, weakened or skipped.
 | RBAC roles, inheritance, revocation, lockdown, audit | **LIVE VERIFIED** (policy) / **PASS** (enforcement) | Real policy file read; 14 tests; gateway enforcement before approval |
 | Global push-to-talk hotkey (Ctrl+Alt+N) | **LIVE VERIFIED** (message path) | Real `RegisterHotKey` + posted `WM_HOTKEY` round trip, release and re-register; a chord owned elsewhere is reported, never silently downgraded; 12 tests. Not run: a physical key press starting a recording |
 | Semantic (embedding) memory recall | **LIVE VERIFIED** (local vectors) / **PASS** (Ollama client, stub-tested) | Real 384-d MiniLM vectors on CPU: paraphrase 0.549 vs unrelated 0.275, where lexical ties both at 0.250; this Ollama build serves no embeddings (501), so that client is stub-tested only; 31 tests |
-| Native Rust memory backend (`openjarvis_rust`) | **BUILT + TESTED (local)** | Rust 1.89.0 + MSVC 14.44 built the PyO3 extension into `.venv` (2026-11-22); 260 memory tests pass, 9 skip for optional third-party backends only; `BM25Memory.delete()`/`clear()` are exposed and covered; nine suites 5779 passed. Not a NICO activation |
+| Native Rust memory backend (`openjarvis_rust`) | **BUILT + TESTED (local)** | Rust 1.89.0 + MSVC 14.44 built the PyO3 extension into `.venv` (2026-11-22); 260 memory tests pass, 9 skip for optional third-party backends only; `BM25Memory.delete()`/`clear()` are exposed and covered; nine suites 5810 passed. Not a NICO activation |
+| Rust `shell_exec` execution parity | **PASS (local)** | Bounded 1-300 s timeout that terminates the process tree, allowlisted child environment, validated `env_passthrough`, 100 KB per-stream truncation and the real exit status across the PyO3 boundary; `cargo test -p openjarvis-tools shell` 14 passed, `tests/tools/test_shell_exec.py` 40 passed / 0 skipped (4 of them previously skipped). Authorization, approval and audit remain in the Python gateway before the backend is reached. Not exercised on POSIX or macOS in this pass |
+| Audit pruning determinism and crash recovery | **PASS (local)** | Forced winner/loser ordering across two OS processes for both roles (same prefix and overlapping prefixes), plus an OS-level lease that lets cleanup prove an abandoned archive temporary is dead: 6 deterministic pruning tests and 6 cleanup tests pass, 1 skips because this host cannot create symlinks. Not an independent review |
 | Credential file privacy (`credentials.toml`) | **PASS (platform-specific)** | POSIX: mode `0o600`. Windows: DACL rewritten to a single full-control ACE for the current user SID with no broad principals — verified by reading the ACL back, not inferred from mode bits; `tests/core` 328 passed, 2 skipped, 0 failed |
 | Multi-step task planning with dependencies, approvals and cancellation | **LIVE VERIFIED** (decomposition/execution) / **PASS** (checkpoint, cancel paths) | Real `qwen2.5:3b` decomposition of "calculate 12*12, then add 1" ran as two dependent `calculator` steps through the gateway: `144.0` → `145.0`; plan files and `--dry-run` verified; a plan naming an unavailable tool is refused before dispatch; 39 tests cover declined/absent checkpoints, mid-run cancel, retries and dependency failure. Not run live: a hand-declined checkpoint, Ctrl+C, agent steps |
 | Browser downloads and uploads | **PASS** | 9 new tests; download denied by default, upload fail-closed |

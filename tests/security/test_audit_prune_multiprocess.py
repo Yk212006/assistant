@@ -415,7 +415,10 @@ def test_a_process_that_dies_after_publishing_the_archive_is_recovered(
             0
         ]
     assert anchors == 0, "the crash recorded an anchor for a delete that never ran"
-    assert list(tmp_path.glob("*.tmp-*")) == []
+    # Publishing renamed the temporary archive away; only its now-unlocked
+    # lease is left behind, and the recovery prune below removes it.
+    stray = sorted(path.name for path in tmp_path.glob("*.tmp-*"))
+    assert all(name.endswith(".lock") for name in stray), stray
 
     # The next process must finish the interrupted prune, not refuse to start.
     audit = AuditLogger(db_path=db_path)
@@ -479,8 +482,11 @@ def test_a_process_that_dies_before_publishing_leaves_no_partial_archive(
             connection.execute("SELECT COUNT(*) FROM audit_retention").fetchone()[0]
             == 0
         )
+    # The crash leaves the temporary archive and the lease that proved it was
+    # live; no file may carry the archive's real name.
     leftovers = sorted(path.name for path in tmp_path.glob("*.tmp-*"))
-    assert len(leftovers) <= 1, f"unexpected temporary archives: {leftovers}"
+    assert len(leftovers) == 2, f"unexpected temporary archives: {leftovers}"
+    assert sum(1 for name in leftovers if name.endswith(".lock")) == 1
 
     audit = AuditLogger(db_path=db_path)
     try:
@@ -495,9 +501,9 @@ def test_a_process_that_dies_before_publishing_leaves_no_partial_archive(
     published = sorted(tmp_path.glob("audit.archive-*.db"))
     assert len(published) == 1, "the retry did not publish exactly one archive"
     assert _verify_archive_chain(published[0]) == [1, 2, 3, 4]
-    # The crashed attempt's temporary file is orphaned, but the retry must not
-    # add another one and no partial file may carry the archive name.
-    assert sorted(path.name for path in tmp_path.glob("*.tmp-*")) == leftovers
+    # The retry's recovery pass removes the orphan the crash left behind and
+    # creates nothing of its own; no partial file carries the archive name.
+    assert sorted(path.name for path in tmp_path.glob("*.tmp-*")) == []
 
 
 def test_a_prune_waits_for_another_process_to_release_the_database(

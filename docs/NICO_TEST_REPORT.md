@@ -4,7 +4,65 @@ Date: 2026-11-20
 Branch: `feature/nico-complete-remediation`
 Host: Windows 11, `.venv` Python 3.11.9
 
-## Measured result — 2026-11-22, after the BM25 bindings and the Windows permission fix (current)
+## Measured result — 2026-11-22, shell parity, deterministic pruning and archive recovery (current)
+
+This pass closed the four Rust `shell_exec` implementation gaps, replaced the
+timed cross-process prune race with forced-order tests, and added recovery for
+archive temporaries abandoned by a hard crash.
+
+```
+./.venv/Scripts/python.exe -m pytest tests/nico tests/security tests/channels tests/scheduler tests/tools tests/cli tests/memory tests/connectors tests/install -q -rs -p no:cacheprovider -m "not live and not cloud and not hub"
+5810 passed, 126 skipped, 5 deselected, 0 failed in 1236.22s (0:20:36)
+```
+
+```
+./.venv/Scripts/python.exe -m pytest tests/memory -q -rs -p no:cacheprovider
+260 passed, 9 skipped in 15.24s
+
+./.venv/Scripts/python.exe -m pytest tests/core -q -rs -p no:cacheprovider
+328 passed, 2 skipped, 0 failed in 30.45s
+
+./.venv/Scripts/ruff.exe check src/ tests/           # All checks passed!
+./.venv/Scripts/ruff.exe format --check src/ tests/  # 1579 files already formatted
+```
+
+| Scope | Result | Note |
+|---|---|---|
+| Nine audited suites | **5810 passed, 126 skipped, 5 deselected, 0 failed** | was 5779 / 129 |
+| `tests/tools/test_shell_exec.py` | **40 passed, 0 skipped** | was 21 passed / 4 skipped |
+| `cargo test -p openjarvis-tools shell` | **14 passed, 0 failed** | new Rust coverage |
+| `tests/security/test_audit_prune_deterministic.py` | **6 passed** | new |
+| `tests/security/test_audit_orphan_cleanup.py` | **6 passed, 1 skipped** | new; the skip is a host that cannot create symlinks |
+| `tests/security/test_audit_prune_multiprocess.py` | 4 passed | unchanged, re-measured |
+| `tests/nico/test_maintenance.py` | 13 passed | unchanged |
+| `tests/core` | 328 passed, 2 skipped, 0 failed | unchanged |
+| `tests/memory` | 260 passed, 9 skipped | unchanged |
+
+The 126 skips break down as: **51** symlink-privilege skips (46 "filesystem does
+not permit creating symlinks", 2 needing Developer Mode, 1 new orphan-cleanup
+symlink case, 1 "symlink permission semantics differ on Windows", 1 directory
+symlink); **44** POSIX-only installer/shell/file-semantics skips on Windows (27
+quickstart, 9 uninstall shell script, 3 POSIX file modes, 3 "Unix permission bits
+are not checked on Windows", 1 `os.setsid`, 1 bash-writer); **10** Ollama
+`nomic-embed-text` checks (9 need the model, 1 returns HTTP 500); **9** optional
+memory backends (`faiss`, `colbert-ai`, `colbert`, `sentence-transformers`); **6**
+"native Windows uses the PowerShell installer"; **2** knowledge-store checks with
+no indexed data; **4** others (in-memory WebChat, Gmail credentials, missing
+`textual`, Linux procfs). Sum: 126.
+
+**No Rust `shell_exec` skip remains.** The four former skips now pass against the
+rebuilt extension, and `shell_exec` does not appear in the `-rs` summary of this
+run. Against 129 skips: those four are gone and one was added (the orphan-cleanup
+symlink test, which cannot run where symlinks cannot be created).
+
+Passed went from 5779 to 5810 (+31): +19 in `tests/tools/test_shell_exec.py`
+(4 previously skipped plus 15 new), +6 deterministic pruning, +6 orphan cleanup.
+
+History, kept as measured: 5779 / 129 (same day, after the BM25 bindings and the
+Windows DACL assertion), 5755 / 134 (same day, before them), 5577 / 312
+(2026-11-21).
+
+## Measured result — 2026-11-22, after the BM25 bindings and the Windows permission fix (superseded)
 
 The PyO3 `BM25Memory` `delete()`/`clear()` gap and the Windows credential
 permissions test were both closed in this pass; details are in
@@ -50,7 +108,8 @@ The 4 remaining Rust-related skips are a different surface and were not touched:
 `tests/tools/test_shell_exec.py` skips four cases because the Rust shell tool has
 no timeout, no environment isolation, no `env_passthrough` and no output
 truncation. They are genuine implementation gaps, documented as follow-up work,
-not memory-backend gaps.
+not memory-backend gaps. **(Superseded later the same day: all four were closed
+and now pass — see the current section above.)**
 
 ### Credential file permissions (Windows)
 

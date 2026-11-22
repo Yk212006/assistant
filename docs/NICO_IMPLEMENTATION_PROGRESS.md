@@ -2,7 +2,8 @@
 
 Date: 2026-11-20
 Branch: `feature/nico-complete-remediation`
-Commit: `06a727c` plus the uncommitted completion pass (nothing pushed)
+Commit: `37385ad` (completion pass committed locally; **not pushed**, not installed,
+not activated)
 
 Status vocabulary is the one required by the assignment: **PASS**,
 **LIVE VERIFIED**, **ACCOUNT REQUIRED**, **HARDWARE REQUIRED**, **PARTIAL**,
@@ -140,21 +141,61 @@ fixed the ones that were real and locally provable.
 | Voice session loop untested | **Fixed (injected audio)** | `tests/nico/test_voice_session.py`; a real microphone is still unverified |
 | Enablement disagreement (D1) | **Fixed** | one `effective_enabled`/`profile_state` predicate feeds health and `install status` |
 | Missing tool risk tiers (D5) | **Fixed** | 140 tools, 0 missing from `TOOL_RISK` |
-| Rust extension (D8) | **Blocked** | no Rust toolchain; owner must build `openjarvis_rust` |
+| Rust extension (D8) | **Done (2026-11-22)** | Rust 1.89.0 + MSVC 14.44.35207 + Windows SDK 10.0.26100 built `openjarvis_rust` into `.venv` via `maturin develop`; `RUST_AVAILABLE` is `True`; `tests/memory` 236 passed / 14 skipped |
 | Prune retry after a failure | **Fixed** | 300 s retry window instead of waiting a day; interrupted archive reused; 3 new tests |
 | Duplicate authorization history on retry | **Fixed** | unique index ignores the attempt timestamp; 1 new test |
+| Cross-process audit pruning | **Fixed** | a racing pruner now reports "already archived by another process" instead of failing on the unique anchor, and a simultaneous rename of the same archive is accepted; `tests/security/test_audit_prune_multiprocess.py` (4 tests, 10 races per run, crash and lock recovery) |
 | Roadmap vs progress numbering (D11) | **Resolved (cross-reference)** | § Phase cross-reference maps `P00`–`P15` to `S00`–`S19` without renumbering history; capability IDs in `NICO_REQUIREMENTS_TRACEABILITY.md` |
 
 Measured after this pass:
 
 ```
 tests/nico                                                  1139 passed, 4 skipped
-tests/channels tests/scheduler tests/tools tests/security    2831 passed, 169 skipped
+tests/channels tests/scheduler tests/tools tests/security    2835 passed, 169 skipped
 tests/cli                                                    809 passed, 23 skipped
 tests/memory tests/connectors tests/install                   794 passed, 116 skipped, 5 deselected
 
-nine audited suites combined: 5573 passed, 312 skipped, 5 deselected, 0 failed
+nine audited suites combined: 5577 passed, 312 skipped, 5 deselected, 0 failed
 ```
 
-Nothing was committed or pushed, NICO remains disabled (`local_only = true`,
-no startup entry created), and no external action was performed.
+Measured after the native backend build (2026-11-22, same `37385ad` HEAD plus the
+uncommitted completion-pass edits; Rust 1.89.0 + MSVC 14.44):
+
+```
+tests/memory                                                 236 passed, 14 skipped
+tests/nico tests/security tests/channels tests/scheduler
+tests/tools tests/cli tests/memory tests/connectors tests/install
+                                                             5755 passed, 134 skipped, 5 deselected, 0 failed (12:39)
+```
+
+The 134 skips are 50 symlink, 49 Windows-platform installer/shell/permission,
+10 optional memory backends, 10 Ollama, 4 BM25 binding gaps, and 5 other
+dependency-gated cases. No skip mentions `openjarvis_rust` any more.
+
+Measured after closing the BM25 PyO3 gap and the Windows credential-permission
+test (2026-11-22, same `37385ad` HEAD plus the working-tree edits):
+
+```
+tests/memory                                                 260 passed, 9 skipped
+tests/core                                                   328 passed, 2 skipped, 0 failed
+tests/nico tests/security tests/channels tests/scheduler
+tests/tools tests/cli tests/memory tests/connectors tests/install
+                                                             5779 passed, 129 skipped, 5 deselected, 0 failed (13:49)
+```
+
+`PyBM25Memory` now exposes `delete()` and `clear()` with the core crate's
+semantics, so the 4 `tests/memory/test_storage_suite.py` `[bm25]`/`[hybrid]`
+skips are gone, and a stale `importorskip("rank_bm25")` no longer hides the 20
+tests in `tests/memory/test_bm25.py`. The 129 remaining skips are 50 symlink, 50
+Windows platform/installer/permission, 10 Ollama, 9 optional memory backends, 6
+PowerShell-installer choices, and 4 real Rust `shell_exec` surface gaps (no
+timeout, no env isolation, no `env_passthrough`, no output truncation).
+`tests/core/test_credentials.py::test_file_permissions` now asserts the real
+Windows DACL instead of POSIX mode bits, so that pre-existing failure is fixed
+rather than skipped.
+
+The completion pass is committed locally as `37385ad6e61b574ebc7346a11388f4f552d1894e`
+on `feature/nico-complete-remediation`. It was **not pushed** to a remote, NICO
+was **not installed** and **not activated** (`local_only = true`, no startup
+entry created), and no external action was performed. "Committed locally" is
+the only state change; every capability status above is unchanged.

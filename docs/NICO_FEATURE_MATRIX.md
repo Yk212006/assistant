@@ -62,13 +62,13 @@ an external account or hardware.
 | Cloud model providers | **PARTIAL** (existing, off by default) | `local_only=true`; untested here by design |
 
 Totals for this branch: `tests/nico` **1139 passed, 4 skipped**; the nine
-audited suites **5573 passed, 312 skipped, 5 deselected, 0 failed**; `ruff check`
-and `ruff format --check` clean (`1576 files already formatted`).
+audited suites **5577 passed, 312 skipped, 5 deselected, 0 failed**; `ruff check`
+and `ruff format --check` clean (`1577 files already formatted`).
 
 ### Completion pass addendum (2026-11-21)
 
-Measured on this working tree (`06a727c` plus uncommitted changes) after the
-findings in `NICO_FULL_AUDIT.md`:
+Measured after the findings in `NICO_FULL_AUDIT.md`, on the tree committed
+locally as `37385ad` (not pushed):
 
 | Finding | Status | Evidence |
 |---|---|---|
@@ -85,7 +85,18 @@ findings in `NICO_FULL_AUDIT.md`:
 | Prune failure, retry and interrupted-run recovery | **Done** | deterministic archive name reused after a crash, unique anchor index, 300 s retry after an error, archive written to a temp file and replaced atomically; `test_an_archive_left_by_an_interrupted_prune_is_reused`, `test_a_failed_archive_write_keeps_every_row`, `test_scheduler_retries_a_failed_prune_within_the_day` |
 | Concurrent pruning safety | **Done** | one `audit_retention` anchor per prefix (unique index), chain re-verified, `test_concurrent_prunes_record_one_anchor` (5/5 stable) |
 | Authorization history deduplicated across retries | **Done** | unique index ignores `created_at`; repeated verdicts keep one history row while the notification row tracks the latest timestamp |
-| Rust extension memory backend | **Blocked (owner)** | no Rust toolchain on this host; affected tests skip with a build-instruction reason |
+| Rust extension memory backend | **Done (2026-11-22)** | Rust 1.89.0 + MSVC 14.44.35207 + Windows SDK 10.0.26100; `maturin develop` installed `openjarvis_rust-0.1.0-cp311-cp311-win_amd64.whl` into `.venv`; `RUST_AVAILABLE` is `True` |
+
+### Rust backend build addendum (2026-11-22)
+
+| Item | Status | Evidence |
+|---|---|---|
+| `openjarvis_rust` native extension | **Built and verified (local)** | Rust 1.89.0, MSVC 14.44.35207, Windows SDK 10.0.26100; `maturin develop` produced `openjarvis_rust-0.1.0-cp311-cp311-win_amd64.whl` and installed it editable into `.venv`; `openjarvis._rust_bridge.RUST_AVAILABLE` is `True` |
+| Memory test suite | **260 passed, 9 skipped** | up from 179 passed / 71 skipped; the 9 remaining are optional third-party backends (`faiss`, `colbert-ai`, `sentence-transformers`). The same-day 236 / 14 measurement was taken before the BM25 PyO3 gap was closed |
+| Nine audited suites | **5779 passed, 129 skipped, 5 deselected, 0 failed** | measured 2026-11-22 after the BM25 and Windows-permission pass; supersedes the same-day 5755 / 134 and the 5577 / 312 line above |
+| BM25 `delete()`/`clear()` | **Done (2026-11-22)** | exposed on the PyO3 `BM25Memory` with the core crate's exact semantics (delete → `True`/`False` for existing/absent ids; clear → count 0, recomputed term statistics); 7 Rust BM25 tests and 20 Python BM25 tests pass; the 4 `tests/memory/test_storage_suite.py` skips are removed |
+| Credential file privacy on Windows | **Done (2026-11-22)** | `tests/core/test_credentials.py` asserts POSIX `0o600` on POSIX and the real DACL on Windows — one full-control ACE for the current user SID, no broad principals; a `.corrupt-*` backup is restricted through the same ACL path |
+| NICO activation | **Still not installed or activated** | the extension is a local `.venv` memory backend only |
 
 ## Verified NICO capabilities
 

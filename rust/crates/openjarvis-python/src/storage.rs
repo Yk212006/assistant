@@ -132,6 +132,20 @@ impl PyBM25Memory {
             .count()
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
+
+    /// Delete a document by id; returns whether it existed.
+    fn delete(&self, doc_id: &str) -> PyResult<bool> {
+        self.inner
+            .delete(doc_id)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
+    }
+
+    /// Drop every indexed document and its term statistics.
+    fn clear(&self) -> PyResult<()> {
+        self.inner
+            .clear()
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
+    }
 }
 
 #[pyclass(name = "FAISSMemory")]

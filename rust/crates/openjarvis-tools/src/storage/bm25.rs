@@ -193,4 +193,64 @@ mod tests {
         let results = mem.retrieve("anything", 5).unwrap();
         assert!(results.is_empty());
     }
+
+    #[test]
+    fn test_bm25_delete_existing() {
+        let mem = BM25Memory::default();
+        let doc_id = mem.store("Rust is fast", "doc1", None).unwrap();
+        assert_eq!(mem.count().unwrap(), 1);
+
+        assert!(mem.delete(&doc_id).unwrap());
+        assert_eq!(mem.count().unwrap(), 0);
+        assert!(mem.retrieve("Rust", 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_bm25_delete_unknown_returns_false() {
+        let mem = BM25Memory::default();
+        mem.store("Rust is fast", "doc1", None).unwrap();
+
+        assert!(!mem.delete("missing-id").unwrap());
+        assert_eq!(mem.count().unwrap(), 1);
+    }
+
+    #[test]
+    fn test_bm25_delete_keeps_other_documents() {
+        let mem = BM25Memory::default();
+        let keep = mem.store("Python is easy", "keep.md", None).unwrap();
+        let drop = mem.store("Rust is fast", "drop.md", None).unwrap();
+
+        assert!(mem.delete(&drop).unwrap());
+        let results = mem.retrieve("Python", 5).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].source, "keep.md");
+        assert!(mem.delete(&keep).unwrap());
+        assert_eq!(mem.count().unwrap(), 0);
+    }
+
+    #[test]
+    fn test_bm25_clear_resets_index_and_allows_reuse() {
+        let mem = BM25Memory::default();
+        mem.store("first document", "a", None).unwrap();
+        mem.store("second document", "b", None).unwrap();
+
+        mem.clear().unwrap();
+        assert_eq!(mem.count().unwrap(), 0);
+        assert!(mem.retrieve("document", 5).unwrap().is_empty());
+
+        // Term statistics must be rebuilt from scratch, not carried over.
+        mem.store("brand new content", "c", None).unwrap();
+        assert_eq!(mem.count().unwrap(), 1);
+        let results = mem.retrieve("brand new", 5).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].source, "c");
+    }
+
+    #[test]
+    fn test_bm25_clear_on_empty_index_is_idempotent() {
+        let mem = BM25Memory::default();
+        mem.clear().unwrap();
+        mem.clear().unwrap();
+        assert_eq!(mem.count().unwrap(), 0);
+    }
 }

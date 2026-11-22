@@ -335,7 +335,9 @@ class AuditLogger:
         Retention is never implicit: a non-positive window does nothing, the
         chain is verified first, and rows are copied to an archive database
         before any delete. The recorded anchor keeps :meth:`verify_chain`
-        meaningful for the surviving rows.
+        meaningful for the surviving rows. Two processes may race the same
+        prefix; the unique anchor decides the winner and the loser reports the
+        prefix as already archived instead of failing.
         """
         import time as _time
 
@@ -439,21 +441,57 @@ class AuditLogger:
                 try:
                     _os.replace(temporary, target)
                 except OSError:
-                    temporary.unlink(missing_ok=True)
-                    raise
+                    # Windows refuses a simultaneous rename onto the same
+                    # destination (ERROR_ACCESS_DENIED). Two pruners write the
+                    # same rows under the same deterministic name, so wait
+                    # briefly for the other one to publish and then accept its
+                    # archive as ours. Any other failure still raises.
+                    for _ in range(20):
+                        if self._archive_has_row(target, through_id, through_hash):
+                            break
+                        _time.sleep(0.05)
+                    else:
+                        temporary.unlink(missing_ok=True)
+                        raise
+                temporary.unlink(missing_ok=True)
 
-            self._conn.execute(
-                "INSERT INTO audit_retention (archived_through_id,"
-                " archived_through_hash, archived_at, rows_archived, archive_path)"
-                " VALUES (?, ?, ?, ?, ?)",
-                (through_id, through_hash, _time.time(), len(rows), str(target)),
-            )
-            self._conn.execute(
-                "DELETE FROM security_events WHERE id <= ?", (through_id,)
-            )
-            self._conn.commit()
+            try:
+                self._conn.execute(
+                    "INSERT INTO audit_retention (archived_through_id,"
+                    " archived_through_hash, archived_at, rows_archived, archive_path)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    (through_id, through_hash, _time.time(), len(rows), str(target)),
+                )
+                self._conn.execute(
+                    "DELETE FROM security_events WHERE id <= ?", (through_id,)
+                )
+                self._conn.commit()
+            except sqlite3.IntegrityError:
+                # Another pruner recorded this exact prefix between our read and
+                # our insert. The unique index on archived_through_id decides
+                # the winner; dropping our transaction leaves that anchor as the
+                # single record and the log exactly as it should be. Reporting
+                # the prefix as already archived keeps a benign race from
+                # looking like a failed prune.
+                self._conn.rollback()
+                if not self._prefix_is_archived(through_id, through_hash):
+                    raise
+                plan["deleted"] = 0
+                plan["archive_path"] = str(target)
+                plan["reason"] = "already archived by another process"
+                return plan
             plan["archive_path"] = str(target)
             return plan
+
+    @_db_locked
+    def _prefix_is_archived(self, through_id: int, through_hash: str) -> bool:
+        """Return whether this exact prefix already has a retention anchor."""
+        row = self._conn.execute(
+            "SELECT archived_through_hash FROM audit_retention"
+            " WHERE archived_through_id = ?",
+            (through_id,),
+        ).fetchone()
+        return row is not None and str(row[0] or "") == str(through_hash or "")
 
     def _default_archive_path(
         self, through_id: int = 0, through_hash: str = ""

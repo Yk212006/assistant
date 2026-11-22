@@ -1,6 +1,9 @@
 """Tests for credential persistence module."""
 
 import os
+import shutil
+import stat
+import subprocess
 
 import pytest
 
@@ -11,6 +14,12 @@ from openjarvis.core.credentials import (
     inject_credentials,
     load_credentials,
     save_credential,
+)
+from openjarvis.security.file_utils import (
+    _BROAD_WINDOWS_SIDS,
+    acl_is_private,
+    windows_acl_sids,
+    windows_current_user_sid,
 )
 
 _CREDENTIAL_ENV_KEYS = frozenset(
@@ -144,9 +153,114 @@ def test_get_status_missing():
 
 
 def test_file_permissions(cred_path):
+    """The credential file must be accessible to its owner only.
+
+    POSIX expresses that as mode ``0o600``. Windows has no owner-only mode
+    bits — ``os.chmod`` there only toggles the read-only attribute, so a file
+    "secured" that way stays readable by every account. The guarantee on
+    Windows is a DACL that names the current user and excludes the broad
+    well-known principals (Everyone, Users, Authenticated Users, Guests).
+
+    Both branches assert against the real, platform-specific enforcement. If
+    the DACL cannot be read, this fails rather than passing or skipping: an
+    unverifiable credential file is not a private credential file.
+    """
     save_credential("web_search", "TAVILY_API_KEY", "tvly-x", path=cred_path)
-    mode = oct(cred_path.stat().st_mode & 0o777)
-    assert mode == "0o600"
+
+    if os.name != "nt":
+        assert stat.S_IMODE(cred_path.stat().st_mode) == 0o600
+        return
+
+    sids = windows_acl_sids(cred_path)
+    assert sids is not None, "could not read the credential DACL to verify privacy"
+    broad = sids & _BROAD_WINDOWS_SIDS
+    assert not broad, f"broad principals still hold access to credentials: {broad}"
+    assert windows_current_user_sid() in sids
+
+
+def test_permissions_survive_rewrite(cred_path):
+    """Replacing the file for a second key must not loosen its protection."""
+    save_credential("web_search", "TAVILY_API_KEY", "tvly-first", path=cred_path)
+    save_credential("web_search", "YOUDOTCOM_API_KEY", "ydc-second", path=cred_path)
+
+    assert acl_is_private(cred_path)
+    if os.name != "nt":
+        assert stat.S_IMODE(cred_path.stat().st_mode) == 0o600
+
+
+def test_existing_loose_file_is_corrected(cred_path):
+    """A pre-existing world-readable credential file is rewritten privately."""
+    cred_path.write_text('[web_search]\nTAVILY_API_KEY = "old"\n', encoding="utf-8")
+    os.chmod(cred_path, 0o644)
+
+    save_credential("web_search", "TAVILY_API_KEY", "tvly-new", path=cred_path)
+
+    assert acl_is_private(cred_path)
+    if os.name != "nt":
+        assert stat.S_IMODE(cred_path.stat().st_mode) == 0o600
+
+
+def test_errors_do_not_echo_credential_values(cred_path):
+    """Rejected saves must not leak the secret into the exception text."""
+    secret = "tvly-value-that-must-not-be-logged"
+
+    with pytest.raises(ValueError) as excinfo:
+        save_credential("web_search", "BOGUS_KEY", secret, path=cred_path)
+    assert secret not in str(excinfo.value)
+
+    with pytest.raises(ValueError) as excinfo:
+        save_credential("web_search", "TAVILY_API_KEY", "   ", path=cred_path)
+    assert secret not in str(excinfo.value)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows DACL semantics")
+class TestWindowsCredentialAcl:
+    """Windows privacy is enforced through the DACL, so verify the DACL."""
+
+    def test_created_file_grants_only_current_user(self, cred_path):
+        save_credential("web_search", "TAVILY_API_KEY", "tvly-x", path=cred_path)
+
+        sids = windows_acl_sids(cred_path)
+        assert sids is not None
+        current = windows_current_user_sid()
+        assert current is not None
+        assert sids == {current}
+
+    def test_broader_existing_acl_is_corrected(self, cred_path):
+        """A file whose DACL grants Everyone is rewritten owner-only."""
+        icacls = shutil.which("icacls")
+        assert icacls is not None, "icacls is required to construct the broad ACL"
+        cred_path.write_text("", encoding="utf-8")
+        subprocess.run(
+            [icacls, str(cred_path), "/grant", "*S-1-1-0:F"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        sids = windows_acl_sids(cred_path)
+        assert sids is not None
+        assert sids & _BROAD_WINDOWS_SIDS, "fixture should start out broad"
+
+        save_credential("web_search", "TAVILY_API_KEY", "tvly-x", path=cred_path)
+
+        sids = windows_acl_sids(cred_path)
+        assert sids is not None
+        assert not (sids & _BROAD_WINDOWS_SIDS)
+
+    def test_malformed_backup_stays_private(self, cred_path):
+        """The .corrupt-* backup holds the same secrets as the original."""
+        cred_path.write_text(
+            '[email]\nEMAIL_PASSWORD = "unterminated\n', encoding="utf-8"
+        )
+
+        assert load_credentials(path=cred_path) == {}
+
+        backups = list(cred_path.parent.glob("credentials.toml.corrupt-*"))
+        assert len(backups) == 1
+        backup_sids = windows_acl_sids(backups[0])
+        assert backup_sids is not None
+        assert not (backup_sids & _BROAD_WINDOWS_SIDS)
 
 
 def test_inject_credentials_restores_saved_value(cred_path):

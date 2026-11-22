@@ -1,7 +1,13 @@
 # NICO Requirements Traceability
 
 Date: 2026-11-21
-Branch: `feature/nico-complete-remediation` (HEAD `06a727c`, local changes uncommitted)
+Branch: `feature/nico-complete-remediation` (HEAD `37385ad`, committed locally, not pushed)
+State 2026-11-22: HEAD unchanged; the native `openjarvis_rust` extension was built
+into `.venv`, then its `BM25Memory.delete()`/`clear()` bindings were added and the
+`test_credentials.py` Windows DACL assertion replaced the POSIX-mode assertion
+(`tests/memory` 260 passed / 9 skipped, `tests/core` 328 passed / 2 skipped / 0
+failed, nine suites 5779 passed / 129 skipped). No push; NICO not installed and
+not activated.
 
 ## Purpose
 
@@ -50,7 +56,7 @@ inventory used for progress percentages.
 | NICO-C02 | Permission gateway and approvals | P02 | S15 | gateway and bypass rows | TESTED |
 | NICO-C03 | RBAC roles and enforcement | P02 | S15 | RBAC rows | TESTED |
 | NICO-C04 | Audit chain and retention | P02 | S15 | audit rows + retention tests | ACCEPTED (local) |
-| NICO-C05 | Memory (short/long/semantic/backup) | P03 | S03 | memory rows | BLOCKED (Rust backend) |
+| NICO-C05 | Memory (short/long/semantic/backup) | P03 | S03 | memory rows | TESTED (native backend built 2026-11-22; BM25 `delete()`/`clear()` exposed and tested the same day) |
 | NICO-C06 | Voice (wake word, PTT, TTS, barge-in) | P04 | S04 | voice rows | TESTED; live mic UNVERIFIED |
 | NICO-C07 | Local model lifecycle and Ollama | P05 | S01 | model rows | INTEGRATION VERIFIED (prior) |
 | NICO-C08 | Windows desktop automation | P06 | S05 | desktop rows | TESTED; live prior |

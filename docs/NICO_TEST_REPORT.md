@@ -4,7 +4,137 @@ Date: 2026-11-20
 Branch: `feature/nico-complete-remediation`
 Host: Windows 11, `.venv` Python 3.11.9
 
-## Measured result — 2026-11-21 (current)
+## Measured result — 2026-11-22, after the BM25 bindings and the Windows permission fix (current)
+
+The PyO3 `BM25Memory` `delete()`/`clear()` gap and the Windows credential
+permissions test were both closed in this pass; details are in
+`NICO_RUST_BACKEND.md` and in the credentials section below.
+
+```
+./.venv/Scripts/python.exe -m pytest tests/nico tests/security tests/channels tests/scheduler tests/tools tests/cli tests/memory tests/connectors tests/install -q -rs -p no:cacheprovider -m "not live and not cloud and not hub"
+5779 passed, 129 skipped, 5 deselected, 0 failed in 829.86s (0:13:49)
+```
+
+```
+./.venv/Scripts/python.exe -m pytest tests/memory -q -rs -p no:cacheprovider
+260 passed, 9 skipped in 8.69s
+
+./.venv/Scripts/python.exe -m pytest tests/core -q -rs -p no:cacheprovider
+328 passed, 2 skipped in 26.24s
+```
+
+```
+./.venv/Scripts/ruff.exe check src/ tests/           # All checks passed!
+./.venv/Scripts/ruff.exe format --check src/ tests/  # 1577 files already formatted
+```
+
+The 129 skips break down as: **50** symlink-privilege skips; **44** POSIX-only
+installer/shell/file-semantics skips on Windows (27 quickstart, 9 uninstall shell
+script, 3 POSIX file modes, 3 "Unix permission bits are not checked on Windows",
+1 `os.setsid`, 1 bash-writer); **10** Ollama `nomic-embed-text` checks; **9**
+optional memory backends (`faiss`, `colbert-ai`, `sentence-transformers`); **6**
+"native Windows uses the PowerShell installer"; **4** real Rust `shell_exec`
+surface gaps (no timeout, no env isolation, no `env_passthrough`, no output
+truncation); **2** knowledge-store checks with no indexed data; **1** each for
+in-memory WebChat, Gmail credentials, the missing `textual` package and Linux
+procfs start times. Sum: 129.
+
+**No skip is a Rust build, import or memory-binding skip.** Against the earlier
+134, five skips disappeared and 24 tests started passing: the 4
+`tests/memory/test_storage_suite.py` `[bm25]`/`[hybrid]` delete/clear
+parametrizations, plus the 20 tests in `tests/memory/test_bm25.py` that a stale
+module-level `importorskip("rank_bm25")` had been hiding (12 pre-existing, 8
+added here).
+
+The 4 remaining Rust-related skips are a different surface and were not touched:
+`tests/tools/test_shell_exec.py` skips four cases because the Rust shell tool has
+no timeout, no environment isolation, no `env_passthrough` and no output
+truncation. They are genuine implementation gaps, documented as follow-up work,
+not memory-backend gaps.
+
+### Credential file permissions (Windows)
+
+`tests/core/test_credentials.py::test_file_permissions` previously failed with
+`assert '0o666' == '0o600'`. The cause is not a weak implementation: the test
+asserted POSIX mode bits on a platform that has none. `os.chmod` on Windows only
+toggles the read-only attribute, so `0o600` is not expressible as a mode; the
+application's real guarantee there is a DACL. `openjarvis.security.file_utils`
+already rewrote that DACL with `icacls` (`/inheritance:r /grant:r *<current-user-SID>:F`),
+so the file was private while its mode bits still read `0o666`.
+
+The test now asserts the platform's actual guarantee, and no security property
+was relaxed:
+
+| Platform | Assertion |
+|---|---|
+| POSIX | `stat.S_IMODE(st_mode) == 0o600` |
+| Windows | the DACL read back with `Get-Acl` contains **no** broad well-known principal (`S-1-1-0`, `S-1-5-32-545`, `S-1-5-11`, `S-1-5-32-546`) and **does** contain the current user's SID. If the DACL cannot be read the test fails — it never skips |
+
+Measured DACL for a credential file written by `save_credential` on this host:
+
+```
+posix-mode-bits (oct): 0o666
+current SID:            S-1-5-21-1764562339-3338156724-1731266570-1001
+DACL SIDs:             ['S-1-5-21-1764562339-3338156724-1731266570-1001']
+broad SIDs present:     []
+acl_is_private:         True
+icacls:                 ...\credentials.toml YATINKUMAR\yatin:(F)
+```
+
+New coverage in `tests/core/test_credentials.py`: permissions survive a second
+`save_credential` rewrite; a pre-existing `0o644`/broad-ACL file is corrected; a
+`.corrupt-*` backup is rewritten owner-only as well (production change: the
+backup path now uses `restrict_permissions` instead of `os.chmod`, which on
+Windows means the DACL is rewritten rather than a read-only flag set); rejected
+saves never echo the secret value into the exception. `tests/core` is now
+**328 passed, 2 skipped, 0 failed**.
+
+## Measured result — 2026-11-22, native backend only (superseded)
+
+The `openjarvis_rust` PyO3 extension was built from source on this host
+(Rust 1.89.0, MSVC 14.44.35207, Windows SDK 10.0.26100) and installed into
+`.venv`; toolchain, command and artifact are in `NICO_RUST_BACKEND.md`.
+
+```
+./.venv/Scripts/python.exe -m pytest tests/nico tests/security tests/channels tests/scheduler tests/tools tests/cli tests/memory tests/connectors tests/install -q -rs -p no:cacheprovider -m "not live and not cloud and not hub"
+5755 passed, 134 skipped, 5 deselected, 0 failed in 759.95s (0:12:39)
+```
+
+```
+./.venv/Scripts/python.exe -m pytest tests/memory -q -rs -p no:cacheprovider
+236 passed, 14 skipped in 14.04s
+```
+
+```
+./.venv/Scripts/ruff.exe check src/ tests/           # All checks passed!
+./.venv/Scripts/ruff.exe format --check src/ tests/  # 1577 files already formatted
+```
+
+The 134 skips break down as: **50** symlink-privilege skips; **49** Windows
+platform skips (43 POSIX-only installer/shell/permission tests and 6 "native
+Windows uses the PowerShell installer"); **10** optional memory backends
+(`faiss`, `colbert-ai`, `rank_bm25`, `sentence-transformers`); **10** Ollama
+`nomic-embed-text` checks; **4** BM25 PyO3 binding skips (`delete()`/`clear()` not
+exposed); **2** knowledge-store checks with no indexed data; **1** in-memory
+WebChat channel case; **1** Gmail-credentials case.
+
+**No remaining skip is a Rust build or import skip**: `openjarvis_rust` does not
+appear once in the skip summary, against 186 Rust-path skips previously. Of those
+186, **178 now pass** (5755 − 5577) and **4 remain skipped** as the genuine BM25
+binding gap; the arithmetic balance of 4 is accounted for by tests that now skip
+for a platform reason (symlink/POSIX) instead of the Rust import guard, so the old
+186 cannot be re-derived one-for-one from this run.
+
+The four BM25 skips are a real API gap, not a build failure: the core crate's
+`BM25Memory` implements `delete`/`clear`, while `PyBM25Memory` in
+`rust/crates/openjarvis-python/src/storage.rs` exposes only
+`backend_id`/`store`/`retrieve`/`count`. No skip condition or test was changed.
+
+`tests/memory` moved from **179 passed / 71 skipped** to **236 passed / 14
+skipped**; its remaining 14 are the 10 optional backends plus the 4 BM25 binding
+gaps. The 10 optional-backend skips remain a separate, non-Rust category.
+
+## Measured result — 2026-11-21 (superseded)
 
 ```
 ./.venv/Scripts/python.exe -m pytest tests/nico -q -m "not live and not cloud and not hub"
@@ -13,7 +143,7 @@ Host: Windows 11, `.venv` Python 3.11.9
 
 ```
 ./.venv/Scripts/ruff.exe check src/ tests/           # All checks passed!
-./.venv/Scripts/ruff.exe format --check src/ tests/  # 1576 files already formatted
+./.venv/Scripts/ruff.exe format --check src/ tests/  # 1577 files already formatted
 ```
 
 The nine audited suites together (`tests/nico tests/scheduler tests/channels`,
@@ -21,12 +151,31 @@ The nine audited suites together (`tests/nico tests/scheduler tests/channels`,
 tests/install`), each run with `-m "not live and not cloud and not hub"`:
 
 ```
-5573 passed, 312 skipped, 5 deselected, 0 failed
+5577 passed, 312 skipped, 5 deselected, 0 failed
 ```
 
-The skips are the unbuilt `openjarvis_rust` extension (71 in `tests/memory` alone),
-genuinely platform-inapplicable POSIX assertions, and environment-gated live
-checks. No test was deleted, weakened, skipped or deselected for this result.
+The 312 skips break down as: **186** Rust-path skips for the unbuilt
+`openjarvis_rust` extension (106 in `tests/tools` + `tests/security`, 19 in
+`tests/cli`, 61 in `tests/memory`); **10** optional memory backends in
+`tests/memory` (`faiss`, `colbert-ai`, `rank_bm25`, `sentence-transformers`)
+that are not installed; **50** symlink-privilege skips; **38** POSIX-only
+installer/script skips; **11** platform POSIX bits; **10** Ollama
+`nomic-embed-text` checks; and **7** other environment-gated skips.
+
+`tests/memory` alone is **179 passed, 71 skipped** — 61 Rust-related and 10
+optional backends — not 71 Rust tests. No test was deleted, weakened, skipped
+or deselected for this result.
+
+Cross-process retention is covered by
+`tests/security/test_audit_prune_multiprocess.py` (4 tests). Two independent
+operating-system processes (`spawn`, not fork) open their own SQLite
+connections, are released on a shared barrier and prune the same 40-row prefix;
+the test repeats that race ten times and checks the surviving chain, the
+retained rows, every archived row hash, the single retention anchor and the
+unique constraint after each run. Two further tests terminate a pruner with
+`os._exit` — once after the archive is published and once before — and prove the
+next process recovers without data loss; a third holds an exclusive SQLite lock
+in another process and proves a prune waits instead of corrupting.
 
 ## Historical measurement — 2026-11-20
 

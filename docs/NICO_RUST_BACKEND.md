@@ -1,12 +1,31 @@
 # NICO Rust Memory Backend (`openjarvis_rust`)
 
-Date: 2026-11-21
-Status on this host: **not built** — no `cargo` and no `rustc` are installed.
-`tests/memory` currently reports **179 passed, 71 skipped**, and every skip names
-this extension.
+Date: 2026-11-21 (created) · **2026-11-22 (built, verified, BM25 surface closed)**
+Status on this host: **built from source, installed into `.venv`, imported and
+exercised by the test suite.** Latest measurement (2026-11-22, after the BM25
+binding and Windows-permission pass): `tests/memory` **260 passed, 9 skipped**;
+the nine audited suites **5779 passed, 129 skipped, 5 deselected, 0 failed**.
+**No remaining skip names `openjarvis_rust`** — measured, the string does not
+appear once in the `-rs` skip summary of that run.
 
-This document records the exact build contract and reproducible steps. **No claim
-is made that the skipped tests pass**; they have not run here.
+The 186 Rust-path skips recorded below (2026-11-21) are all resolved. The last
+four were a genuine **binding** gap rather than a missing build: the Rust PyO3
+class `BM25Memory` exposed `store`/`retrieve`/`count` but not `delete()`/`clear()`,
+even though the core crate implemented both. Those two methods were added on
+2026-11-22 (section below). The intermediate measurement of the same day — 236
+passed / 14 skipped in `tests/memory`, 5755 / 134 across the nine suites — is
+kept below as history: it was taken *before* those bindings existed.
+
+This is **not** NICO activation. The extension is a memory backend installed in
+the local `.venv`; NICO itself remains uninstalled and inactive.
+
+### Historical status (2026-11-21, superseded)
+
+Not built — no `cargo` and no `rustc` were installed. `tests/memory` then reported
+179 passed / 71 skipped, 61 of them this extension (57 naming `openjarvis_rust`,
+including the BM25 import failures, plus 4 BM25 `delete()`/`clear()` surface skips)
+and 10 optional backends; across the nine audited suites 186 skips were Rust-path.
+Those figures are kept as the pre-build baseline, not as current results.
 
 ## What the extension is
 
@@ -66,8 +85,9 @@ tests import it.
 
 1. `python -c "import openjarvis_rust"` succeeds.
 2. `python -c "import openjarvis_rust as m; print([n for n in dir(m) if not n.startswith('_')][:10])"` lists the memory API.
-3. `pytest tests/memory -q` drops from 71 skips to 0 for this dependency (other
-   environment skips may remain, e.g. live Ollama embeddings).
+3. `pytest tests/memory -q` loses the Rust-related skips; measured 2026-11-22, after
+   the BM25 bindings, it reports **260 passed / 9 skipped** — all nine skips are
+   optional third-party backends, with no import failures and no BM25 skip.
 4. `pytest tests/cli/test_ask_context.py -q` no longer skips its memory-backed cases.
 
 ## CI support (already present)
@@ -84,12 +104,65 @@ tests import it.
 the code is expected to build on both. No CI workflow pins an older toolchain
 that would fail the 1.89 minimum.
 
-## Why it is still blocked here
+## Build on this host — measured 2026-11-22
+
+| Step | Result |
+|---|---|
+| Prebuilt-wheel search | **no usable wheel** — the GitHub repository publishes no releases (API `releases` → `[]`); PyPI `OpenJarvis` 1.0.4 ships only `py3-none-any` wheels with no native module (0 platform/ABI-tagged files across 270 releases); no `.whl` in the tree; CI builds the extension but publishes no artifact |
+| Install route | official `winget install --id Rustlang.Rustup -e` (rustup 1.29.3), then `rustup toolchain install 1.89 --profile default --component rustfmt --component clippy`; MSVC from the official `https://aka.ms/vs/17/release/vs_BuildTools.exe` bootstrapper with `--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended` (elevation approved by the owner) |
+| Rust | rustc 1.89.0 (29483883e 2025-08-04), cargo 1.89.0 (c24e10642 2025-06-23); `rust/rust-toolchain.toml` selects 1.89 by override, the global default (`stable`) was left unchanged |
+| MSVC | VS 2022 Build Tools at `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools`; `cl` 19.44.35230 for x64 (toolset 14.44.35207); VS CMake available |
+| Windows SDK | 10.0.26100.0 |
+| Shell | `VsDevCmd.bat -arch=amd64 -host_arch=amd64` — `cl.exe` is not on a plain PATH |
+| Build command | `.\\.venv\\Scripts\\maturin.exe develop --manifest-path rust/crates/openjarvis-python/Cargo.toml` (dev profile) |
+| Result | `Finished dev profile [unoptimized + debuginfo] target(s) in 6m 20s`; wheel `openjarvis_rust-0.1.0-cp311-cp311-win_amd64.whl`; `Installed openjarvis-rust-0.1.0` (editable) |
+| Artifact | `.venv\Lib\site-packages\openjarvis_rust\openjarvis_rust.cp311-win_amd64.pyd` (27.1 MB, debug build with matching `.pdb`) |
+| Import | `find_spec("openjarvis_rust")` → `.venv\Lib\site-packages\openjarvis_rust\__init__.py` (editable shim); `import openjarvis_rust` succeeds; 89 exported names; `openjarvis._rust_bridge.RUST_AVAILABLE` is `True` |
+| Smoke test | `BM25Memory().store/retrieve/count` returns a scored hit; `SQLiteMemory(":memory:")` store/delete/count round-trips; malformed metadata raises `ValueError` |
+| Memory suite | **236 passed, 14 skipped** (before the BM25 bindings) |
+| Nine audited suites | **5755 passed, 134 skipped, 5 deselected, 0 failed** in 759.95 s (before the BM25 bindings) |
+| Rebuild after the BM25 bindings | `Finished dev profile [unoptimized + debuginfo] target(s) in 26.77 s`; `openjarvis_rust.cp311-win_amd64.pyd` replaced, 27,103,744 B (was 27,099,648 B) |
+| Memory suite (after the BM25 bindings) | **260 passed, 9 skipped** in 8.69 s |
+| Nine audited suites (after the BM25 bindings) | **5779 passed, 129 skipped, 5 deselected, 0 failed** in 829.86 s |
+| `tests/core` (after the Windows permission fix) | **328 passed, 2 skipped, 0 failed** in 26.24 s |
+
+The build used the existing `.venv` interpreter and changed no dependency version
+(`Cargo.lock` and `pyproject.toml` untouched).
+
+## BM25 `delete()`/`clear()` PyO3 surface — closed 2026-11-22
+
+| Item | Value |
+|---|---|
+| Binding file | `rust/crates/openjarvis-python/src/storage.rs` — `PyBM25Memory` |
+| Core implementation | `rust/crates/openjarvis-tools/src/storage/bm25.rs` — `MemoryBackend::delete` / `MemoryBackend::clear`, **unchanged** |
+| Added methods | `delete(doc_id: &str) -> PyResult<bool>`, `clear() -> PyResult<()>` — same delegation and `OpenJarvisError` → `RuntimeError` mapping as the SQLite, FAISS and ColBERT bindings |
+| Semantics | `delete` → `True` when the id existed, `False` when it did not (including an already-deleted id); `clear` empties the document vector, so term statistics and the document-frequency table are rebuilt from whatever is stored afterwards |
+| Thread safety | the core `RwLock<Vec<Document>>` is untouched: `delete`/`clear` take the write lock, reads keep the read lock |
+| Python wrapper | unchanged — `openjarvis/tools/storage/bm25.py` already delegated `delete()`/`clear()` to the Rust object, which is why the gap only ever surfaced at the binding |
+| Algorithm | untouched — no scoring change, no new dependency, no `Cargo.lock` change |
+| API proof | `dir(openjarvis_rust.BM25Memory())` → `backend_id, clear, count, delete, retrieve, store`; store → `delete` `True` → `delete` again `False` → `delete` unknown `False` → `clear` → `count` `0` → store after clear returns a fresh UUID and is retrievable |
+| Rust tests | `cargo test -p openjarvis-tools bm25` → **7 passed, 0 failed** (2 pre-existing + 5 new for delete/clear semantics) |
+| Python tests | `tests/memory/test_bm25.py` (20 tests) and the `[bm25]`/`[hybrid]` delete/clear parametrizations in `tests/memory/test_storage_suite.py` run instead of skipping |
+| Formatting / lint | `cargo clippy -p openjarvis-tools -p openjarvis-python --all-targets` → exit 0, no new warning |
+
+`tests/memory/test_bm25.py` carried a module-level `importorskip("rank_bm25")` left
+over from the removed Python fallback. With `rank_bm25` absent it skipped the whole
+module, hiding 12 pre-existing BM25 tests; it was removed because the backend no
+longer imports that library. No other skip condition was touched.
+
+## Remaining gaps (measured 2026-11-22)
+
+| Item | Detail |
+|---|---|
+| BM25 `delete()`/`clear()` | **Closed 2026-11-22** — both are exposed by `PyBM25Memory` and covered by Rust and Python tests; the 4 `tests/memory/test_storage_suite.py` skips are gone. |
+| Optional backends | 9 skips in `tests/memory` for `faiss`, `colbert-ai` and `sentence-transformers` — unrelated to Rust. (`rank_bm25` is no longer relevant: BM25 runs in Rust.) |
+| Rust `shell_exec` surfaces | 4 skips in `tests/tools/test_shell_exec.py` name real gaps in the Rust shell tool: no timeout, no env isolation, no `env_passthrough`, no output truncation. Unrelated to the memory backend; still open. |
+| Platform skips | Symlink and POSIX-only installer/permission tests still skip on Windows; none mentions `openjarvis_rust`. |
+| Activation | The extension lives in the local `.venv` only. NICO is still **not installed and not activated**. |
+
+## Why it was blocked before (2026-11-21, historical)
 
 - `command -v cargo` → not found.
 - `command -v rustc` → not found.
-- `rust/target` is absent (nothing has been compiled).
-- `maturin 1.16.0` is installed, so only the Rust toolchain is missing.
-
-Until step 3 above runs, treat every `tests/memory` skip as **unverified**, not
-as a pass.
+- `rust/target` was absent (nothing had been compiled).
+- `maturin 1.16.0` was installed, so only the Rust toolchain and MSVC were missing.

@@ -293,8 +293,16 @@ def test_an_idle_model_makes_room_for_the_next_one():
         "llama3:8b": FakeStatus(required_gb=6.0),
     }
     clock = Clock()
+    # The unloader is injected: without one the manager would fall back to the
+    # engine's own unload API, so this test passed only on a host that happened
+    # to be running Ollama and failed on a clean machine.
+    unloader = Unloader()
     lifecycle, loader, _ = manager(
-        statuses=statuses, residency_limit=1, clock=clock, idle_seconds=1
+        statuses=statuses,
+        residency_limit=1,
+        clock=clock,
+        idle_seconds=1,
+        unloader=unloader,
     )
 
     with lifecycle.lease("qwen2.5:3b"):
@@ -306,6 +314,7 @@ def test_an_idle_model_makes_room_for_the_next_one():
         assert lifecycle.is_loaded("qwen2.5:3b") is False
     assert lifecycle.diagnostics()["evictions"][-1]["model"] == "qwen2.5:3b"
 
+    assert unloader.calls == ["qwen2.5:3b"]
     assert loader.calls == ["qwen2.5:3b", "llama3:8b"]
 
 

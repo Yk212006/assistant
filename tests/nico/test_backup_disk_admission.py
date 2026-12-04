@@ -180,8 +180,15 @@ def test_space_is_rechecked_before_the_archive_is_written(
     monkeypatch.setattr(backup_module, "check_space", flaky_check)
     destination = tmp_path / "out" / "state.nico-backup"
 
+    # An explicit passphrase keeps the test on the same code path on every
+    # platform: without one, Linux refuses for a missing cipher long before the
+    # write-time recheck this test is about.
     with pytest.raises(NicoBackupError, match="Not enough free space"):
-        create_backup(destination, config=SimpleNamespace(nico=SimpleNamespace()))
+        create_backup(
+            destination,
+            passphrase="correct horse battery staple",
+            config=SimpleNamespace(nico=SimpleNamespace()),
+        )
 
     assert calls["count"] == 2
     assert destination.exists() is False

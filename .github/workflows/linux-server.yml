@@ -505,16 +505,21 @@ jobs:
         run: |
           set -o pipefail
           uv run pytest tests/nico/test_model_lifecycle_live.py \
-            -v -m live --tb=short 2>&1 | tee live-lifecycle.log
+            -v -rs -m live --tb=short 2>&1 | tee live-lifecycle.log
           ! grep -q "skipped" live-lifecycle.log
 
       - name: Report the failing lifecycle tests
         if: failure()
         run: |
-          grep -E '^(FAILED|ERROR)' live-lifecycle.log | head -5 | while read -r line; do
+          grep -E '^(FAILED|ERROR)' live-lifecycle.log | head -3 | while read -r line; do
             echo "::error::${line}"
           done || true
-          tail -n 5 live-lifecycle.log | while read -r line; do
+          # A skip is a failure here, so the reason has to be in the annotation:
+          # `-rs` writes it as a short-summary line.
+          grep -E '^SKIPPED' live-lifecycle.log | head -3 | while read -r line; do
+            echo "::error::skip: ${line}"
+          done || true
+          tail -n 3 live-lifecycle.log | while read -r line; do
             echo "::warning::log: ${line}"
           done || true
 

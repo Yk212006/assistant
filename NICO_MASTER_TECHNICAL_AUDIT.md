@@ -2463,3 +2463,102 @@ The one failure is the pre-existing `tests/nico/test_doctor_nico.py::test_tool_s
 POSIX-mode/symlink tests that need a POSIX host. No Linux run was performed in
 this session; `.github/workflows/linux-server.yml` still covers it. Nothing was
 pushed, deployed, or migrated.
+
+## §31 — Ubuntu CI remediation for PR #16 (twelve Linux failures)
+
+Scope: CI remediation only. No Audit Fix 6 (resource allocation, priority
+scheduling, model lifecycle) work was started. Baseline: run `47279639912` on
+`222fd28` → **12 failed, 3295 passed, 30 skipped**.
+
+### 31.1 Root cause of every original failure
+
+| # | Failure | Root cause | Fix |
+| --- | --- | --- | --- |
+| 1–3 | `tests/nico/test_desktop_control.py` (3) | Argument validation and the protected-process refusal sat **behind** the Windows-only gate, so a host without Win32 refused with the platform message before it validated (or validated only on Windows), and the Win32 focus test ran on Linux | `close_process` and `_find_window` validate and refuse protected names before `_windows()`; only the real Win32 focus test is `skipif(not WINDOWS)`; a Linux test asserts the platform refusal |
+| 4 | `test_doctor_nico::test_tool_security_checks_pass` (`Missing: desktop_elements`) | `desktop_elements` was registered in `DEFAULT_TOOL_CAPABILITIES` with no canonical capability, while its `ToolSpec` declares `desktop:read` | Declared `desktop:read` in `security/capabilities.py` (the authoritative inventory, not the test) |
+| 5 | `test_remote::test_a_file_without_an_expiry_must_be_rotated` | `PairingStore._check_permissions()` ran **after** the digest was read and could only refuse; a legacy `0644` file was therefore read and then rejected, and could never be rotated | `_load()` tightens to `0600` **before** reading and refuses when the tighten fails (read-only mount, foreign owner); Windows still short-circuits. Two POSIX tests cover correction and refusal |
+| 6 | `tests/install/test_bg_state.py` | The eight `tests/install/bash/stubs/*` scripts were committed `100644`, so a Linux checkout could not execute them and the marker-protocol test failed on an empty stub log | Git index modes changed to `100755` (mode-only commits; contents unchanged) |
+| 7 | `tests/core/test_rust_bridge.py` (`ModuleNotFoundError: openjarvis_rust`) | The Linux job never built the PyO3 extension, so the bridge test failed instead of exercising the real module | Job now installs the Rust toolchain, caches `~/.cargo` + `rust/target`, and runs `maturin develop` before the suites — the real extension is compiled and used, not skipped |
+| 8–12 | `tests/cli/test_chat_cmd.py` (3), `tests/cli/test_skill_run_security.py` (2) | **Two confirmation layers, not a bad test input.** A NICO test (or `OPENJARVIS_IDENTITY=nico`, which makes `load_config()` apply the NICO profile) installed a process-wide `PermissionGateway` that leaked into later CLI tests. Its approval prompt consumed the `y`, then the legacy boolean `Allow execution…` prompt read EOF and reported a denial | Root autouse fixture `_isolated_process_security_state` clears `OPENJARVIS_IDENTITY` and calls `reset_default_gateway()` around every test; `ToolExecutor` treats an already-allowed, audited, single-use gateway decision as **the** confirmation instead of asking again. New test covers `y` (one call), `n` and empty input (no call), and asserts the prompt appears exactly once |
+
+### 31.2 Files changed
+
+Range `222fd28..d6c748f` (three commits: `8d42bdb` 30 files, `6298a7d` 1
+test file, `d6c748f` the workflow fix).
+
+- **Implementation:** `security/capabilities.py` (`desktop_elements`),
+  `nico/desktop_control.py` (validation/protection before the platform gate),
+  `nico/mobile.py` (tighten-then-refuse before the digest is read),
+  `tools/_stubs.py` (single confirmation when the gateway already approved).
+- **Tests:** `tests/conftest.py` (autouse security-state isolation),
+  `tests/nico/test_desktop_control.py` (Windows-only marker, Linux refusal),
+  `tests/nico/test_remote.py` (two POSIX permission tests; rotation asserts
+  `0600`), `tests/cli/test_skill_run_security.py` (y/n/empty, one prompt).
+- **CI:** `.github/workflows/linux-server.yml` (Rust toolchain, cargo cache,
+  `maturin develop`; install the backup units before starting the timer and
+  keep the argv marker outside the unit's `PrivateTmp`).
+- **Formatting:** the thirteen files that failed `ruff format --check`
+  (`cli/desktop_cmd.py`, `cli/serve.py`, `nico/client_sync.py`, `nico/uia.py`,
+  `server/{daemon,multidevice,multidevice_routes,routes,ws_bridge}.py`,
+  `tools/desktop.py`, `tests/nico/{test_multidevice,test_tls}.py`) plus one
+  pre-existing `I001` in `cli/__init__.py`.
+- **Modes:** `tests/install/bash/stubs/{cargo,curl,git,ollama,ollama-mock,rustup,uv,uvx}`.
+
+### 31.3 Git executable-mode changes
+
+Eight files, `100644 => 100755`, contents identical (verified with
+`git diff --summary` and `git ls-tree`): `cargo`, `curl`, `git`, `ollama`,
+`ollama-mock`, `rustup`, `uv`, `uvx` under `tests/install/bash/stubs/`.
+
+### 31.4 Local verification (Windows, Git Bash)
+
+| Command | Result |
+| --- | --- |
+| `pytest tests/nico -q` | 1434 passed, 12 skipped in 270.27s |
+| `pytest` over the seven originally failing files | 252 passed, 5 skipped |
+| `pytest tests/cli tests/install tests/core -q` | 1261 passed, 49 skipped in 222.94s |
+| `ruff check src tests` | clean |
+| `ruff format --check src tests` | 1598 files already formatted |
+
+These are Windows results; the Linux evidence is the workflow below.
+
+### 31.5 Ubuntu `Linux server verification` runs
+
+| Run | Commit | Result |
+| --- | --- | --- |
+| [47279639912](https://github.com/Yk212006/assistant/actions/runs/47279639912) | `222fd28` | 12 failed, 3295 passed, 30 skipped (baseline) |
+| [47287363680](https://github.com/Yk212006/assistant/actions/runs/47287363680) | `8d42bdb` | 3330 passed, 1 failed, 12 skipped — the failure was the **new** Linux refusal test expecting `needs Windows` while the focus path refuses at the window-listing gate; Chromium sandbox passed; the Rust extension built in 91s |
+| [47288298228](https://github.com/Yk212006/assistant/actions/runs/47288298228) | `6298a7d` | **3331 passed, 12 skipped** (all twelve original failures gone); the job then failed in the backup-timer step, which no earlier run had ever reached: `systemd-analyze verify` does not install units, so `systemctl start openjarvis-backup.service` reported "Unit not found" |
+| [47289211550](https://github.com/Yk212006/assistant/actions/runs/47289211550) | `d6c748f` | **success** — server suites 3331 passed / 12 skipped (101s); the backup-timer step installed the units, started `openjarvis-backup.service` and read back `backup schedule`; backup scheduler 52 passed / 2 skipped; TLS and Tailscale 150 passed; Chromium sandbox job success |
+
+### 31.6 Other workflows (run set for `8d42bdb`, 07:12Z)
+
+| Workflow | Result | Cause | Related to this remediation? |
+| --- | --- | --- | --- |
+| Bash tests (`47287363472`) | **success** | The stub `100755` fix; empty stub logs were the whole failure | Yes — resolved |
+| Docker validation (`47287363414`) | success | — | No |
+| Chromium sandbox job (`47287363680`) | **success** | — | No (kept passing) |
+| CI (`47287363454`) | failure | `lint` fails only through its aggregate gate `test "$SECURITY_RESULT" = success`; the security jobs fail: Bandit 1 high (B324 `hashlib.sha1` at `nico/memory.py:181`), Semgrep 11 blocking findings, Rust advisories for both `rust/Cargo.toml` and `frontend/src-tauri/Cargo.toml`; `rust` job: one timing test panics (`builtin/shell.rs:1262`, `output_past_the_limit_is_truncated_without_a_timeout`), and the `POSIX shell executor` job fails on the same test; `test (Python 3.11)` 22 failed / 11 836 passed / 3 errors, mostly `security-signing`-extra TLS tests plus `test_research`/`test_audit_prune_deterministic` | No — independent; the only CI test failure this remediation owned was the new desktop message test, fixed in `6298a7d` |
+| Frontend CI (`47287363421`) | failure | `npm audit` (exit 1): “4 vulnerabilities (2 moderate, 2 high)” | No |
+| Desktop Build & Release (`47287363474`) | failure | `validate` cannot compile `openjarvis-desktop` (lib test): “26 previous errors”; `test-windows-arm64` was cancelled behind it | No |
+| Installer integration (`47287363531`) | success | — | No |
+| Deploy Documentation (`47287363457`) | success | — | No |
+
+None of these were changed by this remediation: no Rust, frontend, dependency or
+security-policy file was touched, and the `lint` job never ran `ruff` because it
+exits on the security gate first (the branch's `ruff check` and `ruff format
+--check` are clean — 31.4).
+
+### 31.7 Limitations
+
+- The twelve failures named in the task are fixed and the Linux verification
+  suite passes, but the PR's overall check set stays red on the independent
+  failures in 31.6 (Bandit/Semgrep/Rust advisories, one Rust timing test, a
+  desktop crate that does not compile its test target, `npm audit`, and a CI
+  test job that omits the `security-signing` extra).
+- The backup-timer step had never run before this task; its two defects (units
+  not installed, marker inside the unit's `PrivateTmp`) were found and fixed
+  only because the pytest step now passes.
+- No Linux result is claimed from a Windows run; every Linux number above comes
+  from the linked workflow runs.
+- PR #16 remains open and was not merged; nothing was deployed.

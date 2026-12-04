@@ -244,6 +244,7 @@ jobs:
 
       - name: A second wake-up must not duplicate the backup
         run: |
+          set -o pipefail
           sudo systemd-run --wait --pipe --collect \
             --unit=nico-fix6-backup-again \
             --property=Type=oneshot \
@@ -257,7 +258,7 @@ jobs:
             --property=PrivateTmp=yes \
             --property=UMask=0077 \
             "$PWD/.venv/bin/jarvis" backup schedule --json \
-            | tee /tmp/nico-fix6-backup-2.json
+            2>&1 | tee /tmp/nico-fix6-backup-2.json
           grep -q '"ran": false' /tmp/nico-fix6-backup-2.json
           count="$(sudo find /opt/openjarvis/backups -maxdepth 1 -name '*.nico' | wc -l)"
           test "$count" = "1"
@@ -283,18 +284,17 @@ jobs:
       - name: Report a failed systemd step
         if: failure()
         run: |
-          for unit in nico-fix6-migrate nico-fix6-backup nico-fix6-backup-again; do
-            sudo journalctl -u "$unit" --no-pager -n 1 2>/dev/null \
-              | while read -r line; do
-                  echo "::error::${unit}: ${line}"
-                done || true
-          done
-          tail -n 3 /tmp/nico-fix6-user.log 2>/dev/null | while read -r line; do
-            echo "::error::as-openjarvis: ${line}"
+          sudo ls -la /opt/openjarvis/backups 2>/dev/null | tail -3 \
+            | while read -r line; do
+                echo "::error::backups: ${line}"
+              done || true
+          tail -n 3 /tmp/nico-fix6-backup-2.json 2>/dev/null | while read -r line; do
+            echo "::error::second: ${line}"
           done || true
-          tail -n 2 /tmp/nico-fix6-parse.log 2>/dev/null | while read -r line; do
-            echo "::error::check: ${line}"
-          done || true
+          sudo journalctl -u nico-fix6-backup-again --no-pager -n 2 2>/dev/null \
+            | while read -r line; do
+                echo "::warning::again: ${line}"
+              done || true
           tail -n 2 /tmp/nico-fix6-resources.json 2>/dev/null | while read -r line; do
             echo "::warning::cli: ${line}"
           done || true

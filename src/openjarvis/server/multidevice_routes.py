@@ -165,9 +165,7 @@ def create_multidevice_router(state: MultiDeviceState) -> APIRouter:
         }
 
     @router.post("/v1/tasks")
-    def submit_task(
-        body: SubmitTaskRequest, request: Request
-    ) -> JSONResponse:
+    def submit_task(body: SubmitTaskRequest, request: Request) -> JSONResponse:
         """Accept a task once per idempotency key and run it on the server."""
         try:
             task, created = state.runner.submit(

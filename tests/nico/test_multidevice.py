@@ -110,9 +110,7 @@ class TestSharedConversations:
         # The second device reads the same conversation, not its own copy.
         seen = _messages(client, conversation_id)
         assert seen.status_code == 200
-        assert [m["content"] for m in seen.json()["messages"]] == [
-            "from the phone"
-        ]
+        assert [m["content"] for m in seen.json()["messages"]] == ["from the phone"]
 
     def test_retried_create_returns_the_same_conversation(self, client):
         first = _create(client, "one-install")
@@ -152,24 +150,18 @@ class TestSharedConversations:
         assert sequences == sorted(sequences)
         assert [m["content"] for m in body["messages"]] == ["a", "b", "c", "d"]
 
-    def test_duplicate_client_message_id_is_acknowledged_not_stored(
-        self, client
-    ):
+    def test_duplicate_client_message_id_is_acknowledged_not_stored(self, client):
         conversation_id = _create(client, "dedupe").json()["conversation"][
             "conversation_id"
         ]
-        first = _append(
-            client, conversation_id, "only once", client_message_id="msg-1"
-        )
+        first = _append(client, conversation_id, "only once", client_message_id="msg-1")
         retried = _append(
             client, conversation_id, "only once", client_message_id="msg-1"
         )
         assert first.status_code == 201
         assert retried.status_code == 200
         assert retried.json()["duplicate"] is True
-        assert (
-            retried.json()["message"]["seq"] == first.json()["message"]["seq"]
-        )
+        assert retried.json()["message"]["seq"] == first.json()["message"]["seq"]
         stored = _messages(client, conversation_id).json()["messages"]
         assert len(stored) == 1
 
@@ -229,12 +221,8 @@ class TestConcurrentDevices:
                 errors.append(exc)
 
         threads = [
-            threading.Thread(
-                target=write, args=(first.conversation_id, "a")
-            ),
-            threading.Thread(
-                target=write, args=(second.conversation_id, "b")
-            ),
+            threading.Thread(target=write, args=(first.conversation_id, "a")),
+            threading.Thread(target=write, args=(second.conversation_id, "b")),
         ]
         for thread in threads:
             thread.start()
@@ -355,9 +343,7 @@ class TestBackgroundTasks:
             first.conversations.append_message(
                 conversation.conversation_id, "user", "before the restart"
             )
-            task, created = first.tasks.submit(
-                "digest", idempotency_key="restart-task"
-            )
+            task, created = first.tasks.submit("digest", idempotency_key="restart-task")
             assert created is True
         finally:
             first.close()
@@ -395,9 +381,7 @@ class TestDeviceSessions:
         registry = DeviceRegistry(db_path=tmp_path / "devices.db")
         phone = registry.issue("phone")
         laptop = registry.issue("laptop")
-        client = TestClient(
-            _app(state, api_key=API_KEY, device_registry=registry)
-        )
+        client = TestClient(_app(state, api_key=API_KEY, device_registry=registry))
 
         assert _create(client, "shared").status_code == 401
         created = _create(client, "shared", token=phone["token"])
@@ -413,20 +397,16 @@ class TestDeviceSessions:
         # A different authorized device shares the same conversation.
         seen = _messages(client, conversation_id, token=laptop["token"])
         assert seen.status_code == 200
-        assert [m["content"] for m in seen.json()["messages"]] == [
-            "from the phone"
-        ]
+        assert [m["content"] for m in seen.json()["messages"]] == ["from the phone"]
 
     def test_revoked_device_cannot_continue(self, tmp_path, state):
         registry = DeviceRegistry(db_path=tmp_path / "devices.db")
         phone = registry.issue("phone")
         laptop = registry.issue("laptop")
-        client = TestClient(
-            _app(state, api_key=API_KEY, device_registry=registry)
-        )
-        conversation_id = _create(
-            client, "revocation", token=phone["token"]
-        ).json()["conversation"]["conversation_id"]
+        client = TestClient(_app(state, api_key=API_KEY, device_registry=registry))
+        conversation_id = _create(client, "revocation", token=phone["token"]).json()[
+            "conversation"
+        ]["conversation_id"]
 
         assert registry.revoke(laptop["id"]) is True
 
@@ -445,26 +425,18 @@ class TestDeviceSessions:
             ttl_seconds=60,
         )
         phone = registry.issue("phone")
-        client = TestClient(
-            _app(state, api_key=API_KEY, device_registry=registry)
-        )
+        client = TestClient(_app(state, api_key=API_KEY, device_registry=registry))
 
         assert _create(client, "expiry", token=phone["token"]).status_code == 201
 
         now[0] += 120
         assert _create(client, "expiry").status_code == 401
-        assert _create(
-            client, "expiry", token=phone["token"]
-        ).status_code == 401
+        assert _create(client, "expiry", token=phone["token"]).status_code == 401
 
-    def test_api_key_still_works_without_a_device_identity(
-        self, tmp_path, state
-    ):
+    def test_api_key_still_works_without_a_device_identity(self, tmp_path, state):
         registry = DeviceRegistry(db_path=tmp_path / "devices.db")
         registry.issue("phone")
-        client = TestClient(
-            _app(state, api_key=API_KEY, device_registry=registry)
-        )
+        client = TestClient(_app(state, api_key=API_KEY, device_registry=registry))
 
         created = _create(client, "owner", token=API_KEY)
         assert created.status_code == 201
@@ -481,9 +453,7 @@ class TestDeviceSessions:
 
 
 class TestClientSync:
-    def test_offline_message_is_queued_and_reported_as_local_fallback(
-        self, tmp_path
-    ):
+    def test_offline_message_is_queued_and_reported_as_local_fallback(self, tmp_path):
         outbox = Outbox(tmp_path / "outbox.db")
         try:
 
@@ -522,9 +492,7 @@ class TestClientSync:
         client = CentralClient(outbox, transport)
         try:
             for text in ("first", "second", "third"):
-                outcome = client.send_message(
-                    conversation.conversation_id, text
-                )
+                outcome = client.send_message(conversation.conversation_id, text)
                 assert outcome["delivered"] is False
             assert outbox.count() == 3
             assert client.mode == MODE_LOCAL_FALLBACK
@@ -594,9 +562,7 @@ class TestClientSync:
             outbox.close()
             server.close()
 
-    def test_retry_after_a_lost_ack_is_not_duplicated_on_the_server(
-        self, tmp_path
-    ):
+    def test_retry_after_a_lost_ack_is_not_duplicated_on_the_server(self, tmp_path):
         outbox = Outbox(tmp_path / "outbox.db")
         server = ConversationStore(tmp_path / "server.db")
         conversation, _ = server.ensure_conversation("lost-ack")
@@ -648,9 +614,7 @@ class TestServerWiring:
         config.security.enabled = False
         return config
 
-    def test_factory_exposes_shared_state_with_device_tokens(
-        self, tmp_path, state
-    ):
+    def test_factory_exposes_shared_state_with_device_tokens(self, tmp_path, state):
         from unittest.mock import MagicMock
 
         from openjarvis.server.app import create_app
@@ -676,12 +640,11 @@ class TestServerWiring:
         created = _create(client, "wired", token=phone["token"])
         assert created.status_code == 201
         conversation_id = created.json()["conversation"]["conversation_id"]
-        assert _append(
-            client, conversation_id, "wired", token=phone["token"]
-        ).status_code == 201
-        listed = client.get(
-            "/v1/conversations", headers=_headers(phone["token"])
+        assert (
+            _append(client, conversation_id, "wired", token=phone["token"]).status_code
+            == 201
         )
+        listed = client.get("/v1/conversations", headers=_headers(phone["token"]))
         assert listed.status_code == 200
         assert len(listed.json()["conversations"]) == 1
 
@@ -694,9 +657,7 @@ class TestServerWiring:
         engine.engine_id = "mock"
         engine.health.return_value = True
         engine.list_models.return_value = ["test-model"]
-        client = TestClient(
-            create_app(engine, "test-model", config=self._config())
-        )
+        client = TestClient(create_app(engine, "test-model", config=self._config()))
 
         # No shared state was supplied, so the routes are not mounted at all.
         assert client.get("/v1/conversations").status_code == 404
@@ -825,9 +786,7 @@ class TestChatUsesSharedConversation:
         assert response.json()["choices"][0]["message"]["content"] == "four"
         conversations = state.conversations.list_conversations()
         assert len(conversations) == 1
-        messages = state.conversations.messages(
-            conversations[0].conversation_id
-        )
+        messages = state.conversations.messages(conversations[0].conversation_id)
         assert [message.role for message in messages] == ["user", "assistant"]
         assert [message.content for message in messages] == [
             "What is 2+2?",
@@ -844,9 +803,7 @@ class TestChatUsesSharedConversation:
             ),
         )
         assert first.status_code == 200
-        conversation_id = state.conversations.list_conversations()[
-            0
-        ].conversation_id
+        conversation_id = state.conversations.list_conversations()[0].conversation_id
 
         second = client.post(
             "/v1/chat/completions",
@@ -874,9 +831,7 @@ class TestChatUsesSharedConversation:
     def test_duplicate_submission_returns_the_recorded_reply(self, state):
         engine = _FakeEngine("four")
         client = TestClient(_chat_app(state, engine))
-        body = _chat_body(
-            conversation_key="desktop-chat", client_message_id="turn-1"
-        )
+        body = _chat_body(conversation_key="desktop-chat", client_message_id="turn-1")
 
         first = client.post("/v1/chat/completions", json=body)
         second = client.post("/v1/chat/completions", json=body)
@@ -886,9 +841,7 @@ class TestChatUsesSharedConversation:
         assert second.headers.get("x-openjarvis-replay") == "1"
         assert second.json() == first.json()
         assert engine.calls == 1
-        conversation_id = state.conversations.list_conversations()[
-            0
-        ].conversation_id
+        conversation_id = state.conversations.list_conversations()[0].conversation_id
         assert len(state.conversations.messages(conversation_id)) == 2
 
     def test_plain_openai_request_stores_nothing(self, state):
@@ -902,9 +855,7 @@ class TestChatUsesSharedConversation:
     def test_generation_failure_releases_the_claim(self, state):
         engine = _FakeEngine("four")
         client = TestClient(_chat_app(state, engine))
-        body = _chat_body(
-            conversation_key="desktop-chat", client_message_id="turn-1"
-        )
+        body = _chat_body(conversation_key="desktop-chat", client_message_id="turn-1")
 
         engine.fail = True
         with pytest.raises(RuntimeError):
@@ -926,25 +877,19 @@ class TestChatUsesSharedConversation:
             stream=True,
         )
 
-        with client.stream(
-            "POST", "/v1/chat/completions", json=body
-        ) as response:
+        with client.stream("POST", "/v1/chat/completions", json=body) as response:
             assert response.status_code == 200
             streamed = "".join(response.iter_text())
         assert "data: [DONE]" in streamed
 
-        conversation_id = state.conversations.list_conversations()[
-            0
-        ].conversation_id
+        conversation_id = state.conversations.list_conversations()[0].conversation_id
         messages = state.conversations.messages(conversation_id)
         assert [message.role for message in messages] == ["user", "assistant"]
         # The tokens were streamed one by one; the conversation stores the
         # reply they formed, once.
         assert messages[1].content == "hello"
 
-        with client.stream(
-            "POST", "/v1/chat/completions", json=body
-        ) as replayed:
+        with client.stream("POST", "/v1/chat/completions", json=body) as replayed:
             assert replayed.headers.get("x-openjarvis-replay") == "1"
             text = "".join(replayed.iter_text())
         assert "hello" in text
@@ -972,9 +917,7 @@ class TestSharedReplyReservation:
 
         conversations = state.conversations.list_conversations()
         assert len(conversations) == 1
-        messages = state.conversations.messages(
-            conversations[0].conversation_id
-        )
+        messages = state.conversations.messages(conversations[0].conversation_id)
         assert [message.role for message in messages] == [
             "user",
             "assistant",
@@ -1177,9 +1120,7 @@ class TestRestartResume:
         path = tmp_path / "resume.db"
         first = MultiDeviceState(path)
         try:
-            task, created = first.tasks.submit(
-                "digest", idempotency_key="resume-1"
-            )
+            task, created = first.tasks.submit("digest", idempotency_key="resume-1")
             assert created is True
             assert task.status == TASK_PENDING
         finally:
@@ -1204,9 +1145,7 @@ class TestRestartResume:
 class TestClientSyncOrdering:
     """A stalled message stops replay instead of being overtaken."""
 
-    def test_a_stalled_message_stops_replay_instead_of_reordering(
-        self, tmp_path
-    ):
+    def test_a_stalled_message_stops_replay_instead_of_reordering(self, tmp_path):
         outbox = Outbox(tmp_path / "stalled.db")
         delivered: list = []
         online = [False]

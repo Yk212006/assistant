@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,8 @@ from openjarvis.nico.desktop_control import (
     NicoDesktopControlError,
     parse_hotkey,
 )
+
+WINDOWS = sys.platform == "win32"
 
 
 def _config(root: Path, **nico: object) -> JarvisConfig:
@@ -179,6 +182,9 @@ def test_window_action_requires_a_real_target():
         DesktopController(config).window_action("focus")
 
 
+@pytest.mark.skipif(
+    not WINDOWS, reason="focus drives the Win32 user32 API; Linux asserts the refusal"
+)
 def test_focus_refuses_when_windows_will_not_raise_the_window(monkeypatch):
     from openjarvis.nico.desktop import WindowInfo
 
@@ -206,3 +212,13 @@ def test_protected_processes_are_refused(monkeypatch):
     )
     with pytest.raises(NicoDesktopControlError, match="protected"):
         control.close_process(name="lsass")
+
+
+@pytest.mark.skipif(WINDOWS, reason="Windows runs the real Win32 window path")
+def test_windows_only_window_operations_are_refused_on_linux():
+    """A non-Windows host refuses the operation instead of pretending it ran."""
+    from openjarvis.nico.desktop import NicoDesktopError
+
+    control = DesktopController(_config(Path.cwd()))
+    with pytest.raises(NicoDesktopError, match="needs Windows"):
+        control.window_action("focus", handle=7)

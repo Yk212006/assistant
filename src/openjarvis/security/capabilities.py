@@ -270,6 +270,9 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "code_interpreter": [Capability.CODE_EXECUTE],
     "code_interpreter_docker": [Capability.CODE_EXECUTE],
     "db_query": [Capability.CODE_EXECUTE],
+    # Listing a window's controls through the UI Automation sidecar is a
+    # read-only inspection; it never clicks, types or focuses.
+    "desktop_elements": [Capability.DESKTOP_READ],
     "desktop_open": [Capability.DESKTOP_CONTROL],
     "desktop_screen": [Capability.SCREEN_CAPTURE],
     "desktop_system": [Capability.DESKTOP_READ],

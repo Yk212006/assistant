@@ -56,6 +56,23 @@ MAX_READ_BYTES = 1_000_000
 MAX_SEARCH_RESULTS = 200
 _MAX_CONTENT_BYTES = 512_000
 
+#: System-critical images that must never be stopped, on any platform. The
+#: refusal is deliberately platform-independent: it must not depend on the
+#: Windows-only process listing running first.
+_PROTECTED_PROCESSES = frozenset(
+    {
+        "system",
+        "registry",
+        "smss",
+        "csrss",
+        "wininit",
+        "winlogon",
+        "services",
+        "lsass",
+        "explorer",
+    }
+)
+
 #: Friendly names mapped to executables that may be launched without asking the
 #: user for a filesystem path. Anything else needs an explicit .exe inside
 #: ``security.allowed_dirs``.
@@ -627,39 +644,43 @@ class DesktopController:
         Names resolve to the running process list; a wildcard or substring is
         never turned into a kill. System-critical names are refused.
         """
-        if not _windows():  # pragma: no cover - non-Windows host
-            raise NicoDesktopControlError("Stopping a process needs Windows.")
-        resolved: List[ProcessInfo] = []
+        # Argument validation and the protected-name refusal are not Windows
+        # operations: refusing to stop `lsass` (or refusing an empty target)
+        # must happen the same way on every host, not only where a process
+        # listing is available.
         if pid is not None:
-            wanted = int(pid)
-            if wanted <= 0:
+            if int(pid) <= 0:
                 raise NicoDesktopControlError("A positive process id is required.")
-            resolved = [item for item in self.list_processes() if item.pid == wanted]
         elif name:
             cleaned = str(name).strip().lower()
             if cleaned.endswith(".exe"):
                 cleaned = cleaned[:-4]
             if not _SAFE_APP_NAME.fullmatch(cleaned):
                 raise NicoDesktopControlError("Invalid process name.")
+            if cleaned in _PROTECTED_PROCESSES:
+                raise NicoDesktopControlError(
+                    "Refusing to stop protected system processes: " + cleaned
+                )
+        else:
+            raise NicoDesktopControlError("Give a process id or an exact name.")
+        if not _windows():  # pragma: no cover - non-Windows host
+            raise NicoDesktopControlError("Stopping a process needs Windows.")
+        resolved: List[ProcessInfo] = []
+        if pid is not None:
+            wanted = int(pid)
+            resolved = [item for item in self.list_processes() if item.pid == wanted]
+        elif name:
+            cleaned = str(name).strip().lower()
+            if cleaned.endswith(".exe"):
+                cleaned = cleaned[:-4]
             resolved = [
                 item for item in self.list_processes() if item.name.lower() == cleaned
             ]
-        else:
-            raise NicoDesktopControlError("Give a process id or an exact name.")
         if not resolved:
             raise NicoDesktopControlError("No matching process is running.")
-        protected = {
-            "system",
-            "registry",
-            "smss",
-            "csrss",
-            "wininit",
-            "winlogon",
-            "services",
-            "lsass",
-            "explorer",
-        }
-        blocked = [item.name for item in resolved if item.name.lower() in protected]
+        blocked = [
+            item.name for item in resolved if item.name.lower() in _PROTECTED_PROCESSES
+        ]
         if blocked:
             raise NicoDesktopControlError(
                 "Refusing to stop protected system processes: "
@@ -684,17 +705,21 @@ class DesktopController:
     def _find_window(
         self, *, title: Optional[str], handle: Optional[int]
     ) -> WindowInfo:
+        # Validate the requested target before enumerating windows: an empty
+        # request is a caller error on every platform, and on Linux it must
+        # not be reported as a missing Windows API.
+        needle = str(title or "").strip().lower()
+        if not handle:
+            if not needle:
+                raise NicoDesktopControlError("Give a window title or handle.")
+            if len(needle) > _TITLE_LIMIT:
+                raise NicoDesktopControlError("Window title is too long.")
         windows = self.windows()
         if handle:
             for item in windows:
                 if item.handle == int(handle):
                     return item
             raise NicoDesktopControlError(f"No visible window with handle {handle}.")
-        needle = str(title or "").strip().lower()
-        if not needle:
-            raise NicoDesktopControlError("Give a window title or handle.")
-        if len(needle) > _TITLE_LIMIT:
-            raise NicoDesktopControlError("Window title is too long.")
         matches = [item for item in windows if needle in item.title.lower()]
         if not matches:
             raise NicoDesktopControlError(f"No window title contains {title!r}.")

@@ -121,9 +121,7 @@ class Outbox:
             raise ClientSyncError("A conversation id is required.")
         body = str(content if content is not None else "")
         if len(body) > _MAX_CONTENT:
-            raise ClientSyncError(
-                f"A message is limited to {_MAX_CONTENT} characters."
-            )
+            raise ClientSyncError(f"A message is limited to {_MAX_CONTENT} characters.")
         client_id = str(client_message_id or "").strip()
         with self._lock:
             if client_id:
@@ -164,9 +162,7 @@ class Outbox:
 
     def count(self) -> int:
         with self._lock:
-            row = self._conn.execute(
-                "SELECT COUNT(*) FROM client_outbox"
-            ).fetchone()
+            row = self._conn.execute("SELECT COUNT(*) FROM client_outbox").fetchone()
         return int(row[0] or 0)
 
     def _attempt(self, client_message_id: str) -> None:

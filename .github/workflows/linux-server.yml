@@ -49,8 +49,29 @@ jobs:
         with:
           enable-cache: true
 
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: rust-${{ runner.os }}-
+
       - name: Install the server extras
         run: uv sync --extra dev --extra server --extra security-signing
+
+      - name: Build the Rust extension
+        # tests/core/test_rust_bridge.py imports the mandatory PyO3 module; a
+        # job that never builds it fails on ModuleNotFoundError instead of
+        # exercising the real extension.
+        run: |
+          uv run maturin develop \
+            --manifest-path rust/crates/openjarvis-python/Cargo.toml
 
       - name: Run the server-path suites
         run: |

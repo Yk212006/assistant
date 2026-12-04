@@ -192,12 +192,8 @@ def _shared_chat_scope(
     shared_state = getattr(request.app.state, "multi_device", None)
     if shared_state is None:
         return None
-    conversation_id = str(
-        getattr(request_body, "conversation_id", "") or ""
-    ).strip()
-    conversation_key = str(
-        getattr(request_body, "conversation_key", "") or ""
-    ).strip()
+    conversation_id = str(getattr(request_body, "conversation_id", "") or "").strip()
+    conversation_key = str(getattr(request_body, "conversation_key", "") or "").strip()
     if not conversation_id and not conversation_key:
         return None
     device_id = str(getattr(request.state, "device_id", "") or "")
@@ -218,17 +214,13 @@ def _shared_chat_scope(
                 # the request is served as an ordinary, unrecorded chat.
                 if not conversation_key:
                     raise
-                conversation, _created = (
-                    shared_state.conversations.ensure_conversation(
-                        conversation_key, title=title, device_id=device_id
-                    )
+                conversation, _created = shared_state.conversations.ensure_conversation(
+                    conversation_key, title=title, device_id=device_id
                 )
                 conversation_id = conversation.conversation_id
         else:
-            conversation, _created = (
-                shared_state.conversations.ensure_conversation(
-                    conversation_key, title=title, device_id=device_id
-                )
+            conversation, _created = shared_state.conversations.ensure_conversation(
+                conversation_key, title=title, device_id=device_id
             )
             conversation_id = conversation.conversation_id
     except Exception as exc:  # noqa: BLE001 - never fail a reply here
@@ -269,9 +261,7 @@ def _shared_remember_reply(scope: _SharedChat, content: str) -> None:
     if not content:
         return
     client_id = (
-        f"{scope.client_message_id}:assistant"
-        if scope.client_message_id
-        else ""
+        f"{scope.client_message_id}:assistant" if scope.client_message_id else ""
     )
     try:
         scope.state.conversations.append_message(
@@ -427,9 +417,7 @@ def _shared_replay(stored: dict, *, stream: bool, model: str):
     chunk, marked ``X-OpenJarvis-Replay`` so a client can tell.
     """
     if not stream:
-        return JSONResponse(
-            content=stored, headers={"X-OpenJarvis-Replay": "1"}
-        )
+        return JSONResponse(content=stored, headers={"X-OpenJarvis-Replay": "1"})
     content = str(stored.get("content") or "")
     first = {
         "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
@@ -450,9 +438,7 @@ def _shared_replay(stored: dict, *, stream: bool, model: str):
             {
                 "index": 0,
                 "delta": {},
-                "finish_reason": str(
-                    stored.get("finish_reason") or "stop"
-                ),
+                "finish_reason": str(stored.get("finish_reason") or "stop"),
             }
         ],
     }
@@ -608,9 +594,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
         if shared.client_message_id:
             status, stored = _shared_reserve(shared)
             if status == REPLY_COMPLETED and stored is not None:
-                return _shared_replay(
-                    stored, stream=request_body.stream, model=model
-                )
+                return _shared_replay(stored, stream=request_body.stream, model=model)
             if status == REPLY_PENDING:
                 raise HTTPException(
                     status_code=409,
@@ -642,9 +626,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                     complexity_info,
                     app_config=config,
                     bus=getattr(request.app.state, "bus", None),
-                    memory_service=getattr(
-                        request.app.state, "memory_service", None
-                    ),
+                    memory_service=getattr(request.app.state, "memory_service", None),
                 )
             elif use_server_agent:
                 streaming = await _handle_agent_stream(
@@ -652,13 +634,9 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                     model,
                     request_body,
                     complexity_info,
-                    trace_store=getattr(
-                        request.app.state, "trace_store", None
-                    ),
+                    trace_store=getattr(request.app.state, "trace_store", None),
                     bus=getattr(request.app.state, "bus", None),
-                    memory_service=getattr(
-                        request.app.state, "memory_service", None
-                    ),
+                    memory_service=getattr(request.app.state, "memory_service", None),
                 )
             else:
                 streaming = await _handle_stream(
@@ -666,14 +644,10 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                     model,
                     request_body,
                     complexity_info,
-                    trace_store=getattr(
-                        request.app.state, "trace_store", None
-                    ),
+                    trace_store=getattr(request.app.state, "trace_store", None),
                     app_config=config,
                     bus=getattr(request.app.state, "bus", None),
-                    memory_service=getattr(
-                        request.app.state, "memory_service", None
-                    ),
+                    memory_service=getattr(request.app.state, "memory_service", None),
                 )
         except Exception:
             # Nothing was streamed, so the claim is released and the user

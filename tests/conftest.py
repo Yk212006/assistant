@@ -123,6 +123,25 @@ def _isolated_openjarvis_home(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _isolated_process_security_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep process-wide security state from leaking between tests.
+
+    ``jarvis`` (the foundation CLI) never installs a permission gateway, but a
+    NICO test — or a NICO command invoked in-process — installs one for the
+    whole process, and the NICO identity variable makes ``load_config()``
+    apply the NICO profile (which installs one too). Left behind, a later CLI
+    test inherits a gateway whose approval prompt consumes the answer meant
+    for the legacy confirmation prompt, so the command appears to deny itself.
+    """
+    from openjarvis.security.permission_gateway import reset_default_gateway
+
+    monkeypatch.delenv("OPENJARVIS_IDENTITY", raising=False)
+    reset_default_gateway()
+    yield
+    reset_default_gateway()
+
+
+@pytest.fixture(autouse=True)
 def _clean_registries() -> None:
     """Ensure each test starts with empty registries and a fresh event bus."""
     ModelRegistry.clear()

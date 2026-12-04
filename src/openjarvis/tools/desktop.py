@@ -866,8 +866,7 @@ class DesktopElementsTool(BaseTool):
                     "window": {
                         "type": "string",
                         "description": (
-                            "Window title substring. Defaults to the foreground "
-                            "window."
+                            "Window title substring. Defaults to the foreground window."
                         ),
                     },
                     "handle": {

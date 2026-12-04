@@ -205,6 +205,8 @@ class PairingStore:
     def _load(self) -> Optional[Dict[str, Any]]:
         if not self._path.exists():
             return None
+        # Tighten (or refuse) a world-readable file before its digest is read.
+        self._check_permissions()
         try:
             import json
 
@@ -217,21 +219,39 @@ class PairingStore:
             raise NicoMobileError(
                 f"The NICO pairing file at {self._path} has no usable code hash."
             )
-        self._check_permissions()
         return payload
 
     def _check_permissions(self) -> None:
-        """Refuse a pairing file other users on this machine can read."""
+        """Tighten, then refuse, a pairing file other users can read.
+
+        A file written before the 0600 rule (or copied without its mode) is
+        corrected *before* its digest is trusted. If it cannot be corrected —
+        a read-only mount, or a file owned by another user — refusing is the
+        only safe outcome, because the alternative is reading a secret other
+        accounts may already see. Windows has no POSIX mode bits, so there is
+        nothing to correct or refuse there.
+        """
         if os.name == "nt":
             return
         try:
             mode = self._path.stat().st_mode & 0o777
         except OSError:  # pragma: no cover - raced away
             return
-        if mode & 0o077:
+        if not mode & 0o077:
+            return
+        try:
+            os.chmod(self._path, 0o600)
+            corrected = self._path.stat().st_mode & 0o777
+        except OSError as exc:
             raise NicoMobileError(
                 f"The NICO pairing file {self._path} is readable by other users "
-                f"(mode {mode:o}). Run `chmod 600` on it or pair again."
+                f"(mode {mode:o}) and could not be tightened: {exc}. Run "
+                "`chmod 600` on it or pair again."
+            ) from exc
+        if corrected & 0o077:
+            raise NicoMobileError(
+                f"The NICO pairing file {self._path} is readable by other users "
+                f"(mode {corrected:o}). Run `chmod 600` on it or pair again."
             )
 
     def pair(

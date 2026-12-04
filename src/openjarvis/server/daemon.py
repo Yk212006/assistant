@@ -50,9 +50,7 @@ def build_server_config(
         options["log_config"] = None
     if tls is not None:
         context = tls
-        options["ssl_context_factory"] = (
-            lambda _config, _default_factory: context
-        )
+        options["ssl_context_factory"] = lambda _config, _default_factory: context
     return uvicorn.Config(app, host=host, port=port, **options)
 
 

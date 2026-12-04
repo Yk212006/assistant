@@ -182,6 +182,67 @@ def test_granted_shell_still_requires_user_confirmation(
     assert ("STEP_RAN" in result.output) is bool(expected_calls)
 
 
+@pytest.mark.parametrize("answer, expected_calls", [("y", 1), ("n", 0), ("", 0)])
+def test_installed_gateway_asks_for_approval_once(skill_cli, answer, expected_calls):
+    """A process-wide gateway replaces the legacy prompt; it does not add one."""
+    from openjarvis.security.permission_gateway import (
+        PermissionGateway,
+        RiskLevel,
+        install_default_gateway,
+        reset_default_gateway,
+    )
+
+    root, cfg, _ = skill_cli
+    policy = root / "policy.json"
+    policy.write_text(
+        json.dumps(
+            {
+                "agents": [
+                    {
+                        "agent_id": "skill:cli",
+                        "grants": [{"capability": "code:execute"}],
+                    }
+                ]
+            }
+        )
+    )
+    cfg.security.capabilities.policy_path = str(policy)
+    write_skill(
+        root,
+        "shell",
+        [
+            {
+                "tool_name": "shell_exec",
+                "arguments_template": '{"command": "echo allowed"}',
+            }
+        ],
+    )
+    gateway = PermissionGateway(
+        db_path=str(root / "approvals-once.db"),
+        auto_approve_max_risk=RiskLevel.READ_ONLY,
+    )
+    install_default_gateway(gateway)
+    try:
+        with patch(
+            "openjarvis.tools.shell_exec.ShellExecTool.execute",
+            return_value=ToolResult(
+                tool_name="shell_exec",
+                content="STEP_RAN",
+                success=True,
+            ),
+        ) as execute:
+            result = CliRunner().invoke(
+                cli, ["skill", "run", "shell"], input=answer + "\n"
+            )
+    finally:
+        reset_default_gateway()
+        gateway.close()
+    assert execute.call_count == expected_calls
+    assert result.output.count("needs approval") == 1
+    assert "Allow execution" not in result.output
+    assert ("STEP_RAN" in result.output) is bool(expected_calls)
+
+
 def test_rate_limit_applies_across_skill_steps(skill_cli):
     root, cfg, bus = skill_cli
     cfg.security.rate_limit_enabled = True

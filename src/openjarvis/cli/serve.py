@@ -402,8 +402,7 @@ def serve(
         key_file = str(getattr(config.server, "tls_key_file", "") or "").strip()
     if bool(cert_file) != bool(key_file):
         raise click.ClickException(
-            "Both server.tls_cert_file and server.tls_key_file are required "
-            "for HTTPS."
+            "Both server.tls_cert_file and server.tls_key_file are required for HTTPS."
         )
     try:
         server_tls = build_context(cert_file, key_file) if cert_file else None
@@ -452,9 +451,7 @@ def serve(
     # A tailnet address can change under a running listener. Watch the address
     # the server actually bound and, if Tailscale stops advertising it, ask
     # Uvicorn to stop so a supervisor rebinds to the new one.
-    recheck = float(
-        getattr(config.server, "tailscale_recheck_seconds", 0.0) or 0.0
-    )
+    recheck = float(getattr(config.server, "tailscale_recheck_seconds", 0.0) or 0.0)
     watcher = (
         TailnetBindWatcher(bind_host, interval=recheck)
         if decision.kind == "tailscale" and recheck > 0
@@ -1088,9 +1085,7 @@ def serve(
     if decision.kind == "tailscale":
         dns_name = str((tailnet_report or {}).get("dns_name") or "")
         if dns_name:
-            console.print(
-                f"  Tailnet: [cyan]{scheme}://{dns_name}:{bind_port}[/cyan]"
-            )
+            console.print(f"  Tailnet: [cyan]{scheme}://{dns_name}:{bind_port}[/cyan]")
         console.print(
             "  Bind is tailnet-only; `nico remote diagnose --probe` checks it."
         )

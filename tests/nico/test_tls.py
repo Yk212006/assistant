@@ -137,7 +137,7 @@ def test_config_loader_reads_the_server_tls_paths(tmp_path):
 
     path = tmp_path / "config.toml"
     path.write_text(
-        "[server]\ntls_cert_file = \"cert.pem\"\ntls_key_file = \"key.pem\"\n",
+        '[server]\ntls_cert_file = "cert.pem"\ntls_key_file = "key.pem"\n',
         encoding="utf-8",
     )
     config = load_config(path=path)
@@ -349,9 +349,7 @@ def test_serve_tailscale_without_a_tailnet_is_actionable(monkeypatch):
     monkeypatch.setattr(serve_module, "load_config", _serve_config)
     monkeypatch.setattr(serve_module, "inject_credentials", lambda: None)
     monkeypatch.setattr(remote_module, "tailscale_report", lambda **kw: report)
-    monkeypatch.setattr(
-        remote_module, "find_tailscale_ipv4", lambda report=None: ""
-    )
+    monkeypatch.setattr(remote_module, "find_tailscale_ipv4", lambda report=None: "")
 
     result = CliRunner().invoke(serve_module.serve, ["--tailscale"])
     assert result.exit_code != 0
@@ -457,8 +455,7 @@ def test_uvicorn_serves_https_with_the_built_context(tmp_path):
                 "127.0.0.1", port, ssl=client, server_hostname="localhost"
             )
             writer.write(
-                b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n"
-                b"Connection: close\r\n\r\n"
+                b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
             )
             await writer.drain()
             response = await asyncio.wait_for(reader.read(), timeout=10)

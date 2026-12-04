@@ -1173,10 +1173,46 @@ class TestPairingCodeLifetime:
             encoding="utf-8",
         )
         assert store.status()["expired"] is True
+        # Reading the legacy file tightened it rather than trusting a
+        # world-readable digest (POSIX modes; Windows has no such bits).
+        if os.name != "nt":
+            assert store.path.stat().st_mode & 0o777 == 0o600
         with pytest.raises(MobilePairingExpiredError):
             store.verify(code)
         store.pair(rotate=True)
         assert store.status()["expired"] is False
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes only")
+    def test_an_insecure_legacy_file_is_tightened_before_its_digest_is_read(
+        self, store
+    ):
+        store.path.write_text(
+            json.dumps({"version": 1, "code_hash": "0" * 64}), encoding="utf-8"
+        )
+        store.path.chmod(0o644)
+        assert store.status()["paired"] is True
+        assert store.path.stat().st_mode & 0o777 == 0o600
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes only")
+    def test_an_insecure_file_that_cannot_be_tightened_is_refused(
+        self, store, monkeypatch
+    ):
+        from openjarvis.nico.mobile import NicoMobileError
+
+        store.path.write_text(
+            json.dumps({"version": 1, "code_hash": "0" * 64}), encoding="utf-8"
+        )
+        store.path.chmod(0o644)
+        real_chmod = os.chmod
+
+        def refuse(path, mode, *args, **kwargs):
+            if str(path) == str(store.path):
+                raise PermissionError("read-only mount")
+            return real_chmod(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(os, "chmod", refuse)
+        with pytest.raises(NicoMobileError, match="readable by other users"):
+            store.status()
 
     def test_the_file_holds_only_a_digest(self, store):
         code = store.pair()
@@ -1461,9 +1497,7 @@ def _checks(payload):
 
 class TestRemoteDiagnostics:
     def test_loopback_is_reported_as_local_only(self):
-        payload = remote_diagnostics(
-            _diag_config(), report=TAILNET_REPORT, api_key=""
-        )
+        payload = remote_diagnostics(_diag_config(), report=TAILNET_REPORT, api_key="")
         checks = _checks(payload)
         assert checks["bind"]["status"] == "warn"
         assert checks["tls"]["status"] == "ok"
@@ -1556,9 +1590,7 @@ def https_api(tmp_path):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield SimpleNamespace(
-            port=server.server_address[1], cert=made["cert_file"]
-        )
+        yield SimpleNamespace(port=server.server_address[1], cert=made["cert_file"])
     finally:
         server.shutdown()
         server.server_close()
@@ -1620,9 +1652,7 @@ class TestProbeHttpsApi:
 
         async def exercise():
             context = tls.build_context(made["cert_file"], made["key_file"])
-            config = build_server_config(
-                app, host="127.0.0.1", port=0, tls=context
-            )
+            config = build_server_config(app, host="127.0.0.1", port=0, tls=context)
             config.load()
             sock = config.bind_socket()
             server = uvicorn.Server(config)
@@ -1664,9 +1694,7 @@ def test_remote_diagnose_prints_checks_and_exits_nonzero(monkeypatch):
     remote_cmd = importlib.import_module("openjarvis.cli.remote_cmd")
     payload = {
         "ok": False,
-        "checks": [
-            {"id": "tailscale", "status": "fail", "message": "not installed"}
-        ],
+        "checks": [{"id": "tailscale", "status": "fail", "message": "not installed"}],
         "url": "https://127.0.0.1:8000",
         "probe_host": "127.0.0.1",
         "port": 8000,

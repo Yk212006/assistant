@@ -231,8 +231,7 @@ class UIAProbe:
             )
         if _powershell() is None:
             raise UIProbeUnavailable(
-                "The UI Automation probe needs PowerShell on PATH "
-                "(powershell or pwsh)."
+                "The UI Automation probe needs PowerShell on PATH (powershell or pwsh)."
             )
         if not self._script.is_file():
             raise UIProbeUnavailable(

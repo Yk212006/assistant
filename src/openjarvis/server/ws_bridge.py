@@ -41,9 +41,7 @@ def create_ws_router(event_bus: EventBus) -> Any:
     # delivery, plus the sequence up to which it has already been served: a
     # reconnecting client replays from a bounded history, and that mark keeps
     # a replayed event from arriving twice.
-    clients: dict[
-        WebSocket, tuple[asyncio.Queue, asyncio.AbstractEventLoop, int]
-    ] = {}
+    clients: dict[WebSocket, tuple[asyncio.Queue, asyncio.AbstractEventLoop, int]] = {}
 
     # A disconnected client can miss events, so the most recent ones are kept
     # to replay on reconnect. ``since`` is a sequence a client already holds.
@@ -96,9 +94,7 @@ def create_ws_router(event_bus: EventBus) -> Any:
         expected_key = getattr(websocket.app.state, "api_key", "")
         if not expected_key or registry is None:
             return False, ""
-        scheme, _, token = websocket.headers.get("authorization", "").partition(
-            " "
-        )
+        scheme, _, token = websocket.headers.get("authorization", "").partition(" ")
         token = token.strip() if scheme.lower() == "bearer" else ""
         if not token:
             return False, ""
@@ -205,9 +201,9 @@ def create_ws_router(event_bus: EventBus) -> Any:
                 for seq, payload in history:
                     if seq <= start:
                         continue
-                    event_agent = (payload.get("data") or {}).get(
-                        "agent_id"
-                    ) or (payload.get("data") or {}).get("agent")
+                    event_agent = (payload.get("data") or {}).get("agent_id") or (
+                        payload.get("data") or {}
+                    ).get("agent")
                     if agent_id and event_agent != agent_id:
                         continue
                     try:

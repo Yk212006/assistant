@@ -149,8 +149,8 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.self_update_cmd import self_update
     from openjarvis.cli.serve import serve
     from openjarvis.cli.shop_cmd import shop as nico_shop
-    from openjarvis.cli.systemd_cmd import systemd as nico_systemd
     from openjarvis.cli.skill_cmd import skill
+    from openjarvis.cli.systemd_cmd import systemd as nico_systemd
     from openjarvis.cli.telemetry_cmd import telemetry
     from openjarvis.cli.tool_cmd import tool
     from openjarvis.cli.vault_cmd import vault

@@ -405,6 +405,7 @@ class ToolExecutor:
         # elevated-risk action can never reach the tool body without an
         # explicit, auditable approval.
         gateway_approval_id = ""
+        gateway_approved = False
         if self._action_gateway is not None:
             try:
                 decision = self._action_gateway.authorize_tool_call(
@@ -451,6 +452,12 @@ class ToolExecutor:
                     },
                 )
             gateway_approval_id = decision.approval_id
+            # An allowed gateway decision means a human already answered (and
+            # the decision is audited), or the call fell inside the configured
+            # auto-approve tier. Asking the legacy boolean question as well
+            # would consume the answer and then read EOF as "no" on piped
+            # stdin, so a single action is confirmed exactly once.
+            gateway_approved = True
 
         # Taint checking (sink policy). The effective taint is the union of any
         # per-call ``_taint`` and the running session taint accumulated from
@@ -492,7 +499,11 @@ class ToolExecutor:
         # boolean prompt; without one, the previous behaviour is unchanged (a
         # non-interactive executor still refuses). Skipping the prompt is only
         # possible because the gateway consumes the approval exactly once.
-        if tool.spec.requires_confirmation and not gateway_approval_id:
+        if (
+            tool.spec.requires_confirmation
+            and not gateway_approval_id
+            and not gateway_approved
+        ):
             if not self._interactive or self._confirm_callback is None:
                 return ToolResult(
                     tool_name=tool_call.name,

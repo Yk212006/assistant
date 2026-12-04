@@ -44,9 +44,7 @@ TASK_PENDING = "pending"
 TASK_RUNNING = "running"
 TASK_COMPLETED = "completed"
 TASK_FAILED = "failed"
-_TASK_STATUSES = frozenset(
-    {TASK_PENDING, TASK_RUNNING, TASK_COMPLETED, TASK_FAILED}
-)
+_TASK_STATUSES = frozenset({TASK_PENDING, TASK_RUNNING, TASK_COMPLETED, TASK_FAILED})
 
 _MAX_CONTENT = 64_000
 _MAX_TITLE = 200
@@ -440,10 +438,13 @@ class ConversationStore:
                 if existing is not None:
                     self._conn.commit()
                     return _message(existing), False
-            if self._conn.execute(
-                "SELECT 1 FROM conversations WHERE conversation_id = ?",
-                (ident,),
-            ).fetchone() is None:
+            if (
+                self._conn.execute(
+                    "SELECT 1 FROM conversations WHERE conversation_id = ?",
+                    (ident,),
+                ).fetchone()
+                is None
+            ):
                 raise ConversationNotFound(f"Unknown conversation {ident}.")
             now = self._clock()
             cursor = self._conn.execute(
@@ -532,9 +533,7 @@ class ConversationStore:
         over and may repeat that work (including its tool calls).
         """
         ident = self._require(conversation_id)
-        key = _clean(
-            client_message_id, limit=_MAX_KEY, what="A client message id"
-        )
+        key = _clean(client_message_id, limit=_MAX_KEY, what="A client message id")
         if not key:
             raise MultiDeviceError(
                 "A client message id is required so a retry cannot "
@@ -595,9 +594,7 @@ class ConversationStore:
     ) -> None:
         """Record the reply for a reserved request, so a retry returns it."""
         ident = self._require(conversation_id)
-        key = _clean(
-            client_message_id, limit=_MAX_KEY, what="A client message id"
-        )
+        key = _clean(client_message_id, limit=_MAX_KEY, what="A client message id")
         if not key:
             return
         body = json.dumps(_json_dict(response)) if response is not None else ""
@@ -616,9 +613,7 @@ class ConversationStore:
             raise
 
     @_serialized
-    def release_reply(
-        self, conversation_id: Any, client_message_id: Any
-    ) -> bool:
+    def release_reply(self, conversation_id: Any, client_message_id: Any) -> bool:
         """Drop a reservation whose generation produced nothing.
 
         Only a ``pending`` claim is removed; a recorded reply is kept so a
@@ -716,9 +711,7 @@ class TaskRegistry:
         task_kind = _clean(kind, limit=_MAX_KEY, what="A task kind")
         if not task_kind:
             raise MultiDeviceError("A task kind is required.")
-        key = _clean(
-            idempotency_key, limit=_MAX_KEY, what="A task idempotency key"
-        )
+        key = _clean(idempotency_key, limit=_MAX_KEY, what="A task idempotency key")
         if not key:
             raise MultiDeviceError(
                 "A task idempotency key is required so a retried request "
@@ -849,9 +842,7 @@ class TaskRegistry:
         error: Any = "",
     ) -> SharedTask:
         if status not in (TASK_COMPLETED, TASK_FAILED):
-            raise MultiDeviceError(
-                "A finished task is either completed or failed."
-            )
+            raise MultiDeviceError("A finished task is either completed or failed.")
         ident = str(task_id or "").strip()
         now = self._clock()
         self._conn.execute("BEGIN IMMEDIATE")
@@ -906,8 +897,7 @@ class TaskRegistry:
     def pending_ids(self) -> List[str]:
         """Return tasks that were accepted but never started (e.g. a restart)."""
         rows = self._conn.execute(
-            "SELECT task_id FROM shared_tasks WHERE status = ?"
-            " ORDER BY created_at",
+            "SELECT task_id FROM shared_tasks WHERE status = ? ORDER BY created_at",
             (TASK_PENDING,),
         ).fetchall()
         return [str(row[0]) for row in rows]
@@ -995,9 +985,7 @@ class TaskRunner:
                 )
             except Exception as exc:  # noqa: BLE001 - recorded, not raised
                 logger.warning("Shared task %s failed: %s", task_id, exc)
-                self._registry.finish(
-                    task_id, status=TASK_FAILED, error=str(exc)
-                )
+                self._registry.finish(task_id, status=TASK_FAILED, error=str(exc))
                 return
             self._registry.finish(
                 task_id,
@@ -1072,16 +1060,12 @@ class MultiDeviceState:
         from openjarvis.core.paths import get_config_dir
 
         nico = getattr(config, "nico", None)
-        configured = str(
-            getattr(nico, "multi_device_db_file", "") or ""
-        ).strip()
+        configured = str(getattr(nico, "multi_device_db_file", "") or "").strip()
         path: Union[str, Path, None] = None
         if configured:
             candidate = Path(configured).expanduser()
             path = (
-                candidate
-                if candidate.is_absolute()
-                else get_config_dir() / candidate
+                candidate if candidate.is_absolute() else get_config_dir() / candidate
             )
         return cls(path, **kwargs)
 

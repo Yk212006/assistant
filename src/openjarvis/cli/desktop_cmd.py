@@ -491,9 +491,7 @@ def _echo_window(window: Any) -> None:
     if window.rect is None:
         geometry = "no rect"
     else:
-        geometry = (
-            f"{window.rect.x},{window.rect.y} {window.rect.w}x{window.rect.h}"
-        )
+        geometry = f"{window.rect.x},{window.rect.y} {window.rect.w}x{window.rect.h}"
     click.echo(
         f'Window 0x{window.handle:X}  {window.process}  "{window.title}"  {geometry}'
     )

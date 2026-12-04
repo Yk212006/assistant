@@ -220,5 +220,9 @@ def test_windows_only_window_operations_are_refused_on_linux():
     from openjarvis.nico.desktop import NicoDesktopError
 
     control = DesktopController(_config(Path.cwd()))
-    with pytest.raises(NicoDesktopError, match="needs Windows"):
+    # Focusing by handle lists windows first on this path, so either platform
+    # refusal message is acceptable; both name Windows as the requirement.
+    with pytest.raises(
+        NicoDesktopError, match="(needs Windows|Windows desktop operation)"
+    ):
         control.window_action("focus", handle=7)

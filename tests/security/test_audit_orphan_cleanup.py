@@ -16,7 +16,6 @@ breaks the chain.
 
 from __future__ import annotations
 
-import hashlib
 import multiprocessing
 import os
 import sqlite3
@@ -121,18 +120,34 @@ def _temporaries(directory: Path) -> list[str]:
 
 
 def _verify_archive_chain(path: Path) -> list[int]:
+    """Verify the archived rows with the production, versioned grammar."""
+    from openjarvis.security.audit import chain_fields, row_chain_hash
+
     with closing(sqlite3.connect(path)) as connection:
         rows = connection.execute(
             "SELECT id, timestamp, event_type, findings_json, content_preview,"
-            " action_taken, row_hash, prev_hash"
+            " action_taken, row_hash, prev_hash, actor_type, actor_id,"
+            " device_id, surface, hash_version"
             " FROM security_events ORDER BY id"
         ).fetchall()
     previous = ""
-    for row_id, ts, etype, findings, preview, action, row_hash, prev_hash in rows:
+    for row in rows:
+        row_id, ts, etype, findings, preview, action, row_hash, prev_hash = row[:8]
+        actor_type, actor_id, device_id, surface, version = chain_fields(row)
         assert prev_hash == previous
-        expected = hashlib.sha256(
-            f"{previous}|{ts}|{etype}|{findings}|{preview}|{action}".encode()
-        ).hexdigest()
+        expected = row_chain_hash(
+            previous,
+            ts,
+            etype,
+            findings,
+            preview,
+            action,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            device_id=device_id,
+            surface=surface,
+            hash_version=version,
+        )
         assert row_hash == expected
         previous = row_hash
     return [int(row[0]) for row in rows]

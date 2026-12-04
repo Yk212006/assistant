@@ -330,6 +330,19 @@ second machine was involved.
 | Non-loopback bind requires a key | **Implemented** | `check_bind_safety` exits when the host is not loopback and no key is configured |
 | WebSocket authentication | **Implemented** | Header Bearer or `openjarvis.key.b64url.` subprotocol, checked before `accept()` |
 | Bind policy / Tailscale detection | **Implemented** | `evaluate_bind`, `tailscale_report`, `find_tailscale_ipv4`, `remote_tailscale_only`, `--tailscale` |
+| Multi-device shared conversations | **Implemented** | `server/multidevice.py` (`ConversationStore`), `/v1/conversations[/{id}/messages]` with `since` catch-up and idempotent create/append |
+| Multi-device background tasks | **Implemented** | `TaskRegistry`, `TaskRunner` (server-side run-once, owner/status/result), `/v1/tasks` |
+| Device-token API access | **Implemented** | `AuthMiddleware(device_verifier=...)`, `DeviceRegistry.verify`, `request.state.device_id`, per-device revocation |
+| Client outbox / local fallback | **Implemented (in-process tests)** | `nico/client_sync.py` `Outbox`, `CentralClient` (`central` vs `local-fallback`), ordered replay |
+| Agent-event replay | **Implemented** | `ws_bridge` event sequence + bounded history, `/v1/agents/events?since=<seq>` |
+| Chat requests use the shared conversation store | **Implemented** | `/v1/chat/completions` accepts `conversation_id` / `conversation_key` / `client_message_id`; the user and assistant turns are stored once and a retry returns the recorded reply |
+| One generation per request id | **Implemented (one claim, not exactly-once)** | `ConversationStore.reserve_reply` / `complete_reply` / `release_reply` over the `chat_calls` table; a crash between generating and recording is recovered after `REPLY_STALE_SECONDS` and may repeat that work |
+| Desktop client uses the central conversation | **Implemented (in-process + typecheck)** | `frontend/src/lib/chat-sync.ts` (durable outbox, `central` vs `local-fallback`), `InputArea` sends the conversation fields, `SyncBadge` says which mode it is in |
+| Persistent state under NICO's data directory | **Implemented** | `_resolve_shared_db_path`, `MultiDeviceState.for_config` resolves a relative `multi_device_db_file`, `client_sync.default_outbox_path` |
+| Revoked device stops receiving live events | **Implemented** | `/v1/agents/events` accepts a device token and re-checks it (read-only `inspect`) before every send, then closes the socket |
+| Replay says when it cannot cover the client | **Implemented** | `replay_gap` marker when `since` predates the retained window |
+| Queued replay is never reordered | **Implemented** | `CentralClient.sync` stops at a stalled message; the desktop outbox stops at the first failure |
+| A task accepted before a restart runs | **Implemented** | `TaskRunner.resume_pending()` (pending only), called by `jarvis serve` |
 | Per-device token store | **Implemented** | `DeviceRegistry`: digest-only, `last_seen`, per-device `revoke` |
 | Enrollment issues a device token | **Missing** | `/v1/mobile/pair` returns the same pairing code, not a token |
 | Individual revocation in normal use | **Missing** | Only CLI-issued tokens can be revoked individually; a paired phone shares the code, so rotation affects every device |
@@ -379,8 +392,65 @@ audit verdict; §23 of `docs/NICO_ARCHITECTURE.md` describes the mechanism.
 | Client stores a token, not the code | **implemented** | `localStorage['nico.device-token']`; `test_client_stores_a_token_not_the_pairing_code` |
 | Client reconnects after a server restart | **implemented** | `test_token_survives_a_backend_restart` |
 | Owner API key unchanged and separate | **implemented (untouched)** | device token rejected where the owner key is required; `test_owner_api_key_is_not_a_mobile_credential` |
-| Credential expiry / renewal | **not implemented** | P0-2 |
-| Device identity in audit events | **not implemented** | P0-3; `SecurityEvent` has no actor field. Approval `decided_by` does carry the device id |
+| Credential expiry / renewal | **implemented in P0-2** — see the table below | P0-2; §24 of the architecture document |
+| Device identity in audit events | **implemented in P0-3** — see the table below | P0-3; `SecurityEvent` carries `actor_type`/`actor_id`/`device_id`/`surface` in the hashed chain |
 | Device token on the FastAPI/WebSocket surface | **not implemented, by design** | `/m/` polls HTTP; `/v1/ws` remains owner-key only |
 | Device list/revoke in the app UI | **not implemented** | P1; CLI only (`nico remote devices list/revoke`) |
 | Native/OS-backed token storage | **not implemented** | `localStorage`; XSS caveat in §23.5 |
+
+## P0-2 implementation evidence (2026-11-22)
+
+Rows that this change moves. Everything not listed keeps its earlier verdict;
+§24 of `docs/NICO_ARCHITECTURE.md` describes the mechanism.
+
+| Capability | Status | Evidence |
+|---|---|---|
+| Device token expires | **implemented** (30 days, `nico.device_token_ttl_days`) | `DeviceRegistry.issue`/`inspect`; `test_issued_token_records_a_deadline`, `test_exactly_at_expiry_is_rejected`, `test_just_after_expiry_is_rejected` |
+| Expired is distinguishable from revoked | **implemented** (internally; `401 expired-device` vs `401 bad-device`) | `test_expired_and_revoked_are_distinguishable`, `test_expired_token_gets_a_distinct_error` |
+| Pairing code expires | **implemented** (60 minutes, `nico.mobile_pairing_ttl_minutes`) | `test_a_code_expires_at_the_boundary`, `test_expired_pairing_code_cannot_enroll`, `test_a_file_without_an_expiry_must_be_rotated` |
+| Pairing lockout unaffected by expiry | **implemented** | `test_the_lockout_survives_expiry` |
+| Explicit device-token renewal | **implemented** (`POST /v1/mobile/renew`) | `test_renewal_rotates_the_secret_and_keeps_the_identity`, `test_renewal_rotates_over_http` |
+| Old token dies at renewal | **implemented** | `test_old_token_stops_working_after_renewal`, `test_renewal_keeps_the_device_working_and_kills_the_old_token` (browser) |
+| A device can renew only itself | **implemented** | `test_a_device_cannot_renew_another_device`, `test_renew_ignores_a_supplied_device_id` |
+| Failed renewal keeps the working token | **implemented** | `test_a_failed_renewal_keeps_the_working_credential` |
+| Pairing code cannot renew | **implemented** | `test_renew_rejects_the_pairing_code` |
+| In-place schema migration | **implemented**, fail closed for legacy rows | `TestDeviceSchemaMigration` (3 tests) |
+| Expiry survives a restart | **implemented** | `test_expiry_survives_a_restart`, `test_two_devices_keep_independent_deadlines` |
+| Deterministic expiry tests | **implemented** (injected clock, no sleeps) | `_Clock` in `tests/nico/test_remote.py` |
+| Client handles expiry and renewal | **implemented**, browser-verified | `test_client_shows_the_expired_and_renewal_paths`; Playwright run in `docs/NICO_TEST_REPORT.md` |
+| Server reports expiry to the client | **implemented** (`expires_at`, `device_expires_at`) | `test_status_reports_the_expiry`, `test_dashboard_includes_the_device_identity` |
+| Short-lived access + refresh tokens | **not implemented** | separate roadmap row; renewal is explicit, not a refresh loop |
+| Audit row for renewal or expiry | **implemented in P0-3** for renewal, enrollment and revocation | `device_renewed`/`device_enrolled`/`device_revoked`; an expiry *refusal* is still not a distinct event |
+| Immediate revocation/expiry push to a device | **not implemented** | a device learns on its next request |
+
+## P0-3 implementation evidence (2026-11-22)
+
+Rows this change moves. §25 of `docs/NICO_ARCHITECTURE.md` describes the actor
+model, the versioned chain hash and the surface wiring.
+
+| Capability | Status | Evidence |
+|---|---|---|
+| Authenticated actor per request | **implemented** (`security/actor.py`) | `test_use_actor_publishes_the_actor_for_the_block`, `test_two_devices_hold_different_actors` |
+| Mobile identity from the verified token | **implemented** | `test_dashboard_identity_comes_from_the_token`, `test_a_mobile_device_is_never_the_local_owner` |
+| Client-supplied device id cannot spoof | **implemented** | `test_device_identity_is_not_taken_from_the_request`, `test_dashboard_identity_comes_from_the_token` |
+| Missing identity fails closed | **implemented** | `test_missing_identity_does_not_become_the_owner` |
+| Unauthenticated request sets no actor | **implemented** | `test_unauthenticated_request_sets_no_actor` |
+| Context resets after success and exception | **implemented** | `test_context_resets_after_success`, `test_context_resets_after_an_exception` |
+| No identity leakage between threads/tasks | **implemented** | `test_concurrent_threads_do_not_share_identity`, `test_concurrent_async_tasks_do_not_share_identity`, `test_two_devices_report_their_own_identity_concurrently` |
+| Background work does not inherit owner | **implemented** | `test_background_thread_does_not_inherit_the_actor`, `test_an_authorised_continuation_carries_the_actor_it_was_given` |
+| Local owner authorization unchanged | **implemented** | `test_local_owner_still_works`, `test_local_owner_still_needs_approval_for_a_high_risk_action` |
+| Internal agents unchanged | **implemented** | `test_an_agent_keeps_its_own_assignment` |
+| Device cannot obtain owner privileges | **implemented** | `test_a_mobile_device_is_never_the_local_owner`, `test_a_device_cannot_grant_itself_owner_by_dropping_the_actor` |
+| Explicit assignment overrides the surface role | **implemented** | `test_an_explicit_assignment_overrides_the_surface_role` |
+| WhatsApp identity after the allow-list | **implemented** | `test_whatsapp_identity_is_established_only_after_the_allowlist` |
+| Approval records the authenticated device | **implemented** | `test_approval_records_the_authenticated_device`, `test_whatsapp_decision_is_attributed_to_the_contact` |
+| Approval row and event agree | **implemented** | `test_approval_row_and_its_security_event_agree`, `test_a_denial_is_attributed_too` |
+| Audit rows name the actor | **implemented** | `test_a_new_event_carries_the_authenticated_actor`, `test_a_local_owner_event_records_the_owner` |
+| Enrollment/renewal/revocation audited | **implemented** | `test_renewal_rotates_the_token_and_audits_the_device`, `test_enrollment_is_audited_without_the_pairing_code`, `_audit_revocation` |
+| Tokens and pairing codes never audited | **implemented** | `test_renewal_rotates_the_token_and_audits_the_device`, `test_enrollment_is_audited_without_the_pairing_code` |
+| Idempotent schema migration | **implemented** | `test_migration_is_idempotent` |
+| Old audit rows stay readable | **implemented** | `test_legacy_rows_stay_readable_and_verifiable` |
+| Historical archives still verify | **implemented** | `test_an_archive_without_actor_columns_still_verifies` |
+| Merkle integrity incl. actor identity | **implemented** (versioned hash) | `test_actor_identity_is_covered_by_the_chain_hash`, `test_a_new_archive_keeps_actor_identity_and_verifies` |
+| Expiry refusal as its own audit event | **not implemented** | a rejected expired/revoked token returns 401 and writes no event |
+| Per-device role management UI | **not implemented** | `nico rbac assign mobile:<device-id> <role>` |

@@ -9,14 +9,17 @@ allowed to replace a good one.
 from __future__ import annotations
 
 import logging
+import os
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from openjarvis.nico.backup import (
     NicoBackupError,
     create_backup,
+    resolve_passphrase,
     verify_backup,
 )
 
@@ -24,6 +27,13 @@ logger = logging.getLogger("openjarvis.nico.backup_schedule")
 
 _PREFIX = "nico-backup-"
 _SUFFIX = ".nico"
+
+#: One backup at a time per backup directory. The systemd oneshot unit never
+#: overlaps itself, but a manual `jarvis backup schedule` beside the timer
+#: would write two archives and rotate twice; the lock makes the second run
+#: report that a backup is already running instead of racing the first.
+_LOCK_NAME = ".nico-backup.lock"
+_LOCK_STALE_SECONDS = 6 * 3600
 
 
 class BackupScheduleError(RuntimeError):
@@ -50,6 +60,79 @@ def keep_count(config: Any = None) -> int:
         return max(1, min(int(getattr(nico, "backup_keep", 7) or 7), 365))
     except (TypeError, ValueError):
         return 7
+
+
+#: Mount points a Linux/macOS desktop uses for removable media. There is no
+#: portable "is removable" flag: Linux mount options do not carry one, so the
+#: path is the only reliable signal outside Windows.
+_POSIX_EXTERNAL_PREFIXES = ("/media/", "/mnt/", "/run/media/", "/Volumes/")
+
+
+def _is_external_mount(device: str, mount: str, opts: str, *, windows: bool) -> bool:
+    """Whether the volume at *mount* looks like removable media.
+
+    Windows reports removable drives through the drive letter; POSIX systems
+    mount them under a conventional directory instead. The platform is passed
+    in so both branches are testable without faking ``os.name``.
+    """
+    if "removable" in opts:
+        return True
+    if windows:
+        return bool(device) and str(device).upper().startswith(("E:", "F:", "G:", "H:"))
+    return str(mount).startswith(_POSIX_EXTERNAL_PREFIXES)
+
+
+def _unlink(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def _acquire_lock(lock: Path) -> Optional[int]:
+    """Create the lock file exclusively; break a stale one at most once.
+
+    A lock older than ``_LOCK_STALE_SECONDS`` is presumed left by a killed
+    backup: without that escape a crash would block every later backup
+    forever. It is never broken while it is still fresh.
+    """
+    for attempt in (0, 1):
+        try:
+            return os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            try:
+                age = time.time() - lock.stat().st_mtime
+            except OSError:
+                return None
+            if attempt or age < _LOCK_STALE_SECONDS:
+                return None
+            logger.warning(
+                "Removing a stale backup lock (%s, %d s old)", lock, int(age)
+            )
+            _unlink(lock)
+        except OSError as exc:
+            raise BackupScheduleError(
+                f"Could not create the backup lock {lock}: {exc}"
+            ) from exc
+    return None
+
+
+@contextmanager
+def exclusive(directory: Path) -> Iterator[None]:
+    """Hold the backup lock for *directory*, or report who holds it."""
+    lock = directory / _LOCK_NAME
+    descriptor = _acquire_lock(lock)
+    if descriptor is None:
+        raise BackupScheduleError(
+            f"Another backup is already running ({lock}). NICO does not "
+            "start a second one: wait for the first to finish, then re-run."
+        )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(f"{os.getpid()} {int(time.time())}\n")
+        yield
+    finally:
+        _unlink(lock)
 
 
 def _drive_info(directory: Path) -> Dict[str, Any]:
@@ -82,8 +165,11 @@ def _drive_info(directory: Path) -> Dict[str, Any]:
     info["device"] = best.device
     info["filesystem"] = best.fstype
     opts = (best.opts or "").lower()
-    info["is_external"] = "removable" in opts or (
-        best.device and str(best.device).upper().startswith(("E:", "F:", "G:", "H:"))
+    info["is_external"] = _is_external_mount(
+        str(best.device or ""),
+        str(best.mountpoint or ""),
+        opts,
+        windows=os.name == "nt",
     )
     try:
         usage = psutil.disk_usage(best.mountpoint)
@@ -196,15 +282,20 @@ def run_scheduled(
         raise BackupScheduleError(
             f"The backup directory does not exist (is the SSD connected?): {directory}"
         )
-    target = destination_for(config, now=now)
-    created = create_backup(target, passphrase=passphrase, config=config, now=now)
-    verified = verify_backup(target, passphrase=passphrase)
-    if not verified.get("verified", False):
-        raise NicoBackupError(
-            "The new backup failed verification; it was left in place for "
-            "inspection and rotation was skipped."
-        )
-    removed = rotate(config)
+    # Windows can fall back to DPAPI without a passphrase; nothing else can, so
+    # resolve the environment/file source here instead of making every caller
+    # remember that NICO_BACKUP_PASSPHRASE exists.
+    passphrase = passphrase or resolve_passphrase()
+    with exclusive(directory):
+        target = destination_for(config, now=now)
+        created = create_backup(target, passphrase=passphrase, config=config, now=now)
+        verified = verify_backup(target, passphrase=passphrase)
+        if not verified.get("verified", False):
+            raise NicoBackupError(
+                "The new backup failed verification; it was left in place for "
+                "inspection and rotation was skipped."
+            )
+        removed = rotate(config)
     logger.info("Scheduled backup written to %s", target)
     return {
         "ran": True,
@@ -218,6 +309,7 @@ def run_scheduled(
 __all__ = [
     "BackupScheduleError",
     "backup_dir",
+    "exclusive",
     "destination_for",
     "interval_hours",
     "is_due",

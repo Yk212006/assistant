@@ -227,6 +227,38 @@ def _resolve_server_model(
     help="Agent for chat requests (simple, orchestrator, react, openhands).",
 )
 @click.option(
+    "--tailscale",
+    "tailscale_bind",
+    is_flag=True,
+    help="Bind the detected Tailscale address (tailnet-only, no LAN exposure).",
+)
+@click.option(
+    "--allow-network",
+    is_flag=True,
+    help=(
+        "Permit binding a LAN or wildcard address; NICO is then reachable "
+        "beyond loopback and the tailnet."
+    ),
+)
+@click.option(
+    "--tls-cert-file",
+    default=None,
+    help="PEM certificate for HTTPS (default: server.tls_cert_file).",
+)
+@click.option(
+    "--tls-key-file",
+    default=None,
+    help="PEM private key for HTTPS (default: server.tls_key_file).",
+)
+@click.option(
+    "--allow-insecure-plaintext",
+    is_flag=True,
+    help=(
+        "Permit a non-loopback bind without TLS; the API key and every "
+        "request then travel in clear text."
+    ),
+)
+@click.option(
     "--log-file",
     "log_file",
     default="",
@@ -257,6 +289,11 @@ def serve(
     engine_key: str | None,
     model_name: str | None,
     agent_name: str | None,
+    tailscale_bind: bool,
+    allow_network: bool,
+    tls_cert_file: str | None,
+    tls_key_file: str | None,
+    allow_insecure_plaintext: bool,
     log_file: str,
     log_max_bytes: int,
     log_backups: int,
@@ -300,6 +337,129 @@ def serve(
     # Resolve host/port from CLI args or config
     bind_host = host or config.server.host
     bind_port = port if port is not None else config.server.port
+
+    from openjarvis.nico.remote import (
+        TailnetBindWatcher,
+        evaluate_bind,
+        find_tailscale_ipv4,
+        is_tailscale_address,
+        tailscale_report,
+    )
+    from openjarvis.nico.tls import TlsError, build_context, describe_certificate
+
+    # Resolve the tailnet address before anything slow: a missing Tailscale
+    # client, a stopped backend or a changed address must fail with an
+    # actionable message rather than a socket error later.
+    tailscale_only = bool(
+        getattr(getattr(config, "nico", None), "remote_tailscale_only", False)
+    )
+    tailnet_report = None
+    if tailscale_bind:
+        if host:
+            raise click.ClickException(
+                "Use either --host or --tailscale, not both: the Tailscale "
+                "address is detected for you."
+            )
+        tailnet_report = tailscale_report()
+        resolved = find_tailscale_ipv4(tailnet_report)
+        if not resolved:
+            raise click.ClickException(
+                "No Tailscale address was detected. "
+                + (
+                    str(tailnet_report.get("error") or "")
+                    or "Install Tailscale and log in first."
+                )
+            )
+        bind_host = resolved
+    elif is_tailscale_address(bind_host) or tailscale_only:
+        tailnet_report = tailscale_report()
+
+    # The same bind policy the mobile server uses: loopback always, a tailnet
+    # address only when Tailscale reports it, and LAN/wildcard only when the
+    # owner asked for that exposure.
+    decision = evaluate_bind(
+        bind_host,
+        allow_network=allow_network,
+        tailscale_only=tailscale_only or tailscale_bind,
+        report=tailnet_report,
+    )
+    if not decision.allowed:
+        raise click.ClickException(decision.reason)
+    bind_host = decision.host
+    if decision.warning:
+        console.print(f"[yellow bold]WARNING:[/yellow bold] {decision.warning}")
+
+    # Resolve HTTPS before any engine, tool or scheduler work so a missing or
+    # unloadable certificate fails immediately instead of after a slow start.
+    if tls_cert_file or tls_key_file:
+        if not tls_cert_file or not tls_key_file:
+            raise click.ClickException(
+                "Both --tls-cert-file and --tls-key-file are required for HTTPS."
+            )
+        cert_file, key_file = tls_cert_file, tls_key_file
+    else:
+        cert_file = str(getattr(config.server, "tls_cert_file", "") or "").strip()
+        key_file = str(getattr(config.server, "tls_key_file", "") or "").strip()
+    if bool(cert_file) != bool(key_file):
+        raise click.ClickException(
+            "Both server.tls_cert_file and server.tls_key_file are required "
+            "for HTTPS."
+        )
+    try:
+        server_tls = build_context(cert_file, key_file) if cert_file else None
+    except TlsError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    # A certificate must name the tailnet address (or its MagicDNS name) or
+    # every client will reject it, so say so at startup instead of leaving the
+    # owner to debug a verification error on the phone.
+    if server_tls is not None and decision.kind == "tailscale":
+        try:
+            names = [
+                str(item)
+                for item in (describe_certificate(cert_file).get("hosts") or [])
+            ]
+        except TlsError:
+            names = []
+        dns_name = str((tailnet_report or {}).get("dns_name") or "")
+        if bind_host not in names and (not dns_name or dns_name not in names):
+            console.print(
+                "[yellow bold]WARNING:[/yellow bold] The certificate does not "
+                f"include {bind_host}"
+                + (f" or {dns_name}" if dns_name else "")
+                + "; remote clients will reject it. Regenerate it with "
+                "`nico remote tls generate --host <address>`."
+            )
+
+    # The per-install API key travels in an Authorization header, so plain
+    # HTTP is only acceptable on a loopback listener. A wider bind needs TLS
+    # unless the owner explicitly accepts exposing the key on that link.
+    if server_tls is None and decision.kind != "loopback":
+        if not allow_insecure_plaintext:
+            raise click.ClickException(
+                f"Refusing to serve {bind_host} without TLS: the API key and "
+                "every request would travel in clear text. Set "
+                "server.tls_cert_file and server.tls_key_file (or pass "
+                "--tls-cert-file/--tls-key-file). Pass "
+                "--allow-insecure-plaintext only on a trusted network."
+            )
+        console.print(
+            "[yellow bold]WARNING:[/yellow bold] Plain HTTP on "
+            f"{bind_host}; the API key and every request are readable by the "
+            "network."
+        )
+
+    # A tailnet address can change under a running listener. Watch the address
+    # the server actually bound and, if Tailscale stops advertising it, ask
+    # Uvicorn to stop so a supervisor rebinds to the new one.
+    recheck = float(
+        getattr(config.server, "tailscale_recheck_seconds", 0.0) or 0.0
+    )
+    watcher = (
+        TailnetBindWatcher(bind_host, interval=recheck)
+        if decision.kind == "tailscale" and recheck > 0
+        else None
+    )
 
     # Set up engine
     register_builtin_models()
@@ -783,17 +943,9 @@ def serve(
     # --- Channel Gateway: API key, sessions, ChannelBridge ---
     import os as _os
 
-    api_key = _os.environ.get("OPENJARVIS_API_KEY", "")
-    if not api_key:
-        try:
-            import tomllib
+    from openjarvis.server.auth_middleware import resolve_api_key
 
-            _cfg_path = str(get_config_dir() / "config.toml")
-            with open(_cfg_path, "rb") as _f:
-                _raw = tomllib.load(_f)
-            api_key = _raw.get("server", {}).get("auth", {}).get("api_key", "")
-        except (FileNotFoundError, ImportError):
-            pass
+    api_key = resolve_api_key(config)
 
     from openjarvis.server.auth_middleware import check_bind_safety
 
@@ -865,6 +1017,33 @@ def serve(
         except Exception as exc:  # noqa: BLE001 - never block the HTTP server
             logger.warning("NICO notification scheduler did not start: %s", exc)
 
+    # Shared multi-device state: one conversation and task record per server,
+    # so the phone, the desktop client and future clients never keep their own
+    # copy. Device tokens authenticate these API requests when a key is set,
+    # and revoking one device stops only that device.
+    device_registry = None
+    multi_device = None
+    if nico_requested:
+        try:
+            from openjarvis.nico.remote import DeviceRegistry
+
+            device_registry = DeviceRegistry(config=config)
+        except Exception as exc:  # noqa: BLE001 - never block serving
+            logger.warning("NICO device registry did not open: %s", exc)
+        if bool(getattr(getattr(config, "nico", None), "multi_device", True)):
+            try:
+                from openjarvis.server.multidevice import MultiDeviceState
+
+                multi_device = MultiDeviceState.for_config(config)
+                # A task accepted just before a restart never started, so
+                # starting it now cannot repeat its side effects. A task
+                # that was already running is left alone on purpose.
+                resumed = multi_device.runner.resume_pending()
+                if resumed:
+                    logger.info("Resumed %d pending NICO task(s)", resumed)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Multi-device state did not open: %s", exc)
+
     cors_origins = _resolve_server_cors_origins(config.server.cors_origins)
     app = create_app(
         engine,
@@ -889,15 +1068,32 @@ def serve(
         api_key=api_key,
         webhook_config=webhook_config,
         cors_origins=cors_origins,
+        device_registry=device_registry,
+        multi_device=multi_device,
     )
 
+    scheme = "https" if server_tls is not None else "http"
     console.print(
         f"[green]Starting OpenJarvis API server[/green]\n"
         f"  Engine: [cyan]{engine_name}[/cyan]\n"
         f"  Model:  [cyan]{model_name}[/cyan]\n"
         f"  Agent:  [cyan]{agent_key or 'none'}[/cyan]\n"
-        f"  URL:    [cyan]http://{bind_host}:{bind_port}[/cyan]"
+        f"  URL:    [cyan]{scheme}://{bind_host}:{bind_port}[/cyan]"
     )
+    if multi_device is not None:
+        console.print(
+            "  Devices:  [cyan]shared conversations and tasks[/cyan]\n"
+            f"            [cyan]{multi_device.db_path}[/cyan]"
+        )
+    if decision.kind == "tailscale":
+        dns_name = str((tailnet_report or {}).get("dns_name") or "")
+        if dns_name:
+            console.print(
+                f"  Tailnet: [cyan]{scheme}://{dns_name}:{bind_port}[/cyan]"
+            )
+        console.print(
+            "  Bind is tailnet-only; `nico remote diagnose --probe` checks it."
+        )
 
     # Warn about wildcard CORS on non-loopback
     import ipaddress as _ipa
@@ -923,8 +1119,22 @@ def serve(
             port=bind_port,
             log_level="info",
             disable_default_logging=bool(log_file),
+            tls=server_tls,
+            monitor=watcher,
         )
     finally:
         # Uvicorn returns after its shutdown hooks, so this covers Ctrl+C and
         # a programmatic stop: the scheduler thread is joined, not abandoned.
+        if multi_device is not None:
+            multi_device.close()
+        if device_registry is not None:
+            device_registry.close()
         _stop_nico_runtime()
+
+    if watcher is not None and watcher.triggered:
+        console.print(
+            "[red bold]Tailnet address changed.[/red bold] The listener was "
+            "stopped so a supervisor can restart it on the current address; "
+            "restart `jarvis serve --tailscale` if it is not supervised."
+        )
+        sys.exit(1)

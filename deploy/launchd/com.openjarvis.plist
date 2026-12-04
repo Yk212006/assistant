@@ -8,7 +8,9 @@
          Mac but not the network, so no API key is required. To expose it on
          your LAN, change the host below to 0.0.0.0 AND uncomment the
          EnvironmentVariables block to set an API key (an unauthenticated
-         0.0.0.0 server will refuse to start). -->
+         0.0.0.0 server will refuse to start). A non-loopback listener also
+         needs server.tls_cert_file/server.tls_key_file for HTTPS, or the
+         explicit --allow-insecure-plaintext argument. -->
     <key>ProgramArguments</key>
     <array>
         <string>/usr/local/bin/jarvis</string>

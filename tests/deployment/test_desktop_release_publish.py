@@ -11,7 +11,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_stable_publication_waits_for_every_build_and_manifest():
-    jobs = yaml.safe_load((ROOT / ".github/workflows/desktop.yml").read_text())["jobs"]
+    jobs = yaml.safe_load(
+        (ROOT / ".github/workflows/desktop.yml").read_text(encoding="utf-8")
+    )["jobs"]
     build = jobs["build-and-release"]
     platforms = {item["platform"] for item in build["strategy"]["matrix"]["include"]}
     assert platforms == {"ubuntu-22.04", "macos-15", "windows-latest", "windows-11-arm"}
@@ -27,7 +29,9 @@ def test_stable_publication_waits_for_every_build_and_manifest():
 
 
 def test_download_aliases_copy_the_verified_versioned_files(tmp_path):
-    jobs = yaml.safe_load((ROOT / ".github/workflows/desktop.yml").read_text())["jobs"]
+    jobs = yaml.safe_load(
+        (ROOT / ".github/workflows/desktop.yml").read_text(encoding="utf-8")
+    )["jobs"]
     script = next(
         step["run"]
         for step in jobs["publish-stable-release"]["steps"]
@@ -64,6 +68,8 @@ def test_download_aliases_copy_the_verified_versioned_files(tmp_path):
         },
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     assert result.returncode == 0, result.stderr

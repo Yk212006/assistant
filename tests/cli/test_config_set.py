@@ -22,7 +22,7 @@ class TestConfigSet:
             )
         assert result.exit_code == 0
         assert config_file.exists()
-        content = config_file.read_text()
+        content = config_file.read_text(encoding="utf-8")
         assert "vllm" in content
 
     def test_set_engine_ollama_host(self, tmp_path: Path) -> None:
@@ -39,7 +39,7 @@ class TestConfigSet:
                 ["config", "set", "engine.ollama.host", "http://192.168.1.50:11434"],
             )
         assert result.exit_code == 0
-        content = config_file.read_text()
+        content = config_file.read_text(encoding="utf-8")
         assert "http://192.168.1.50:11434" in content
 
     def test_set_preserves_existing_keys(self, tmp_path: Path) -> None:
@@ -56,7 +56,7 @@ class TestConfigSet:
                 cli, ["config", "set", "engine.default", "vllm"]
             )
         assert result.exit_code == 0
-        content = config_file.read_text()
+        content = config_file.read_text(encoding="utf-8")
         assert "vllm" in content
         assert "qwen2.5:3b" in content
 
@@ -160,7 +160,7 @@ class TestConfigSet:
         assert result.exit_code == 0
         output_lower = result.output.lower()
         assert "unreachable" in output_lower or "warning" in output_lower
-        content = config_file.read_text()
+        content = config_file.read_text(encoding="utf-8")
         assert "http://myserver:11434" in content
 
     def test_set_integer_value(self, tmp_path: Path) -> None:
@@ -173,7 +173,7 @@ class TestConfigSet:
                 cli, ["config", "set", "intelligence.max_tokens", "2048"]
             )
         assert result.exit_code == 0
-        content = config_file.read_text()
+        content = config_file.read_text(encoding="utf-8")
         assert "2048" in content
 
     def test_set_float_value(self, tmp_path: Path) -> None:
@@ -186,7 +186,7 @@ class TestConfigSet:
                 cli, ["config", "set", "intelligence.temperature", "0.9"]
             )
         assert result.exit_code == 0
-        content = config_file.read_text()
+        content = config_file.read_text(encoding="utf-8")
         assert "0.9" in content
 
     def test_set_missing_args(self) -> None:

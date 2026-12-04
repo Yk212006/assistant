@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
@@ -791,6 +792,33 @@ class TestMobileWeb:
             assert marker in text, path
             assert headers["Cache-Control"].startswith("public")
 
+    def test_dashboard_reports_the_calling_device(self, web):
+        status, _, payload, _ = request(
+            web.server, "/v1/mobile/dashboard", token=web.token
+        )
+        assert status == 200
+        assert payload["device_id"] == web.device_id
+        assert payload["device_label"] == "test phone"
+        assert payload["device_expires_at"]
+
+    def test_client_shows_the_expired_and_renewal_paths(self, web):
+        _, _, _, js = request(web.server, "/m/app.js")
+        assert "expired-device" in js
+        assert "'/v1/mobile/renew'" in js
+        assert "This device token expired" in js
+        assert "setToken(data.token)" in js
+
+    def test_client_does_not_clear_the_token_on_a_failed_renewal(self, web):
+        _, _, _, js = request(web.server, "/m/app.js")
+        renew = js[js.index("renewBtn').addEventListener") :]
+        failure = renew[
+            renew.index("if (error.message !== 'expired')") : renew.index(".finally(")
+        ]
+        # A refused or failed renewal surfaces the error and keeps the token;
+        # only an authentication answer clears it.
+        assert "forgetToken" not in failure
+        assert "Could not renew this device token" in failure
+
     def test_app_script_escapes_the_newlines_it_joins(self, web):
         # A real newline inside a JS string literal stops the whole script from
         # parsing, which would leave the app unable to authenticate at all.
@@ -1108,3 +1136,187 @@ class TestMobileCli:
         result = self.invoke(monkeypatch, config, ["whatsapp", "--check"])
         assert result.exit_code == 0, result.output
         assert "Allow-listed contacts: 1" in result.output
+
+
+# ---------------------------------------------------------------------------
+# Device identity (P0-3)
+# ---------------------------------------------------------------------------
+
+
+def _audit_rows(path) -> List[tuple]:
+    import sqlite3
+
+    connection = sqlite3.connect(path)
+    try:
+        return connection.execute(
+            "SELECT event_type, actor_type, actor_id, device_id, surface,"
+            " content_preview, action_taken FROM security_events ORDER BY id"
+        ).fetchall()
+    finally:
+        connection.close()
+
+
+class TestDeviceIdentity:
+    def test_dashboard_identity_comes_from_the_token(self, web):
+        status, _, payload, _ = request(
+            web.server,
+            "/v1/mobile/dashboard?device_id=deadbeef",
+            token=web.token,
+            headers={"X-Device-Id": "deadbeef", "X-Actor-Id": "owner"},
+        )
+        assert status == 200
+        assert payload["device_id"] == web.device_id
+        assert payload["device_id"] != "deadbeef"
+
+    def test_two_devices_report_their_own_identity_concurrently(self, web):
+        status, _, second, _ = request(
+            web.server,
+            "/v1/mobile/pair",
+            method="POST",
+            body={"code": web.code, "label": "second phone"},
+        )
+        assert status == 200, second
+        pairs = [
+            (web.token, web.device_id),
+            (second["token"], second["device_id"]),
+        ] * 8
+
+        def dashboard(pair):
+            token, expected = pair
+            code, _, payload, _ = request(
+                web.server, "/v1/mobile/dashboard", token=token
+            )
+            return code, payload.get("device_id"), expected
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(dashboard, pairs))
+        assert all(code == 200 and seen == expected for code, seen, expected in results)
+
+    def test_client_retries_a_rotated_token_instead_of_forgetting_it(self, web):
+        _, _, _, js = request(web.server, "/m/app.js")
+        api = js[js.index("function api(") : js.index("function showPairing")]
+        assert "var presented = token();" in api
+        assert "token() !== presented" in api
+        assert "return api(path, options, true)" in api
+        # The retry is decided before any token is cleared.
+        assert api.index("token() !== presented") < api.index("forgetToken()")
+
+    def test_unauthenticated_request_sets_no_actor(self, web):
+        from openjarvis.security.actor import current_actor
+
+        status, _, payload, _ = request(web.server, "/v1/mobile/status")
+        assert status == 401
+        assert payload["code"] == "unpaired"
+        assert current_actor() is None
+
+    def test_renewal_rotates_the_token_and_audits_the_device(self, web, tmp_path):
+        from openjarvis.security.actor import current_actor
+
+        audit_path = tmp_path / "audit.db"
+        web.chat.config.security = SimpleNamespace(audit_log_path=str(audit_path))
+        old = web.token
+        status, _, payload, _ = request(
+            web.server, "/v1/mobile/renew", method="POST", body={}, token=old
+        )
+        assert status == 200, payload
+        assert payload["device_id"] == web.device_id
+        assert payload["token"] != old
+        assert payload["expires_at"]
+
+        # The rotated credential is the live one; the old one is refused.
+        assert (
+            request(web.server, "/v1/mobile/status", token=payload["token"])[0] == 200
+        )
+        assert request(web.server, "/v1/mobile/status", token=old)[0] == 401
+
+        rows = _audit_rows(audit_path)
+        renewed = [row for row in rows if row[0] == "device_renewed"]
+        assert renewed, rows
+        _, actor_type, actor_id, device_id, surface, preview, action = renewed[-1]
+        assert (actor_type, actor_id, device_id, surface) == (
+            "mobile",
+            web.device_id,
+            web.device_id,
+            "mobile-web",
+        )
+        assert action == "renewed"
+        # No credential material anywhere in the record.
+        recorded = " ".join(
+            str(cell) for row in rows for cell in row if cell is not None
+        )
+        assert old not in recorded
+        assert payload["token"] not in recorded
+        assert current_actor() is None
+
+    def test_enrollment_is_audited_without_the_pairing_code(self, web, tmp_path):
+        audit_path = tmp_path / "audit.db"
+        web.chat.config.security = SimpleNamespace(audit_log_path=str(audit_path))
+        status, _, issued, _ = request(
+            web.server,
+            "/v1/mobile/pair",
+            method="POST",
+            body={"code": web.code, "label": "third phone"},
+        )
+        assert status == 200, issued
+        rows = _audit_rows(audit_path)
+        enrolled = [row for row in rows if row[0] == "device_enrolled"]
+        assert enrolled
+        assert enrolled[-1][1] == "mobile"
+        assert enrolled[-1][3] == issued["device_id"]
+        recorded = " ".join(
+            str(cell) for row in rows for cell in row if cell is not None
+        )
+        assert issued["token"] not in recorded
+        assert web.code not in recorded
+
+    def test_whatsapp_identity_is_established_only_after_the_allowlist(self):
+        from openjarvis.security.actor import current_actor
+
+        seen: Dict[str, Any] = {}
+
+        def ask(prompt, prior):
+            seen["actor"] = current_actor()
+            return "ok"
+
+        chat = NicoMobileChat(nico_config(), ask=ask)
+        bridge = WhatsAppChatBridge(chat, whatsapp_service(FakeChannel()))
+        try:
+            # Not allow-listed: refused before any identity exists.
+            assert bridge.handle_inbound("default", "15550000000", "hello") is None
+            assert seen == {}
+
+            assert bridge.handle_inbound("default", ALLOWED, "hello") == "ok"
+            actor = seen["actor"]
+            assert actor.actor_type == "whatsapp"
+            assert actor.subject == f"whatsapp:{ALLOWED}"
+            assert actor.device_id == ""
+            assert current_actor() is None
+        finally:
+            chat.close()
+
+    def test_whatsapp_decision_is_attributed_to_the_contact(self, tmp_path):
+        from openjarvis.security.actor import current_actor
+        from openjarvis.security.permission_gateway import RiskLevel
+
+        gateway = FakeGateway()
+        gateway.add(RiskLevel.MEDIUM)
+        chat = NicoMobileChat(nico_config(), ask=lambda p, c: "ok", gateway=gateway)
+        bridge = WhatsAppChatBridge(chat, whatsapp_service(FakeChannel()))
+
+        seen: Dict[str, Any] = {}
+        original = gateway.approve
+
+        def spy(*args, **kwargs):
+            seen["actor"] = current_actor()
+            seen["decided_by"] = kwargs.get("decided_by")
+            return original(*args, **kwargs)
+
+        gateway.approve = spy  # type: ignore[method-assign]
+        try:
+            assert "Approved" in bridge.handle_inbound(
+                "default", ALLOWED, "/approve approval-1"
+            )
+            assert seen["actor"].actor_type == "whatsapp"
+            assert seen["decided_by"] == "whatsapp"
+        finally:
+            chat.close()

@@ -27,7 +27,9 @@ __all__ = [
     "build_context",
     "create_self_signed",
     "describe_certificate",
+    "is_loopback_host",
     "resolve_config_tls",
+    "resolve_server_tls",
 ]
 
 
@@ -65,6 +67,41 @@ def resolve_config_tls(config: Any) -> Optional[ssl.SSLContext]:
             "Both nico.tls_cert_file and nico.tls_key_file are required for HTTPS."
         )
     return build_context(cert, key)
+
+
+def resolve_server_tls(config: Any) -> Optional[ssl.SSLContext]:
+    """Return a context when the ``[server]`` section names a TLS pair.
+
+    ``jarvis serve`` answers the OpenAI-compatible API, whose ``Authorization``
+    header carries the per-install key. A certificate that cannot be loaded
+    stops the server instead of quietly serving plain HTTP.
+    """
+    server = getattr(config, "server", None)
+    cert = str(getattr(server, "tls_cert_file", "") or "").strip()
+    key = str(getattr(server, "tls_key_file", "") or "").strip()
+    if not cert and not key:
+        return None
+    if not cert or not key:
+        raise TlsError(
+            "Both server.tls_cert_file and server.tls_key_file are required for HTTPS."
+        )
+    return build_context(cert, key)
+
+
+def is_loopback_host(host: Any) -> bool:
+    """Return whether *host* only accepts connections from this machine.
+
+    Only a loopback listener can carry a bearer credential in plain HTTP;
+    anything else is readable by the network, so callers refuse it unless the
+    owner explicitly accepts that exposure.
+    """
+    text = str(host or "").strip().lower()
+    if text in {"", "localhost"}:
+        return True
+    try:
+        return ipaddress.ip_address(text).is_loopback
+    except ValueError:
+        return False
 
 
 def _san_entries(hosts: Iterable[str], x509: Any) -> List[Any]:

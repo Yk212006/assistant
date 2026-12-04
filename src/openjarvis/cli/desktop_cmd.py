@@ -393,6 +393,122 @@ def desktop_file(action: str, path: str, destination: str, confirm: bool) -> Non
     click.echo(json.dumps(result))
 
 
+@desktop.command("elements")
+@click.option(
+    "--at",
+    "point",
+    default=None,
+    metavar="X,Y",
+    help="Report the control under this physical screen point instead.",
+)
+@click.option("--title", default=None, help="Window title substring.")
+@click.option("--handle", type=int, default=None, help="Window handle.")
+@click.option("--limit", type=int, default=150, help="Maximum controls to report.")
+@click.option("--json", "as_json", is_flag=True, help="Emit machine-readable JSON.")
+def desktop_elements(
+    point: str | None,
+    title: str | None,
+    handle: int | None,
+    limit: int,
+    as_json: bool,
+) -> None:
+    """List a window's interactive controls (read-only, UI Automation)."""
+    from openjarvis.nico.uia import (
+        MAX_ELEMENTS,
+        UIAProbe,
+        UIProbeError,
+        point_summary,
+        probe_summary,
+    )
+
+    config = _desktop_config()
+    params: dict[str, Any] = {"title": title, "handle": handle}
+    if point:
+        try:
+            parts = [int(part) for part in point.replace(" ", "").split(",")]
+        except ValueError as exc:
+            raise click.BadParameter(
+                "expected X,Y in physical pixels", param_hint="'--at'"
+            ) from exc
+        if len(parts) != 2 or min(parts) < 0:
+            raise click.BadParameter(
+                "expected X,Y in physical pixels", param_hint="'--at'"
+            )
+        params["x"], params["y"] = parts
+    _authorize(config, "desktop_elements", params)
+
+    probe = UIAProbe()
+    try:
+        if point:
+            result = probe.element_at(params["x"], params["y"])
+            payload = point_summary(result)
+            if as_json:
+                click.echo(json.dumps(payload, indent=2))
+                return
+            _echo_window(result.window)
+            if result.element is None:
+                click.echo("No interactive control under that point.")
+                return
+            click.echo(_format_element(result.element))
+            return
+
+        resolved = int(handle) if handle else 0
+        if not resolved and title:
+            resolved = _window_handle(config, title)
+        result = probe.elements(resolved, max_elements=limit or MAX_ELEMENTS)
+        payload = probe_summary(result)
+        if as_json:
+            click.echo(json.dumps(payload, indent=2))
+            return
+        _echo_window(result.window)
+        for element in result.elements:
+            click.echo(_format_element(element))
+        if not result.elements:
+            click.echo("No interactive controls found.")
+        if result.truncated:
+            click.echo(f"(stopped at the {limit or MAX_ELEMENTS}-control limit)")
+    except UIProbeError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+def _window_handle(config: Any, title: str) -> int:
+    from openjarvis.nico.desktop import NicoDesktop, NicoDesktopError
+
+    try:
+        windows = NicoDesktop(config).windows()
+    except NicoDesktopError as exc:
+        raise click.ClickException(str(exc)) from exc
+    wanted = title.strip().lower()
+    for item in windows:
+        if wanted and wanted in item.title.lower():
+            return item.handle
+    raise click.ClickException(f'No visible window title contains "{title}".')
+
+
+def _echo_window(window: Any) -> None:
+    if window is None:
+        return
+    if window.rect is None:
+        geometry = "no rect"
+    else:
+        geometry = (
+            f"{window.rect.x},{window.rect.y} {window.rect.w}x{window.rect.h}"
+        )
+    click.echo(
+        f'Window 0x{window.handle:X}  {window.process}  "{window.title}"  {geometry}'
+    )
+
+
+def _format_element(element: Any) -> str:
+    rect = element.rect
+    label = element.name or element.automation_id or "(unnamed)"
+    disabled = "" if element.enabled else "  [disabled]"
+    return (
+        f"{element.id:>3}  {element.type:<12} {label[:40]:<40} "
+        f"{rect.x},{rect.y} {rect.w}x{rect.h}{disabled}"
+    )
+
+
 def _desktop_config() -> Any:
     from openjarvis.core.config import load_config
     from openjarvis.nico.profile import NicoConfigurationError

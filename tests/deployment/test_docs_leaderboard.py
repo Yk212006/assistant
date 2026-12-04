@@ -23,23 +23,23 @@ _ANON_GLOBAL = "window.OPENJARVIS_SUPABASE_ANON_KEY"
 
 def test_config_js_declares_anon_key_global():
     assert CONFIG_JS.is_file(), "leaderboard-config.js is missing"
-    assert _ANON_GLOBAL in CONFIG_JS.read_text()
+    assert _ANON_GLOBAL in CONFIG_JS.read_text(encoding="utf-8")
 
 
 def test_leaderboard_reads_the_anon_key_global():
     # leaderboard.js must consume the global the config file sets.
-    assert _ANON_GLOBAL in LEADERBOARD_JS.read_text()
+    assert _ANON_GLOBAL in LEADERBOARD_JS.read_text(encoding="utf-8")
 
 
 def test_config_is_loaded_before_leaderboard_in_mkdocs():
-    content = MKDOCS.read_text()
+    content = MKDOCS.read_text(encoding="utf-8")
     cfg = content.index("javascripts/leaderboard-config.js")
     lb = content.index("javascripts/leaderboard.js")
     assert cfg < lb, "leaderboard-config.js must be listed before leaderboard.js"
 
 
 def test_docs_workflow_injects_the_anon_key():
-    content = DOCS_WORKFLOW.read_text()
+    content = DOCS_WORKFLOW.read_text(encoding="utf-8")
     assert "VITE_SUPABASE_ANON_KEY" in content, "workflow doesn't read the secret"
     assert "leaderboard-config.js" in content, "workflow doesn't write the config file"
     assert _ANON_GLOBAL in content, "workflow doesn't set the anon-key global"

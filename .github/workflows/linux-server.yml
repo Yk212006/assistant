@@ -1,0 +1,169 @@
+name: Linux server verification
+
+# Real Ubuntu execution for the server path (Audit Fix 4 finalization). The
+# Windows development host cannot start systemd or run a POSIX shell, so this
+# job — not a local run — is the evidence that NICO's server extras, the
+# systemd units and the backup timer work on Linux.
+
+on:
+  pull_request:
+    paths:
+      - "deploy/systemd/**"
+      - "src/openjarvis/nico/**"
+      - "src/openjarvis/server/**"
+      - "src/openjarvis/cli/**"
+      - "src/openjarvis/core/**"
+      - "tests/nico/**"
+      - "tests/install/**"
+      - "tests/server/**"
+      - "tests/core/**"
+      - "tests/cli/**"
+      - "tests/deploy/**"
+      - "tests/deployment/**"
+      - "scripts/linux/**"
+      - ".github/workflows/linux-server.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-server-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server-suites:
+    name: Server suites (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+
+      - name: Install the server extras
+        run: uv sync --extra dev --extra server --extra security-signing
+
+      - name: Run the server-path suites
+        run: |
+          uv run pytest \
+            tests/nico tests/install tests/server tests/core \
+            tests/cli tests/deploy tests/deployment \
+            -q --tb=short -m "not live and not cloud and not hub"
+
+      - name: Prepare the unit files for systemd-analyze
+        run: |
+          sudo useradd --system --create-home --home-dir /opt/openjarvis \
+            --shell /usr/sbin/nologin openjarvis 2>/dev/null || true
+          sudo mkdir -p /opt/openjarvis/.venv/bin /etc/openjarvis
+          # A stand-in `jarvis` records the argv the unit actually executed,
+          # so the check below proves the unit runs `backup schedule` and
+          # nothing else (no --force, no passphrase argument).
+          printf '#!/bin/sh\nprintf "%%s" "$*" > /var/tmp/jarvis-args\n' \
+            | sudo tee /opt/openjarvis/.venv/bin/jarvis >/dev/null
+          sudo chmod 0755 /opt/openjarvis/.venv/bin/jarvis
+          printf 'OPENJARVIS_API_KEY=%s\nNICO_BACKUP_PASSPHRASE=%s\n' \
+            "$(openssl rand -hex 16)" "linux-ci-passphrase" \
+            | sudo tee /etc/openjarvis/env >/dev/null
+          sudo chmod 0600 /etc/openjarvis/env
+          sudo chown -R openjarvis:openjarvis /opt/openjarvis
+
+      - name: Verify the systemd units parse
+        run: |
+          for unit in deploy/systemd/openjarvis.service \
+                      deploy/systemd/openjarvis-backup.service \
+                      deploy/systemd/openjarvis-backup.timer; do
+            sudo systemd-analyze verify "$unit"
+          done
+
+      - name: Exercise the backup timer under the runner's systemd
+        run: |
+          state="$(systemctl is-system-running 2>/dev/null || true)"
+          case "$state" in
+            running|degraded) ;;
+            *)
+              echo "::warning::systemd state is '${state:-unknown}'; the backup timer was not started here"
+              exit 0
+              ;;
+          esac
+          sudo systemctl daemon-reload
+          sudo systemctl start openjarvis-backup.service
+          test "$(sudo cat /var/tmp/jarvis-args)" = "backup schedule"
+          sudo systemctl enable --now openjarvis-backup.timer
+          systemctl list-timers openjarvis-backup.timer --no-pager \
+            | grep -q openjarvis-backup
+          sudo systemctl stop openjarvis-backup.timer
+
+      - name: Exercise the real backup scheduler on Linux
+        run: |
+          uv run pytest \
+            tests/nico/test_backup_timer_units.py \
+            tests/nico/test_power_backup_schedule.py \
+            tests/nico/test_backup.py \
+            -q --tb=short
+
+      - name: Verify TLS and Tailscale refusal paths
+        run: |
+          uv run pytest tests/nico/test_tls.py tests/nico/test_remote.py \
+            -q --tb=short
+
+  chromium-sandbox:
+    name: Chromium under the unit sandbox (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+
+      # This answers the one question Audit Fix 4 could not: whether the
+      # browser NICO drives starts with the server unit's sandbox, or only
+      # with `--no-sandbox`. The harness never disables the sandbox.
+      - name: Install the browser extra and Chromium
+        run: |
+          uv sync --extra dev --extra browser
+          uv run playwright install --with-deps chromium
+
+      - name: Launch Chromium with the server unit's restrictions
+        run: |
+          set -uo pipefail
+          # The server unit is the reference: NoNewPrivileges=true,
+          # ProtectSystem=strict, PrivateTmp=true and UMask=0077 under the
+          # openjarvis user. ProtectHome is read-only rather than true only
+          # because the checkout lives under /home on the runner; it does
+          # not affect the browser sandbox. The unit's root-owned-code
+          # step is not repeated here — it changes file ownership, not the
+          # process restrictions Chromium sees.
+          sudo systemd-run --wait --pipe --collect \
+            --unit=nico-chromium-sandbox \
+            --property=Type=oneshot \
+            --property=User=runner \
+            --property=WorkingDirectory="$PWD" \
+            --property=NoNewPrivileges=yes \
+            --property=ProtectSystem=strict \
+            --property=ProtectHome=read-only \
+            --property=PrivateTmp=yes \
+            --property=UMask=0077 \
+            "$PWD/.venv/bin/python" \
+            "$PWD/scripts/linux/chromium_sandbox_check.py" \
+            | tee chromium-sandbox.json
+
+      - name: Show the Chromium sandbox result
+        if: always()
+        run: cat chromium-sandbox.json

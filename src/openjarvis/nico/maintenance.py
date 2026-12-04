@@ -48,7 +48,12 @@ def audit_database_path(config: Any) -> Path:
     raw = str(getattr(security, "audit_log_path", "") or "").strip()
     if raw:
         return Path(raw).expanduser()
-    return Path.home() / ".openjarvis" / "audit.db"
+    # The config root honours $OPENJARVIS_HOME; hard-coding the home directory
+    # would put the audit log outside the installation a test or a portable
+    # setup isolated.
+    from openjarvis.core.paths import get_config_dir
+
+    return get_config_dir() / "audit.db"
 
 
 def maybe_prune_audit(

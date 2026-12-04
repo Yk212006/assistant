@@ -1167,6 +1167,14 @@ class ServerConfig:
     agent: str = "orchestrator"
     model: str = ""
     workers: int = 1
+    # HTTPS for the OpenAI-compatible API. A listener beyond loopback requires
+    # this pair: every request carries the API key in an Authorization header.
+    tls_cert_file: str = ""
+    tls_key_file: str = ""
+    # A tailnet address can change after a re-auth or key expiry. When serving
+    # on one, re-read Tailscale this often and stop after three consecutive
+    # misses so a supervisor rebinds. Zero disables the check.
+    tailscale_recheck_seconds: float = 30.0
     cors_origins: list = field(
         default_factory=lambda: [
             "http://localhost:3000",
@@ -2006,10 +2014,23 @@ class NicoConfig:
     mobile_max_history: int = 20
     mobile_db_path: str = ""
     mobile_pairing_file: str = ""
+    # Credential lifetime. A device token expires after
+    # ``device_token_ttl_days`` and is renewed from the app (or re-enrolled)
+    # before then; the owner's pairing code expires after
+    # ``mobile_pairing_ttl_minutes`` and is replaced with
+    # `nico mobile pair --rotate`.
+    device_token_ttl_days: int = 30
+    mobile_pairing_ttl_minutes: int = 60
     # Remote access and backups. Tailscale-only binds refuse any other
     # address, and device tokens can be revoked one phone at a time.
     remote_tailscale_only: bool = False
     device_registry_file: str = ""
+    # Multi-device: one central conversation and task record on the server,
+    # shared by every authorized client (phone, desktop, future clients).
+    # Clients never keep their own copy, so disabling this removes the shared
+    # conversation/task API without affecting local use.
+    multi_device: bool = True
+    multi_device_db_file: str = ""
     backup_dir: str = ""
 
 

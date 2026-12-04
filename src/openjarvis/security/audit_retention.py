@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from openjarvis.security.audit import row_chain_hash
+from openjarvis.security.audit import chain_fields, row_chain_hash
 
 DISABLED = "disabled"
 NO_LOG = "no-log"
@@ -54,7 +54,8 @@ BLOCKED = "blocked"
 _DAY = 86400.0
 _SELECT_ROWS = (
     "SELECT id, timestamp, event_type, findings_json, content_preview,"
-    " action_taken, row_hash, prev_hash FROM security_events ORDER BY id"
+    " action_taken, row_hash, prev_hash, actor_type, actor_id, device_id,"
+    " surface, hash_version FROM security_events ORDER BY id"
 )
 _SELECT_ANCHORS = (
     "SELECT archived_through_id, archived_through_hash, archived_at,"
@@ -195,7 +196,20 @@ def _verify_chain(
         stored_prev = str(row[7] or "")
         if stored_prev != expected:
             return False, int(row[0])
-        computed = row_chain_hash(stored_prev, row[1], row[2], row[3], row[4], row[5])
+        actor_type, actor_id, device_id, surface, version = chain_fields(row)
+        computed = row_chain_hash(
+            stored_prev,
+            row[1],
+            row[2],
+            row[3],
+            row[4],
+            row[5],
+            actor_type=actor_type,
+            actor_id=actor_id,
+            device_id=device_id,
+            surface=surface,
+            hash_version=version,
+        )
         if computed != str(row[6]):
             return False, int(row[0])
         expected = str(row[6])

@@ -25,7 +25,7 @@ def test_writes_minimal_local_config(tmp_openjarvis_home: Path) -> None:
     _bootstrap.write_initial_config(hardware=hw, engine="ollama", model="qwen3.5:2b")
     cfg_path = tmp_openjarvis_home / "config.toml"
     assert cfg_path.exists()
-    data = tomllib.loads(cfg_path.read_text())
+    data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
     assert data["engine"]["default"] == "ollama"
     assert data["intelligence"]["default_model"] == "qwen3.5:2b"
     assert data["agent"]["default_agent"] == "simple"
@@ -41,11 +41,15 @@ def test_writes_cloud_config(tmp_openjarvis_home: Path) -> None:
     _bootstrap.write_initial_config(
         hardware=hw, engine="cloud", model="claude-opus-4-6", cloud=cloud
     )
-    data = tomllib.loads((tmp_openjarvis_home / "config.toml").read_text())
+    data = tomllib.loads(
+        (tmp_openjarvis_home / "config.toml").read_text(encoding="utf-8")
+    )
     assert data["engine"]["default"] == "cloud"
     assert data["intelligence"]["default_model"] == "claude-opus-4-6"
     assert data["intelligence"]["provider"] == "anthropic"
-    assert "sk-ant-test" not in (tmp_openjarvis_home / "config.toml").read_text()
+    assert "sk-ant-test" not in (tmp_openjarvis_home / "config.toml").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_includes_install_provenance(tmp_openjarvis_home: Path, monkeypatch) -> None:
@@ -53,7 +57,9 @@ def test_includes_install_provenance(tmp_openjarvis_home: Path, monkeypatch) -> 
     monkeypatch.setattr(_bootstrap, "_installer_version", lambda: "0.1.1")
     hw = HardwareInfo(platform="linux", cpu_brand="x", cpu_count=1, ram_gb=4.0)
     _bootstrap.write_initial_config(hardware=hw, engine="ollama", model="qwen3.5:2b")
-    data = tomllib.loads((tmp_openjarvis_home / "config.toml").read_text())
+    data = tomllib.loads(
+        (tmp_openjarvis_home / "config.toml").read_text(encoding="utf-8")
+    )
     assert data["installed_at"] == "2026-05-03T12:00:00Z"
     assert data["installer_version"] == "0.1.1"
 
@@ -72,7 +78,7 @@ def test_does_not_overwrite_existing_seeds(tmp_openjarvis_home: Path) -> None:
     soul.write_text("custom user content\n")
     hw = HardwareInfo(platform="linux", cpu_brand="x", cpu_count=1, ram_gb=4.0)
     _bootstrap.write_initial_config(hardware=hw, engine="ollama", model="qwen3.5:2b")
-    assert soul.read_text() == "custom user content\n"
+    assert soul.read_text(encoding="utf-8") == "custom user content\n"
 
 
 def test_overwrites_existing_config_toml(tmp_openjarvis_home: Path) -> None:
@@ -80,7 +86,7 @@ def test_overwrites_existing_config_toml(tmp_openjarvis_home: Path) -> None:
     cfg.write_text('[engine]\ndefault = "old"\n')
     hw = HardwareInfo(platform="linux", cpu_brand="x", cpu_count=1, ram_gb=4.0)
     _bootstrap.write_initial_config(hardware=hw, engine="ollama", model="qwen3.5:2b")
-    data = tomllib.loads(cfg.read_text())
+    data = tomllib.loads(cfg.read_text(encoding="utf-8"))
     assert data["engine"]["default"] == "ollama"
 
 
@@ -89,7 +95,9 @@ def test_handles_special_chars_in_model_name(tmp_openjarvis_home: Path) -> None:
     hw = HardwareInfo(platform="linux", cpu_brand="x", cpu_count=1, ram_gb=4.0)
     weird_model = 'my"weird\\model:1b'
     _bootstrap.write_initial_config(hardware=hw, engine="ollama", model=weird_model)
-    data = tomllib.loads((tmp_openjarvis_home / "config.toml").read_text())
+    data = tomllib.loads(
+        (tmp_openjarvis_home / "config.toml").read_text(encoding="utf-8")
+    )
     assert data["intelligence"]["default_model"] == weird_model
 
 

@@ -158,6 +158,9 @@ def test_status_reports_disabled_without_a_schedule(tmp_path):
 
 
 def test_scheduled_backup_writes_verifies_and_rotates(tmp_path, monkeypatch):
+    # Windows could fall back to DPAPI here; every other platform needs an
+    # explicit passphrase, so both paths run with one.
+    monkeypatch.setenv("NICO_BACKUP_PASSPHRASE", "platform-neutral-passphrase")
     config = _backup_config(tmp_path)
     monkeypatch.setattr(backup_module, "_home", lambda config=None: tmp_path / "home")
     monkeypatch.setattr(
@@ -186,6 +189,7 @@ def test_scheduled_backup_writes_verifies_and_rotates(tmp_path, monkeypatch):
 
 
 def test_run_scheduled_skips_when_not_due(tmp_path, monkeypatch):
+    monkeypatch.setenv("NICO_BACKUP_PASSPHRASE", "platform-neutral-passphrase")
     config = _backup_config(tmp_path)
     monkeypatch.setattr(backup_module, "_home", lambda config=None: tmp_path / "home")
     monkeypatch.setattr(
@@ -205,3 +209,56 @@ def test_missing_backup_directory_is_reported(tmp_path):
     )
     with pytest.raises(backup_schedule.BackupScheduleError, match="does not exist"):
         backup_schedule.run_scheduled(config, force=True)
+
+
+def test_missed_schedule_runs_one_backup_after_downtime(tmp_path, monkeypatch):
+    """A persistent timer wake-up after downtime must not fan out."""
+    import os
+
+    monkeypatch.setenv("NICO_BACKUP_PASSPHRASE", "platform-neutral-passphrase")
+    config = _backup_config(tmp_path)
+    monkeypatch.setattr(backup_module, "_home", lambda config=None: tmp_path / "home")
+    monkeypatch.setattr(
+        backup_module,
+        "state_files",
+        lambda config=None: [tmp_path / "home" / "config.toml"],
+    )
+    first_at = 1_700_000_000
+    assert (
+        backup_schedule.run_scheduled(config, force=True, now=first_at)["ran"] is True
+    )
+    # Archive mtimes are wall-clock; pin them to the simulated first run.
+    for archive in backup_schedule.list_backups(config):
+        os.utime(archive, (first_at, first_at))
+
+    # The timer was off for a week: the first wake after boot writes exactly
+    # one archive, not one per missed interval.
+    after_downtime = first_at + 7 * 24 * 3600
+    recovered = backup_schedule.run_scheduled(config, now=after_downtime)
+    assert recovered["ran"] is True
+    assert len(backup_schedule.list_backups(config)) == 2
+
+    for archive in backup_schedule.list_backups(config):
+        os.utime(archive, (after_downtime, after_downtime))
+    skipped = backup_schedule.run_scheduled(config, now=after_downtime + 60)
+    assert skipped["ran"] is False
+    assert skipped["reason"] == "not due"
+
+
+def test_missing_passphrase_fails_loudly_and_writes_nothing(tmp_path, monkeypatch):
+    """The timer unit must fail (not write an unencrypted archive) without it."""
+    from openjarvis.nico.backup import NicoBackupError
+
+    config = _backup_config(tmp_path)
+    monkeypatch.setattr(backup_module, "_home", lambda config=None: tmp_path / "home")
+    monkeypatch.setattr(
+        backup_module,
+        "state_files",
+        lambda config=None: [tmp_path / "home" / "config.toml"],
+    )
+    monkeypatch.setattr(backup_module, "_is_windows", lambda: False)
+    monkeypatch.delenv("NICO_BACKUP_PASSPHRASE", raising=False)
+
+    with pytest.raises(NicoBackupError, match="NICO_BACKUP_PASSPHRASE"):
+        backup_schedule.run_scheduled(config, force=True)
+    assert backup_schedule.list_backups(config) == []

@@ -309,12 +309,27 @@ class RbacPolicy:
     def role_named(self, name: str) -> Optional[Role]:
         return self.roles.get(str(name or "").strip().lower())
 
-    def role_for(self, subject: str) -> Optional[Role]:
+    def role_for(self, subject: str, *, role_hint: str = "") -> Optional[Role]:
+        """Resolve *subject* to a role.
+
+        An explicit assignment always wins, so the owner can promote or demote
+        a single device without changing the surface that authenticated it.
+        Without one, the *role_hint* from that surface applies (a paired device
+        is a ``trusted_device``, never the owner), and an unknown subject falls
+        back to ``default_role`` — ``restricted_user`` — not to owner.
+        """
         who = str(subject or "").strip()
         if not who:
             return None
-        name = self.assignments.get(who, self.default_role)
-        return self.role_named(name)
+        assigned = self.assignments.get(who)
+        if assigned:
+            return self.role_named(assigned)
+        hint = str(role_hint or "").strip().lower()
+        if hint:
+            hinted = self.role_named(hint)
+            if hinted is not None:
+                return hinted
+        return self.role_named(self.default_role)
 
     def _effective(self, role: Role, seen: Optional[set[str]] = None) -> Role:
         """Merge a role with its ancestors (child wins)."""
@@ -434,8 +449,13 @@ class RbacPolicy:
         risk: Any,
         *,
         integration: str = "",
+        role_hint: str = "",
     ) -> RbacDecision:
-        """Return whether *subject* may use *tool_name* at *risk*."""
+        """Return whether *subject* may use *tool_name* at *risk*.
+
+        *role_hint* is the role the authenticating surface grants; an explicit
+        assignment for the subject still takes precedence.
+        """
         risk_name = (
             (getattr(risk, "label", None) or getattr(risk, "name", None) or str(risk))
             .lower()
@@ -445,18 +465,25 @@ class RbacPolicy:
         if risk_name not in _RISK_ORDER:
             risk_name = str(getattr(risk, "name", risk)).lower()
         who = str(subject or "").strip()
-        decision = self._decide(who, str(tool_name or ""), risk_name, integration)
+        decision = self._decide(
+            who, str(tool_name or ""), risk_name, integration, role_hint
+        )
         self._record(who, tool_name, risk_name, decision)
         return decision
 
     def _decide(
-        self, subject: str, tool_name: str, risk_name: str, integration: str
+        self,
+        subject: str,
+        tool_name: str,
+        risk_name: str,
+        integration: str,
+        role_hint: str = "",
     ) -> RbacDecision:
         if not subject:
             return RbacDecision(False, "", "no authenticated subject", risk_name)
         if subject in self.revoked:
             return RbacDecision(False, "", "subject access revoked", risk_name)
-        role = self.role_for(subject)
+        role = self.role_for(subject, role_hint=role_hint)
         if role is None:
             return RbacDecision(False, "", "no role assigned", risk_name)
         effective = self._effective(role)

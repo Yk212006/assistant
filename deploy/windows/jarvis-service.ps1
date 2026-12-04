@@ -127,9 +127,18 @@ then re-run with -ListenHost 0.0.0.0.
         Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
     }
 
+    # A non-loopback listener carries the API key in an Authorization header,
+    # so `jarvis serve` refuses plain HTTP unless the exposure is explicit.
+    # Configure server.tls_cert_file/tls_key_file in config.toml to serve
+    # HTTPS; until then this flag keeps the LAN listener working.
+    $serveArgs = "run jarvis serve --host $ListenHost --port $ListenPort"
+    if (-not $isLoopback) {
+        $serveArgs += " --allow-network --allow-insecure-plaintext"
+    }
+
     $action = New-ScheduledTaskAction `
         -Execute $uvPath `
-        -Argument "run jarvis serve --host $ListenHost --port $ListenPort" `
+        -Argument $serveArgs `
         -WorkingDirectory $srcDir
 
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME

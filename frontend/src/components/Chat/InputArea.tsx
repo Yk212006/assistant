@@ -7,6 +7,15 @@ import { fetchSavings, getBase, authHeaders } from '../../lib/api';
 import { listConnectors, getSyncStatus } from '../../lib/connectors-api';
 import { serializeToolCallArguments } from '../../lib/tool-call';
 import {
+  LOCAL_FALLBACK_NOTICE,
+  MODE_CENTRAL,
+  installReconnectListener,
+  isLocalFallbackNotice,
+  isTransportFailure,
+  queueForReplay,
+  useChatSyncStore,
+} from '../../lib/chat-sync';
+import {
   engineFromCompletionChunk,
   resolveChatEngine,
 } from '../../lib/chat-telemetry';
@@ -140,6 +149,12 @@ export function InputArea() {
     }
   }, [speechError]);
 
+  // One listener for the reconnection: when NICO's server becomes reachable
+  // again, the messages queued during the outage are replayed in order.
+  useEffect(() => {
+    installReconnectListener();
+  }, []);
+
   const handleMicClick = useCallback(async () => {
     if (speechState === 'recording') {
       try {
@@ -194,12 +209,23 @@ export function InputArea() {
     };
     addMessage(convId, userMsg);
 
+    // One idempotency key for this request: a retry — or a replay from the
+    // outbox after an outage — carries the same id, so the server returns
+    // the reply it already recorded instead of generating a second one. The
+    // conversation's own id doubles as the server-side conversation key, so
+    // this desktop keeps adding to the same central conversation.
+    const clientMessageId = generateId();
+
     // Build API messages before adding assistant placeholder
     const currentMessages = useAppStore.getState().messages;
-    const apiMessages = currentMessages.map((m) => ({
-      role: m.role,
-      content: m.content,
-    }));
+    // A local-fallback notice is this device's own UI text, not something
+    // the model said, so it is never sent back as conversation history.
+    const apiMessages = currentMessages
+      .filter((m) => !isLocalFallbackNotice(m.content))
+      .map((m) => ({
+        role: m.role,
+        content: m.content,
+      }));
 
     const assistantMsg: ChatMessage = {
       id: generateId(),
@@ -376,10 +402,25 @@ export function InputArea() {
         }
       } else {
       for await (const sseEvent of streamChat(
-        { model: selectedModel, messages: apiMessages, stream: true, temperature, max_tokens: maxTokens },
+        {
+          model: selectedModel,
+          messages: apiMessages,
+          stream: true,
+          temperature,
+          max_tokens: maxTokens,
+          // The server owns the conversation; this device's local id is the
+          // key that names the same one on every request.
+          conversation_key: convId,
+          client_message_id: clientMessageId,
+        },
         controller.signal,
       )) {
         const eventName = sseEvent.event;
+        // The server answered, so this is central NICO again: the
+        // conversation is shared rather than only queued on this device.
+        if (useChatSyncStore.getState().mode !== MODE_CENTRAL) {
+          useChatSyncStore.getState().setMode(MODE_CENTRAL);
+        }
 
         if (eventName === 'agent_turn_start') {
           setStreamState({ phase: 'Agent thinking...' });
@@ -457,6 +498,28 @@ export function InputArea() {
       if (err.name === 'AbortError') {
         // User cancelled or model switch — keep whatever was accumulated
         if (!accumulatedContent) accumulatedContent = '(Generation stopped)';
+      } else if (!deepResearch && isTransportFailure(err)) {
+        // The desktop could not reach NICO's server at all. The message is
+        // queued for ordered replay and marked as a local fallback: it is
+        // not answered locally, and nothing here starts a local model.
+        try {
+          queueForReplay(convId, content, selectedModel, clientMessageId);
+          accumulatedContent = LOCAL_FALLBACK_NOTICE;
+        } catch {
+          // The queue is full: the new message is refused rather than
+          // silently dropping one that is already waiting.
+          accumulatedContent =
+            '**NICO is unreachable** and the offline queue is full, so this ' +
+            'message was not queued. It is still in the conversation above — ' +
+            'copy it if you need to keep it.';
+        }
+        useAppStore.getState().addLogEntry({
+          timestamp: Date.now(), level: 'error', category: 'chat',
+          message: 'NICO server unreachable — message queued for replay',
+        });
+        toast.error('NICO is unreachable — message queued for replay', {
+          duration: 8000,
+        });
       } else {
         const errMsg = err?.message || String(err);
         accumulatedContent =

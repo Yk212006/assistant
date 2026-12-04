@@ -180,6 +180,8 @@ def create_app(
     api_key: str = "",
     webhook_config: dict | None = None,
     cors_origins: list[str] | None = None,
+    device_registry=None,
+    multi_device=None,
 ) -> FastAPI:
     """Create and configure the FastAPI application.
 
@@ -307,6 +309,10 @@ def create_app(
     app.state.rate_limiter = rate_limiter
     app.state.audit_logger = audit_logger
     app.state.mcp_tools = list(mcp_tools or [])
+    # Shared multi-device state: every authorized device reads and writes the
+    # same conversation and task records through this one instance.
+    app.state.device_registry = device_registry
+    app.state.multi_device = multi_device
     app.state._mcp_discovery_lock = threading.Lock()
     app.state._mcp_clients_lock = threading.Lock()
     app.state._mcp_clients = list(mcp_clients or [])
@@ -484,6 +490,20 @@ def create_app(
     app.include_router(analytics_router)
     include_all_routes(app)
 
+    # Shared multi-device routes (conversations, messages, background tasks).
+    # They are mounted only when the caller supplied the shared state, so a
+    # plain local server keeps its previous surface. Included before the SPA
+    # fallback so ``/v1/...`` is matched by these routes first.
+    if multi_device is not None:
+        try:
+            from openjarvis.server.multidevice_routes import (
+                create_multidevice_router,
+            )
+
+            app.include_router(create_multidevice_router(multi_device))
+        except Exception as exc:
+            logger.debug("Multi-device routes init skipped: %s", exc)
+
     # Restore SendBlue channel bindings from database on startup
     _restore_sendblue_bindings(app)
 
@@ -507,7 +527,11 @@ def create_app(
         try:
             from openjarvis.server.auth_middleware import AuthMiddleware
 
-            app.add_middleware(AuthMiddleware, api_key=api_key)
+            app.add_middleware(
+                AuthMiddleware,
+                api_key=api_key,
+                device_verifier=getattr(device_registry, "verify", None),
+            )
         except Exception as exc:
             logger.debug("Auth middleware init skipped: %s", exc)
 

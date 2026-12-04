@@ -86,9 +86,15 @@ def mobile_pair(rotate: bool, code: str | None, forget: bool, as_json: bool) -> 
         return
     click.echo("Paired. Enter this code in the NICO mobile app:\n")
     click.echo(f"    {created}\n")
+    info = store.status()
     click.echo(
         "Each device exchanges this code once for its own token; list them "
         "with `nico remote devices list`."
+    )
+    click.echo(
+        f"This code enrolls devices for {info['ttl_minutes']} minutes "
+        f"(until {info['expires_at']}); after that run "
+        "`nico mobile pair --rotate` for a new one."
     )
     click.echo("On this computer:   http://127.0.0.1:8787/m/")
     click.echo("From your phone:    nico mobile web --allow-network")
@@ -148,6 +154,13 @@ def mobile_status(as_json: bool) -> None:
     click.echo(f"Pairing: {state}")
     if pairing_info["paired"]:
         click.echo(f"  since {pairing_info['created_at']}")
+        if pairing_info.get("expired"):
+            click.echo(
+                "  EXPIRED — no device can enroll with it. Run "
+                "`nico mobile pair --rotate` for a new code."
+            )
+        else:
+            click.echo(f"  expires {pairing_info.get('expires_at', '')}")
     click.echo(f"Conversations: {payload.get('conversations', 0)}")
     click.echo(f"Pending approvals: {payload.get('pending_approvals', 0)}")
     click.echo(f"Device tokens: {payload.get('active_devices', 0)} active")
@@ -161,6 +174,10 @@ def mobile_status(as_json: bool) -> None:
         click.echo("\nEnable with: nico config set nico.mobile_enabled true")
     elif not pairing_info["paired"]:
         click.echo("\nPair a device with: nico mobile pair")
+    elif pairing_info.get("expired"):
+        click.echo(
+            "\nThe pairing code has expired; replace it with: nico mobile pair --rotate"
+        )
 
 
 @mobile.command("web")
@@ -177,11 +194,20 @@ def mobile_status(as_json: bool) -> None:
     is_flag=True,
     help="Bind the detected Tailscale address (tailnet-only, no LAN exposure).",
 )
+@click.option(
+    "--allow-insecure-plaintext",
+    is_flag=True,
+    help=(
+        "Permit a non-loopback bind without TLS; device tokens then travel "
+        "in clear text."
+    ),
+)
 def mobile_web(
     host: str,
     port: int,
     allow_network: bool,
     tailscale_bind: bool,
+    allow_insecure_plaintext: bool,
 ) -> None:
     """Serve the installable mobile web app."""
     from openjarvis.nico.mobile import NicoMobileChat, PairingStore
@@ -228,20 +254,54 @@ def mobile_web(
     if decision.warning:
         click.echo(f"Warning: {decision.warning}")
 
+    from openjarvis.nico.tls import TlsError
+
     chat = NicoMobileChat(config)
     devices = DeviceRegistry(config=config)
-    server = create_mobile_server(
-        chat, pairing, host=decision.host, port=port, devices=devices
-    )
+    try:
+        server = create_mobile_server(
+            chat,
+            pairing,
+            host=decision.host,
+            port=port,
+            devices=devices,
+            allow_insecure_plaintext=allow_insecure_plaintext,
+        )
+    except TlsError as exc:
+        devices.close()
+        chat.close()
+        raise click.ClickException(str(exc)) from exc
+
+    # Build the assistant in the background so the first request from a phone
+    # doesn't pay the one-time system-build cost on the request path.
+    def _warm_assistant() -> None:
+        try:
+            chat._ensure_system()
+        except Exception:  # noqa: BLE001 - surfaced on the first real request
+            pass
+
+    import threading
+
+    threading.Thread(
+        target=_warm_assistant, name="nico-mobile-warmup", daemon=True
+    ).start()
+
+    # The printed scheme has to match the listener: presenting an `https://`
+    # URL for a plain HTTP socket (or the reverse) sends the phone down the
+    # wrong transport and hides whether TLS is actually on.
+    scheme = "https" if server.origin.startswith("https://") else "http"
     click.echo("NICO mobile is running.")
     click.echo(f"  On this computer: http://127.0.0.1:{port}/m/")
     if decision.kind != "loopback":
-        click.echo(f"  Reachable on:     http://{decision.host}:{port}/m/")
+        click.echo(f"  Reachable on:     {scheme}://{decision.host}:{port}/m/")
         if decision.kind == "lan" and not tailscale_bind:
             address = _lan_address()
             if address and address != decision.host:
-                click.echo(f"  This machine's LAN IP: http://{address}:{port}/m/")
-        click.echo("  Each enrolled device presents its own token; plain HTTP.")
+                click.echo(f"  This machine's LAN IP: {scheme}://{address}:{port}/m/")
+        if scheme == "https":
+            click.echo("  Each enrolled device presents its own token over HTTPS.")
+        else:
+            click.echo("  PLAIN HTTP: each device's token is readable on this network.")
     click.echo(f"  Active device tokens: {devices.count()}")
     click.echo("Press Ctrl+C to stop.")
     try:

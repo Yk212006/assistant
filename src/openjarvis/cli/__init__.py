@@ -149,6 +149,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.self_update_cmd import self_update
     from openjarvis.cli.serve import serve
     from openjarvis.cli.shop_cmd import shop as nico_shop
+    from openjarvis.cli.systemd_cmd import systemd as nico_systemd
     from openjarvis.cli.skill_cmd import skill
     from openjarvis.cli.telemetry_cmd import telemetry
     from openjarvis.cli.tool_cmd import tool
@@ -202,6 +203,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(nico_mobile, "mobile")
     cli.add_command(nico_remote, "remote")
     cli.add_command(nico_backup, "backup")
+    cli.add_command(nico_systemd, "systemd")
     cli.add_command(registry, "registry")
     cli.add_command(config, "config")
     cli.add_command(connect, "connect")

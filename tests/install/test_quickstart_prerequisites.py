@@ -53,7 +53,9 @@ def preflight(tmp_path):
     )
     script = repo / "scripts" / "quickstart.sh"
     # Stop before service setup: run the real preflight and its EXIT trap.
-    script.write_text(_SCRIPT.read_text().split("# ── 4. Check / install Ollama")[0])
+    script.write_text(
+        _SCRIPT.read_text(encoding="utf-8").split("# ── 4. Check / install Ollama")[0]
+    )
     bindir = tmp_path / "bin"
     bindir.mkdir()
     # Preflight uses only the standard library; avoid unrelated site hooks in
@@ -120,7 +122,7 @@ def preflight(tmp_path):
             capture_output=True,
             timeout=45,
         )
-        return result, log.read_text() if log.exists() else ""
+        return result, log.read_text(encoding="utf-8") if log.exists() else ""
 
     return run
 
@@ -198,7 +200,9 @@ def test_native_build_runs_under_the_pinned_workspace_toolchain(tmp_path):
     bindir.mkdir()
     calls = tmp_path / "uv-calls"
     _executable(bindir / "uv", f'printf "%s\\n" "$PWD" "$*" >> "{calls}"\n')
-    block = _SCRIPT.read_text().split("# ── 7b. Build Rust extension")[1]
+    block = _SCRIPT.read_text(encoding="utf-8").split("# ── 7b. Build Rust extension")[
+        1
+    ]
     block = block.split("# ── 8. Install frontend dependencies")[0]
     # The section heading's remaining decoration belongs to its comment.
     block = block.split("\n", 1)[1]
@@ -214,7 +218,7 @@ def test_native_build_runs_under_the_pinned_workspace_toolchain(tmp_path):
         capture_output=True,
     )
     assert result.returncode == 0, result.stderr
-    assert calls.read_text().splitlines() == [
+    assert calls.read_text(encoding="utf-8").splitlines() == [
         str(tmp_path / "rust"),
         "run maturin develop -m crates/openjarvis-python/Cargo.toml --quiet",
     ]
@@ -232,7 +236,9 @@ def test_native_build_runs_under_the_pinned_workspace_toolchain(tmp_path):
 def test_onnxruntime_cap_only_applies_to_platforms_without_new_wheels(
     platform, machine, python_version, capped
 ):
-    project = tomllib.loads((_SCRIPT.parents[1] / "pyproject.toml").read_text())
+    project = tomllib.loads(
+        (_SCRIPT.parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    )
     environment = {
         **default_environment(),
         "sys_platform": platform,

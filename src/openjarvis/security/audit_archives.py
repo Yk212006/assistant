@@ -47,7 +47,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from openjarvis.security.audit import row_chain_hash
+from openjarvis.security.audit import chain_fields, row_chain_hash
 
 VALID = "valid"
 INVALID = "invalid"
@@ -228,9 +228,23 @@ def _read_rows(path: Path) -> Tuple[List[Tuple[Any, ...]], Optional[str]]:
     try:
         if not _has_table(conn, "security_events"):
             return [], "the file has no security_events table"
+        # Archives written before P0-3 have no actor columns. Their rows are
+        # read as "no actor recorded, hash version 1" rather than rejected.
+        present = {
+            str(info[1])
+            for info in conn.execute("PRAGMA table_info(security_events)").fetchall()
+        }
+        extra = (
+            ", actor_type, actor_id, device_id, surface, hash_version"
+            if {"actor_type", "actor_id", "device_id", "surface", "hash_version"}
+            <= present
+            else ", '', '', '', '', 1"
+        )
         rows = conn.execute(
             "SELECT id, timestamp, event_type, findings_json, content_preview,"
-            " action_taken, row_hash, prev_hash FROM security_events ORDER BY id"
+            " action_taken, row_hash, prev_hash"
+            + extra
+            + " FROM security_events ORDER BY id"
         ).fetchall()
     except sqlite3.Error as exc:
         return [], f"cannot read the archive: {exc}"
@@ -255,15 +269,28 @@ def _verify_rows(
         chain = "linked" if str(rows[0][7] or "") == expected_prev else "broken"
     prev = expected_prev
     for row in rows:
-        rid, ts, etype, findings, preview, action, stored_hash, stored_prev = row
+        rid, ts, etype, findings, preview, action, stored_hash, stored_prev = row[:8]
         if not stored_hash:
             # A row that predates the Merkle upgrade has nothing to verify.
             prev = str(stored_prev or "")
             continue
         if str(stored_prev or "") != prev:
             return INVALID, f"broken link at row {rid}", chain
+        actor_type, actor_id, device_id, surface, version = chain_fields(row)
         if (
-            row_chain_hash(stored_prev, ts, etype, findings, preview, action)
+            row_chain_hash(
+                stored_prev,
+                ts,
+                etype,
+                findings,
+                preview,
+                action,
+                actor_type=actor_type,
+                actor_id=actor_id,
+                device_id=device_id,
+                surface=surface,
+                hash_version=version,
+            )
             != stored_hash
         ):
             return INVALID, f"row hash mismatch at row {rid}", chain
@@ -567,6 +594,12 @@ def read_records(
             "action_taken": str(row[5] or ""),
             "row_hash": str(row[6] or ""),
             "prev_hash": str(row[7] or ""),
+            # Empty for records archived before P0-3: they had no actor field,
+            # and the inspector reports that rather than guessing one.
+            "actor_type": str(chain_fields(row)[0] or ""),
+            "actor_id": str(chain_fields(row)[1] or ""),
+            "device_id": str(chain_fields(row)[2] or ""),
+            "surface": str(chain_fields(row)[3] or ""),
         }
         for row in selected
     ]

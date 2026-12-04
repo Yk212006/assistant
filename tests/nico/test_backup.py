@@ -363,6 +363,78 @@ class TestHostileArchives:
         with pytest.raises(NicoBackupError, match="missing its payload"):
             verify_backup(archive, passphrase=PASSPHRASE)
 
+    def test_a_lying_manifest_size_is_refused(self, tmp_path):
+        require_cryptography()
+        import hashlib
+
+        payload = b"x" * 4096
+        archive = tmp_path / "lying-size.nico-backup"
+        craft_archive(
+            archive,
+            manifest_entries=[
+                {
+                    "name": "config.toml",
+                    "size": 1,
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                }
+            ],
+            files={"config.toml": payload},
+            passphrase=PASSPHRASE,
+        )
+        # A declared size that is smaller than the entry is how a crafted
+        # archive hides its real payload; refuse instead of reading it.
+        with pytest.raises(NicoBackupError, match="declares"):
+            verify_backup(archive, passphrase=PASSPHRASE)
+
+    def test_an_entry_over_the_size_limit_is_refused(self, tmp_path):
+        require_cryptography()
+        import hashlib
+
+        from openjarvis.nico import backup as backup_module
+
+        payload = b"x" * 16
+        archive = tmp_path / "oversized.nico-backup"
+        craft_archive(
+            archive,
+            manifest_entries=[
+                {
+                    "name": "config.toml",
+                    "size": backup_module.MAX_ENTRY_BYTES + 1,
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                }
+            ],
+            files={"config.toml": payload},
+            passphrase=PASSPHRASE,
+        )
+        with pytest.raises(NicoBackupError, match="larger than expected"):
+            verify_backup(archive, passphrase=PASSPHRASE)
+
+    def test_a_huge_declared_total_is_refused_before_reading(self, tmp_path):
+        require_cryptography()
+        import hashlib
+
+        payload = b"x"
+        files = {f"file{index}.toml": payload for index in range(3)}
+        entries = [
+            {
+                "name": name,
+                "size": 200 * 1024 * 1024,
+                "sha256": hashlib.sha256(payload).hexdigest(),
+            }
+            for name in files
+        ]
+        archive = tmp_path / "huge-total.nico-backup"
+        craft_archive(
+            archive,
+            manifest_entries=entries,
+            files=files,
+            passphrase=PASSPHRASE,
+        )
+        # Every payload is held in memory during a restore, so the declared
+        # total is bounded before the first entry is decompressed.
+        with pytest.raises(NicoBackupError, match="more state than"):
+            verify_backup(archive, passphrase=PASSPHRASE)
+
 
 class TestCipherAvailability:
     def test_reports_modes(self):

@@ -59,6 +59,11 @@ _CODE_DIGITS = _CODE_GROUPS * _CODE_GROUP_CHARS
 #: Failed pairing attempts before the code is temporarily refused.
 MAX_PAIRING_FAILURES = 8
 PAIRING_LOCKOUT_SECONDS = 300.0
+#: Default lifetime of the owner's pairing code. A code is one step of an
+#: enrollment, not a standing secret, so it stops enrolling after an hour and
+#: the owner replaces it with ``nico mobile pair --rotate``. Override with
+#: ``nico.mobile_pairing_ttl_minutes``.
+PAIRING_TTL_SECONDS = 60 * 60.0
 #: How many inbound message ids the WhatsApp bridge remembers for de-duplication.
 _SEEN_MESSAGE_LIMIT = 512
 
@@ -78,9 +83,44 @@ class MobilePairingLockedError(NicoMobileError):
     """Raised after too many incorrect pairing attempts."""
 
 
+class MobilePairingExpiredError(NicoMobileError):
+    """Raised when the stored pairing code is past its lifetime."""
+
+
 def _now_iso(moment: Optional[float] = None) -> str:
     stamp = time.time() if moment is None else moment
     return datetime.fromtimestamp(stamp, tz=timezone.utc).isoformat()
+
+
+def _parse_iso(value: Any) -> Optional[float]:
+    """Return *value* as a POSIX timestamp, or ``None`` when unreadable."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.timestamp()
+
+
+def pairing_ttl_seconds(config: Any = None) -> float:
+    """Return the configured pairing-code lifetime in seconds.
+
+    ``nico.mobile_pairing_ttl_minutes`` is the owner-facing knob. An unreadable
+    or non-positive value falls back to the default instead of creating a code
+    that never expires.
+    """
+    nico = getattr(config, "nico", None) if config is not None else None
+    try:
+        minutes = float(getattr(nico, "mobile_pairing_ttl_minutes", 0) or 0)
+    except (TypeError, ValueError):
+        minutes = 0.0
+    if minutes <= 0:
+        return PAIRING_TTL_SECONDS
+    return max(minutes * 60.0, 60.0)
 
 
 # ---------------------------------------------------------------------------
@@ -144,9 +184,14 @@ class PairingStore:
         *,
         config: Any = None,
         clock: Callable[[], float] = time.time,
+        ttl_seconds: Optional[float] = None,
     ) -> None:
         self._path = Path(path) if path is not None else pairing_path(config)
         self._clock = clock
+        resolved = ttl_seconds if ttl_seconds else pairing_ttl_seconds(config)
+        self._ttl_seconds = (
+            float(resolved) if float(resolved) > 0 else PAIRING_TTL_SECONDS
+        )
         self._failures: Deque[float] = deque()
         self._lock = threading.Lock()
 
@@ -203,10 +248,12 @@ class PairingStore:
                 "replace the code; existing devices will need it again."
             )
         canonical = normalize_pair_code(code) if code else generate_pair_code()
+        issued = self._clock() if now is None else now
         payload = {
-            "version": 1,
+            "version": 2,
             "code_hash": _hash_code(canonical),
-            "created_at": _now_iso(now),
+            "created_at": _now_iso(issued),
+            "expires_at": _now_iso(issued + self._ttl_seconds),
             "label": "nico-mobile",
         }
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -243,7 +290,14 @@ class PairingStore:
             raise MobileNotPairedError(
                 "NICO mobile access is not paired. Run `nico mobile pair` first."
             )
+        # The lockout is checked before expiry so an expired code cannot become
+        # a way around it, and expiry never clears the failure window below.
         self._check_lockout()
+        if self.is_expired(payload):
+            raise MobilePairingExpiredError(
+                "The pairing code has expired. Run `nico mobile pair --rotate` "
+                "on the computer running NICO to create a new one."
+            )
         try:
             candidate = _hash_code(str(code or ""))
         except NicoMobileError:
@@ -280,12 +334,30 @@ class PairingStore:
         except FileNotFoundError:
             return False
 
+    def is_expired(self, payload: Optional[Dict[str, Any]] = None) -> bool:
+        """Return whether the stored code is past its lifetime.
+
+        A file without an ``expires_at`` (written before P0-2) counts as
+        expired: fail closed and make the owner rotate rather than leaving an
+        unbounded code behind.
+        """
+        data = self._load() if payload is None else payload
+        if data is None:
+            return False
+        deadline = _parse_iso(data.get("expires_at"))
+        if deadline is None:
+            return True
+        return self._clock() >= deadline
+
     def status(self) -> Dict[str, Any]:
         payload = self._load()
         return {
             "paired": payload is not None,
             "path": str(self._path),
             "created_at": (payload or {}).get("created_at", ""),
+            "expires_at": (payload or {}).get("expires_at", ""),
+            "expired": bool(payload) and self.is_expired(payload),
+            "ttl_minutes": int(round(self._ttl_seconds / 60.0)),
         }
 
 
@@ -925,8 +997,16 @@ class WhatsAppChatBridge:
             text = heard
 
         conversation = f"wa:{message.account_id}:{message.sender}"
+
+        # Identity is established only now: the allow-list has accepted this
+        # message, and the actor is the contact, never a device or the owner.
+        # An unlisted contact was refused above and never reaches this point.
+        from openjarvis.security.actor import use_actor, whatsapp_actor
+
+        actor = whatsapp_actor(message.sender, account=message.account_id)
         try:
-            return self._dispatch(conversation, text)
+            with use_actor(actor):
+                return self._dispatch(conversation, text)
         except NicoMobileError as exc:
             text = str(exc)
             # ``NicoMobileChat`` already prefixes its own failures.
@@ -1064,7 +1144,9 @@ __all__ = [
     "MAX_REPLY_CHARS",
     "MobileConversationStore",
     "MobileNotPairedError",
+    "MobilePairingExpiredError",
     "MobilePairingLockedError",
+    "PAIRING_TTL_SECONDS",
     "MobileReply",
     "NicoMobileChat",
     "NicoMobileError",

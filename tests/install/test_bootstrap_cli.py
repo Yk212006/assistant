@@ -39,7 +39,7 @@ def test_bootstrap_command_writes_config(
     assert result.exit_code == 0, result.output
     cfg = tmp_openjarvis_home / "config.toml"
     assert cfg.exists()
-    data = tomllib.loads(cfg.read_text())
+    data = tomllib.loads(cfg.read_text(encoding="utf-8"))
     assert data["engine"]["default"] == "ollama"
     assert data["intelligence"]["default_model"] == "qwen3.5:2b"
 
@@ -67,7 +67,9 @@ def test_bootstrap_command_uses_cloud_key_when_present(
         ],
     )
     assert result.exit_code == 0, result.output
-    data = tomllib.loads((tmp_openjarvis_home / "config.toml").read_text())
+    data = tomllib.loads(
+        (tmp_openjarvis_home / "config.toml").read_text(encoding="utf-8")
+    )
     # When --prefer-cloud-when-available is set and a key was found,
     # we override engine to cloud.
     assert data["engine"]["default"] == "cloud"

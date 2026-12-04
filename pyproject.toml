@@ -258,7 +258,13 @@ exclude = [
 ]
 # The publishing workflow builds this UI before packaging. Keep its generated
 # files even though the directory is intentionally ignored by Git.
-artifacts = ["/src/openjarvis/server/static/**"]
+artifacts = [
+    "/src/openjarvis/server/static/**",
+    # The WhatsApp bridge's compiled dist/ is what the channel runs, and
+    # `.gitignore` ignores `dist/`; a wheel rebuilt from the sdist would
+    # otherwise lose it.
+    "/src/openjarvis/channels/whatsapp_baileys_bridge/dist/**",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/openjarvis"]
@@ -269,6 +275,8 @@ exclude = [
 
 [tool.hatch.build.targets.wheel.force-include]
 "src/openjarvis/agents/claude_code_runner/index.mjs" = "_node_modules/claude_code_runner/index.mjs"
+# The read-only UI Automation sidecar is data, not an importable module.
+"src/openjarvis/nico/uia_probe.ps1" = "openjarvis/nico/uia_probe.ps1"
 "src/openjarvis/agents/claude_code_runner/package.json" = "_node_modules/claude_code_runner/package.json"
 "src/openjarvis/channels/whatsapp_baileys_bridge" = "_node_modules/whatsapp_baileys_bridge"
 "scripts/install" = "_install_scripts"

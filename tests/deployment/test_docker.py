@@ -57,7 +57,7 @@ class TestDockerFiles:
         assert (DOCKER_DIR / "Dockerfile.gpu").is_file()
 
     def test_dockerfile_has_entrypoint(self):
-        content = (DOCKER_DIR / "Dockerfile").read_text()
+        content = (DOCKER_DIR / "Dockerfile").read_text(encoding="utf-8")
         assert "ENTRYPOINT" in content
         assert "jarvis" in content
 
@@ -67,7 +67,7 @@ class TestDockerFiles:
         # force-include paths before installing, or hatchling's wheel build
         # fails (see #447). Guard ALL such Dockerfiles, not just the CPU one,
         # so the GPU variants can't silently regress.
-        project = tomllib.loads((ROOT / "pyproject.toml").read_text())
+        project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         force_include = project["tool"]["hatch"]["build"]["targets"]["wheel"][
             "force-include"
         ]
@@ -79,13 +79,14 @@ class TestDockerFiles:
         wheel_dockerfiles = [
             p
             for p in _dockerfiles()
-            if install_marker in p.read_text() and "COPY src/ src/" in p.read_text()
+            if install_marker in p.read_text(encoding="utf-8")
+            and "COPY src/ src/" in p.read_text(encoding="utf-8")
         ]
         # Sanity: we actually found the wheel-building Dockerfiles to guard.
         assert wheel_dockerfiles, "no wheel-building Dockerfiles found to check"
 
         for dockerfile in wheel_dockerfiles:
-            content = dockerfile.read_text()
+            content = dockerfile.read_text(encoding="utf-8")
             install_step = content.index(install_marker)
             for source in non_src_includes:
                 copy_marker = f"COPY {source} "
@@ -108,7 +109,7 @@ class TestDockerFiles:
 
         compose_path = DOCKER_DIR / "docker-compose.yml"
         assert compose_path.is_file()
-        content = compose_path.read_text()
+        content = compose_path.read_text(encoding="utf-8")
 
         # Basic structural checks without requiring PyYAML
         assert "services:" in content
@@ -119,7 +120,7 @@ class TestDockerFiles:
             assert "services" in data
 
     def test_docker_compose_has_services(self):
-        content = (DOCKER_DIR / "docker-compose.yml").read_text()
+        content = (DOCKER_DIR / "docker-compose.yml").read_text(encoding="utf-8")
         assert "jarvis:" in content
         assert "ollama:" in content
 
@@ -136,11 +137,13 @@ class TestDockerFiles:
             "/tmp/openjarvis-rust-wheel/*.whl",
             "import openjarvis_rust",
         ]
-        workspace = tomllib.loads((ROOT / "rust" / "Cargo.toml").read_text())
+        workspace = tomllib.loads(
+            (ROOT / "rust" / "Cargo.toml").read_text(encoding="utf-8")
+        )
         rust_version = workspace["workspace"]["package"]["rust-version"]
 
         for name in build_dockerfiles:
-            content = (DOCKER_DIR / name).read_text()
+            content = (DOCKER_DIR / name).read_text(encoding="utf-8")
             for command in ("rustup toolchain install", "rustup default"):
                 assert f"{command} {rust_version}" in content, (
                     f"{name}: {command} must use workspace Rust {rust_version}"
@@ -151,7 +154,7 @@ class TestDockerFiles:
                 )
 
         for name in ["Dockerfile", "Dockerfile.gpu", "Dockerfile.gpu.rocm"]:
-            content = (DOCKER_DIR / name).read_text()
+            content = (DOCKER_DIR / name).read_text(encoding="utf-8")
             assert "COPY rust/ rust/" in content, f"{name}: rust workspace not copied"
             assert content.index("COPY rust/ rust/") < content.index(
                 "maturin build --release"
@@ -167,13 +170,13 @@ class TestImagePinning:
     def test_no_floating_latest_tag_in_image_directives(self):
         # `:latest` only acceptable inside comments (rationale text).
         for path in _dockerfiles() + _compose_files():
-            for ln in path.read_text().splitlines():
+            for ln in path.read_text(encoding="utf-8").splitlines():
                 code = ln.split("#", 1)[0]
                 assert ":latest" not in code, f"{path.name}: floating :latest in {ln!r}"
 
     def test_every_from_pins_a_digest(self):
         for path in _dockerfiles():
-            froms = _from_lines(path.read_text())
+            froms = _from_lines(path.read_text(encoding="utf-8"))
             assert froms, f"{path.name}: no FROM lines found"
             for ln in froms:
                 assert "@sha256:" in ln, (
@@ -182,7 +185,7 @@ class TestImagePinning:
 
     def test_ollama_image_pinned_with_version_and_digest(self):
         for path in _compose_files():
-            for ln in _image_lines(path.read_text()):
+            for ln in _image_lines(path.read_text(encoding="utf-8")):
                 if "ollama/ollama" in ln:
                     assert "@sha256:" in ln, f"{path.name}: ollama not digest-pinned"
                     # A concrete version tag (digits) must accompany the digest.
@@ -198,7 +201,7 @@ class TestNonRootUser:
 
     def test_creates_and_switches_to_non_root_user(self):
         for name in self.NON_ROOT:
-            content = (DOCKER_DIR / name).read_text()
+            content = (DOCKER_DIR / name).read_text(encoding="utf-8")
             assert "useradd" in content, f"{name}: no useradd"
             # A USER directive switching away from root must exist and not be root.
             user_lines = [
@@ -214,7 +217,7 @@ class TestNonRootUser:
     def test_user_directive_is_last_stage(self):
         # USER must appear after the final FROM so the runtime stage is non-root.
         for name in self.NON_ROOT:
-            content = (DOCKER_DIR / name).read_text()
+            content = (DOCKER_DIR / name).read_text(encoding="utf-8")
             last_from = content.rfind("\nFROM ")
             user_idx = content.rfind("\nUSER ")
             assert user_idx > last_from, f"{name}: USER not in final runtime stage"
@@ -224,7 +227,7 @@ class TestSandboxNodeSecurity:
     """#566 — Node installed without an unverified curl|bash pipe."""
 
     def test_no_curl_pipe_bash(self):
-        content = (DOCKER_DIR / "Dockerfile.sandbox").read_text()
+        content = (DOCKER_DIR / "Dockerfile.sandbox").read_text(encoding="utf-8")
         for ln in content.splitlines():
             code = ln.split("#", 1)[0]  # ignore the explanatory comment
             assert "| bash" not in code and "|bash" not in code, (
@@ -233,7 +236,7 @@ class TestSandboxNodeSecurity:
             assert "nodesource.com" not in code, "still using NodeSource setup script"
 
     def test_node_sourced_from_pinned_official_image(self):
-        content = (DOCKER_DIR / "Dockerfile.sandbox").read_text()
+        content = (DOCKER_DIR / "Dockerfile.sandbox").read_text(encoding="utf-8")
         assert "COPY --from=node" in content, "Node not copied from pinned image stage"
         froms = _from_lines(content)
         assert any("node:" in ln and "@sha256:" in ln for ln in froms), (
@@ -253,12 +256,12 @@ class TestFrozenInstall:
 
     def test_copies_lockfile(self):
         for name in self.BUILD_DOCKERFILES:
-            content = (DOCKER_DIR / name).read_text()
+            content = (DOCKER_DIR / name).read_text(encoding="utf-8")
             assert "uv.lock" in content, f"{name}: uv.lock not referenced"
 
     def test_uses_frozen_export(self):
         for name in self.BUILD_DOCKERFILES:
-            content = (DOCKER_DIR / name).read_text()
+            content = (DOCKER_DIR / name).read_text(encoding="utf-8")
             assert "uv export --frozen" in content, f"{name}: no frozen export"
             assert "--no-deps" in content, (
                 f"{name}: deps re-resolved (missing --no-deps)"
@@ -268,7 +271,7 @@ class TestFrozenInstall:
         # The old `uv pip install --system ".[server]"` re-resolved deps on every
         # build; it must not come back.
         for name in self.BUILD_DOCKERFILES:
-            content = (DOCKER_DIR / name).read_text()
+            content = (DOCKER_DIR / name).read_text(encoding="utf-8")
             assert '".[server]"' not in content, (
                 f"{name}: still re-resolves from pyproject"
             )
@@ -278,7 +281,7 @@ class TestSystemdHardening:
     """#564 — systemd unit ships secrets via EnvironmentFile and is sandboxed."""
 
     def _service(self) -> str:
-        return (SYSTEMD_DIR / "openjarvis.service").read_text()
+        return (SYSTEMD_DIR / "openjarvis.service").read_text(encoding="utf-8")
 
     def test_environment_file_for_secrets(self):
         assert "EnvironmentFile=" in self._service()

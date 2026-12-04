@@ -36,6 +36,11 @@ class SecurityEventType(str, Enum):
     SENSITIVE_FILE_BLOCKED = "sensitive_file_blocked"
     TOOL_BLOCKED = "tool_blocked"
     TOOL_EXECUTED = "tool_executed"
+    # Device credentials: enrollment, rotation and revocation. The events name
+    # the device and the acting surface; they never carry token material.
+    DEVICE_ENROLLED = "device_enrolled"
+    DEVICE_RENEWED = "device_renewed"
+    DEVICE_REVOKED = "device_revoked"
 
 
 # ---------------------------------------------------------------------------
@@ -86,13 +91,24 @@ class ScanResult:
 
 @dataclass(slots=True)
 class SecurityEvent:
-    """A recorded security event for audit logging."""
+    """A recorded security event for audit logging.
+
+    The actor fields record who acted, not what they presented: a surface fills
+    them from its authenticated context, and they are part of the chained hash
+    for new records. They default to empty so every existing construction keeps
+    working, and so a record that genuinely had no authenticated actor says so
+    instead of inventing one.
+    """
 
     event_type: SecurityEventType
     timestamp: float
     findings: List[ScanFinding] = field(default_factory=list)
     content_preview: str = ""
     action_taken: str = ""
+    actor_type: str = ""
+    actor_id: str = ""
+    device_id: str = ""
+    surface: str = ""
 
 
 __all__ = [

@@ -140,6 +140,9 @@ TOOL_RISK: Dict[str, RiskLevel] = {
     "db_query": RiskLevel.MEDIUM,
     "desktop_apps": RiskLevel.READ_ONLY,
     "desktop_clipboard": RiskLevel.MEDIUM,
+    # Reading a window's control tree reports untrusted on-screen text, but it
+    # observes only: nothing is clicked, typed or focused.
+    "desktop_elements": RiskLevel.READ_ONLY,
     "desktop_file_manage": RiskLevel.HIGH,
     "desktop_file_read": RiskLevel.READ_ONLY,
     "desktop_file_search": RiskLevel.READ_ONLY,
@@ -993,17 +996,34 @@ class PermissionGateway:
         risk = classify_risk(request)
         if self._rbac is not None:
             from openjarvis.nico.rbac import current_subject
+            from openjarvis.security.actor import current_actor
 
             # `current_subject` is a ContextVar; calling it raised TypeError and
             # the fail-closed handler denied every RBAC-governed action.
+            actor = current_actor()
+            # An authenticated actor outranks the tool's own agent id: the
+            # surface that sent the request decides what it may do, so a phone
+            # turn cannot borrow the agent's role and cannot fall through to
+            # the local owner's subject.
             who = str(
                 subject
+                or (actor.subject if actor is not None else "")
                 or request.agent_id
                 or current_subject.get()
                 or self._local_subject
                 or ""
             )
-            role_decision = self._rbac.authorize(who, request.tool_name, risk)
+            # The role a surface grants applies unless the policy assigns this
+            # subject one explicitly, which `role_for` already prefers.
+            role_hint = ""
+            if actor is not None and (not subject or subject == actor.subject):
+                role_hint = actor.role
+            if role_hint:
+                role_decision = self._rbac.authorize(
+                    who, request.tool_name, risk, role_hint=role_hint
+                )
+            else:
+                role_decision = self._rbac.authorize(who, request.tool_name, risk)
             if not role_decision.allowed:
                 return self._deny(
                     request,
@@ -1117,6 +1137,13 @@ class PermissionGateway:
         confirmation: str = "",
         remember: bool = False,
     ) -> ApprovalRecord:
+        from openjarvis.security.actor import current_actor
+
+        actor = current_actor()
+        if actor is not None:
+            # The row and its security event name the same authenticated actor,
+            # and a caller cannot substitute another device's identity.
+            decided_by = actor.decided_by
         record = self._store.decide(
             approval_id,
             approve=True,
@@ -1132,8 +1159,10 @@ class PermissionGateway:
             )
         self._audit_text(
             "approval-granted",
-            f"tool={record.tool} approval={record.id} risk={record.risk.label}",
+            f"tool={record.tool} approval={record.id} risk={record.risk.label}"
+            f" decided_by={record.decided_by}",
             "approved",
+            actor=actor,
         )
         return record
 
@@ -1144,6 +1173,11 @@ class PermissionGateway:
         decided_by: str = "local-user",
         remember: bool = False,
     ) -> ApprovalRecord:
+        from openjarvis.security.actor import current_actor
+
+        actor = current_actor()
+        if actor is not None:
+            decided_by = actor.decided_by
         record = self._store.decide(
             approval_id,
             approve=False,
@@ -1157,8 +1191,9 @@ class PermissionGateway:
             )
         self._audit_text(
             "approval-denied",
-            f"tool={record.tool} approval={record.id}",
+            f"tool={record.tool} approval={record.id} decided_by={record.decided_by}",
             "denied",
+            actor=actor,
         )
         return record
 
@@ -1238,9 +1273,17 @@ class PermissionGateway:
         )
         self._audit_text(action, preview, detail)
 
-    def _audit_text(self, action: str, preview: str, detail: str) -> None:
+    def _audit_text(
+        self,
+        action: str,
+        preview: str,
+        detail: str,
+        *,
+        actor: Any = None,
+    ) -> None:
         if self._audit is None:
             return
+        from openjarvis.security.actor import current_actor
         from openjarvis.security.types import SecurityEvent, SecurityEventType
 
         blocked = action in {"deny", "approval-required", "permission-revoked"}
@@ -1249,6 +1292,11 @@ class PermissionGateway:
             if blocked
             else SecurityEventType.TOOL_EXECUTED
         )
+        # Identity comes from the authenticated context, never from the request
+        # payload, and is recorded as fields so the action can be attributed
+        # without putting a name into the free-text preview.
+        who = actor if actor is not None else current_actor()
+        identity = who.audit_fields() if who is not None else {}
         self._audit.log(
             SecurityEvent(
                 event_type=event_type,
@@ -1256,6 +1304,7 @@ class PermissionGateway:
                 findings=[],
                 content_preview=preview[:2048],
                 action_taken=f"{action}:{detail}"[:256],
+                **identity,
             )
         )
         if self._bus is not None:

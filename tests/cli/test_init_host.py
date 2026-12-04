@@ -35,7 +35,7 @@ class TestInitHost:
                 ],
             )
         assert result.exit_code == 0
-        content = config_path.read_text()
+        content = config_path.read_text(encoding="utf-8")
         assert "http://192.168.1.50:11434" in content
 
     def test_init_host_with_vllm(self, tmp_path: Path) -> None:
@@ -52,7 +52,7 @@ class TestInitHost:
                 ["init", "--engine", "vllm", "--host", "http://10.0.0.5:8000", _NO_DL],
             )
         assert result.exit_code == 0
-        content = config_path.read_text()
+        content = config_path.read_text(encoding="utf-8")
         assert "http://10.0.0.5:8000" in content
 
     def test_init_host_probes_and_reports(self, tmp_path: Path) -> None:
@@ -85,7 +85,7 @@ class TestInitHost:
         ):
             result = CliRunner().invoke(cli, ["init", "--engine", "ollama", _NO_DL])
         assert result.exit_code == 0
-        content = config_path.read_text()
+        content = config_path.read_text(encoding="utf-8")
         assert "[engine]" in content
 
 

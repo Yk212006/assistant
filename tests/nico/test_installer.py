@@ -381,7 +381,12 @@ def test_startup_entry_is_written_and_removed(paths: InstallPaths) -> None:
     assert not paths.startup_entry.exists()
 
 
-def test_startup_entry_on_posix_runs_the_watchdog(paths: InstallPaths) -> None:
+def test_startup_entry_on_posix_runs_the_watchdog(
+    paths: InstallPaths, monkeypatch
+) -> None:
+    # A graphical Linux session is what an XDG autostart entry exists for; a
+    # headless host skips it and points at systemd instead.
+    monkeypatch.setenv("DISPLAY", ":0")
     installer = make_installer(paths, platform="posix", executable="/opt/nico/nico")
 
     installer.install_startup()

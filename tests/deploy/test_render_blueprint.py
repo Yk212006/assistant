@@ -1,17 +1,33 @@
-"""Render Blueprint stays aligned with settings the server consumes."""
+"""Render Blueprint and container defaults stay aligned with the server.
+
+Every image that publishes the API binds a wildcard address and serves plain
+HTTP, so the CLI's explicit opt-ins (`--allow-network` and
+`--allow-insecure-plaintext`) are part of the deployment contract: removing
+one turns a working container into a server that refuses to start. These tests
+assert both flags on every image and on the Render command.
+"""
 
 import json
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 from openjarvis.cli.serve import serve
 
-RENDER_BLUEPRINT = Path(__file__).resolve().parents[2] / "render.yaml"
-RENDER_DOC = Path(__file__).resolve().parents[2] / "docs/deployment/render.md"
-DOCKERFILE = Path(__file__).resolve().parents[2] / "deploy/docker/Dockerfile"
+ROOT = Path(__file__).resolve().parents[2]
+RENDER_BLUEPRINT = ROOT / "render.yaml"
+RENDER_DOC = ROOT / "docs/deployment/render.md"
+DOCKERFILE = ROOT / "deploy/docker/Dockerfile"
+DOCKER_DIR = ROOT / "deploy/docker"
+
+#: Every image that starts the API server (CPU, NVIDIA, ROCm).
+SERVER_DOCKERFILES = ("Dockerfile", "Dockerfile.gpu", "Dockerfile.gpu.rocm")
+#: The CLI refuses a non-loopback plaintext listener without both flags.
+SECURITY_FLAGS = ("--allow-network", "--allow-insecure-plaintext")
 
 
 def _service() -> dict:
@@ -25,11 +41,11 @@ def _env_vars(service: dict) -> dict[str, dict]:
     return {item["key"]: item for item in service["envVars"]}
 
 
-def _docker_json_instruction(name: str) -> list[str]:
+def _docker_json_instruction(name: str, dockerfile: Path = DOCKERFILE) -> list[str]:
     prefix = f"{name} "
     instructions = [
         line.removeprefix(prefix)
-        for line in DOCKERFILE.read_text(encoding="utf-8").splitlines()
+        for line in dockerfile.read_text(encoding="utf-8").splitlines()
         if line.startswith(prefix)
     ]
     assert len(instructions) == 1
@@ -40,19 +56,24 @@ def _docker_json_instruction(name: str) -> list[str]:
 
 
 def _run_fake_jarvis(tmp_path: Path, argv: list[str]) -> list[str]:
-    """Run an argv assembled with Docker's exec-form ENTRYPOINT semantics."""
+    """Run an argv assembled with Docker's exec-form ENTRYPOINT semantics.
+
+    A Python stand-in (not a ``#!/bin/sh`` script) keeps the check runnable on
+    Windows as well as on Linux, while still proving the container receives
+    the entrypoint and command tokens unchanged.
+    """
     fake_jarvis = tmp_path / "jarvis"
     fake_jarvis.write_text(
-        "#!/bin/sh\nprintf '%s\\0' \"$@\"\n",
+        "import sys\nsys.stdout.write('\\0'.join(sys.argv[1:]))\n",
         encoding="utf-8",
     )
-    fake_jarvis.chmod(0o755)
     completed = subprocess.run(
-        [str(fake_jarvis), *argv[1:]],
+        [sys.executable, str(fake_jarvis), *argv[1:]],
         check=True,
         capture_output=True,
+        text=True,
     )
-    return completed.stdout.rstrip(b"\0").decode().split("\0")
+    return [part for part in completed.stdout.split("\0") if part]
 
 
 def test_render_selects_cloud_engine_through_the_serve_cli(tmp_path: Path) -> None:
@@ -76,12 +97,17 @@ def test_render_selects_cloud_engine_through_the_serve_cli(tmp_path: Path) -> No
         "cloud",
         "--model",
         "gpt-4o-mini",
+        *SECURITY_FLAGS,
     ]
     parsed = serve.make_context("serve", args[1:])
     assert parsed.params["host"] == "0.0.0.0"
     assert parsed.params["port"] == 10000
     assert parsed.params["engine_key"] == "cloud"
     assert parsed.params["model_name"] == "gpt-4o-mini"
+    # Render terminates TLS at its proxy; the container itself speaks plain
+    # HTTP on a wildcard address, so both explicit opt-ins must survive.
+    assert parsed.params["allow_network"] is True
+    assert parsed.params["allow_insecure_plaintext"] is True
     assert "OPENJARVIS_ENGINE" not in _env_vars(service)
     assert _env_vars(service)["PORT"] == {"key": "PORT", "value": "10000"}
 
@@ -99,6 +125,7 @@ def test_docker_and_compose_command_overrides_remain_jarvis_subcommands(
         "9000",
         "--model",
         "qwen3:8b",
+        *SECURITY_FLAGS,
     ]
 
     assert entrypoint == ["jarvis"]
@@ -108,6 +135,7 @@ def test_docker_and_compose_command_overrides_remain_jarvis_subcommands(
         "0.0.0.0",
         "--port",
         "8000",
+        *SECURITY_FLAGS,
     ]
     assert (
         _run_fake_jarvis(tmp_path, [*entrypoint, *default_command]) == default_command
@@ -115,6 +143,41 @@ def test_docker_and_compose_command_overrides_remain_jarvis_subcommands(
     assert (
         _run_fake_jarvis(tmp_path, [*entrypoint, *compose_override]) == compose_override
     )
+
+
+@pytest.mark.parametrize("dockerfile", SERVER_DOCKERFILES)
+def test_every_server_image_keeps_the_explicit_security_flags(
+    dockerfile: str,
+) -> None:
+    path = DOCKER_DIR / dockerfile
+    assert _docker_json_instruction("ENTRYPOINT", path) == ["jarvis"]
+    command = _docker_json_instruction("CMD", path)
+    assert command[:5] == ["serve", "--host", "0.0.0.0", "--port", "8000"]
+    # Removing either flag would leave an image whose server refuses to start;
+    # keep both, once, in every variant.
+    assert [flag for flag in command if flag in SECURITY_FLAGS] == list(SECURITY_FLAGS)
+    parsed = serve.make_context("serve", command[1:])
+    assert parsed.params["host"] == "0.0.0.0"
+    assert parsed.params["port"] == 8000
+    assert parsed.params["allow_network"] is True
+    assert parsed.params["allow_insecure_plaintext"] is True
+
+
+@pytest.mark.parametrize(
+    "compose",
+    [
+        "docker-compose.yml",
+        "docker-compose.gpu.nvidia.yml",
+        "docker-compose.gpu.rocm.yml",
+    ],
+)
+def test_compose_files_do_not_replace_the_secure_image_command(compose: str) -> None:
+    document = yaml.safe_load((DOCKER_DIR / compose).read_text(encoding="utf-8"))
+    service = document["services"]["jarvis"]
+    # Compose inherits the image CMD; a `command:` or `entrypoint:` here would
+    # silently drop the two flags the CLI requires for this wildcard bind.
+    assert "command" not in service
+    assert "entrypoint" not in service
 
 
 def test_render_does_not_advertise_an_unconsumed_cors_variable() -> None:

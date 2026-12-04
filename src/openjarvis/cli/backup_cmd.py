@@ -81,6 +81,9 @@ def backup_create(
     click.echo(f"Backup written: {report['path']}")
     click.echo(f"  cipher: {report['cipher']}")
     click.echo(f"  files:  {report['entries']} ({report['bytes']} bytes)")
+    for name in report.get("skipped") or []:
+        # Named, not silent: a backup that left a file out must say so.
+        click.echo(f"  skipped: {name} (over the per-file size limit)")
     if report["cipher"] == "dpapi":
         click.echo(
             "  Windows DPAPI: this archive only opens for this Windows user "

@@ -77,7 +77,7 @@ def test_old_cleanup_preserves_new_pid_when_legacy_files_disagree(state_dir):
 
     daemon_cmd.clear_server_state(999)
 
-    assert (state_dir / "server.pid").read_text() == "1234"
+    assert (state_dir / "server.pid").read_text(encoding="utf-8") == "1234"
     assert not (state_dir / "server.json").exists()
 
 
@@ -265,4 +265,4 @@ def test_cleanup_waits_for_in_progress_registration(state_dir, monkeypatch):
     assert not writer.is_alive()
     assert not cleanup.is_alive()
     assert daemon_cmd._read_state()["pid"] == 1234
-    assert (state_dir / "server.pid").read_text() == "1234"
+    assert (state_dir / "server.pid").read_text(encoding="utf-8") == "1234"

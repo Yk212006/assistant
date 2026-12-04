@@ -28,6 +28,16 @@ class ChatCompletionRequest(BaseModel):
     max_tokens: int = 1024
     stream: bool = False
     tools: Optional[List[Dict[str, Any]]] = None
+    # Shared multi-device conversation (all optional: a plain OpenAI client
+    # keeps the previous stateless behaviour and stores nothing).
+    #
+    # ``conversation_key`` creates (or returns) the one shared conversation
+    # for this client-side id; ``conversation_id`` continues an existing one;
+    # ``client_message_id`` is the idempotency key for this request, so a
+    # retry returns the recorded reply instead of generating a second answer.
+    conversation_id: str = ""
+    conversation_key: str = ""
+    client_message_id: str = ""
 
 
 # ---------------------------------------------------------------------------

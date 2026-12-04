@@ -100,7 +100,7 @@ class TestMinimalConfig:
         ):
             result = CliRunner().invoke(cli, ["init", "--engine", "ollama", _NO_DL])
         assert result.exit_code == 0
-        content = config_path.read_text()
+        content = config_path.read_text(encoding="utf-8")
         # Minimal config should be short
         lines = [ln for ln in content.splitlines() if ln.strip()]
         assert len(lines) <= 30
@@ -121,7 +121,7 @@ class TestMinimalConfig:
                 ["init", "--full", "--engine", "ollama", _NO_DL],
             )
         assert result.exit_code == 0
-        content = config_path.read_text()
+        content = config_path.read_text(encoding="utf-8")
         # Full config should have many sections
         assert "[engine.ollama]" in content
         assert "[server]" in content

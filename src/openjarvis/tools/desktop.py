@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Optional
 
@@ -840,9 +841,123 @@ class DesktopFileManageTool(BaseTool):
         )
 
 
+@ToolRegistry.register("desktop_elements")
+class DesktopElementsTool(BaseTool):
+    """List a window's interactive controls through UI Automation (read-only)."""
+
+    tool_id = "desktop_elements"
+
+    def __init__(self, config: Optional[Any] = None) -> None:
+        self._config = config
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description=(
+                "List the interactive controls of one Windows window with their "
+                "physical screen rectangles, using UI Automation. Read-only: it "
+                "never clicks, types or focuses anything. Pass x and y instead to "
+                "ask which control sits under a screen point."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "window": {
+                        "type": "string",
+                        "description": (
+                            "Window title substring. Defaults to the foreground "
+                            "window."
+                        ),
+                    },
+                    "handle": {
+                        "type": "integer",
+                        "description": "Window handle, as reported by desktop_windows.",
+                    },
+                    "x": {
+                        "type": "integer",
+                        "description": "Physical screen x for a point lookup.",
+                    },
+                    "y": {
+                        "type": "integer",
+                        "description": "Physical screen y for a point lookup.",
+                    },
+                    "max_elements": {
+                        "type": "integer",
+                        "default": 150,
+                        "description": "Upper bound on reported controls (1-400).",
+                    },
+                },
+            },
+            category="desktop",
+            timeout_seconds=30.0,
+            required_capabilities=["desktop:read"],
+        )
+
+    def _resolve_handle(self, title: str) -> int:
+        from openjarvis.nico.desktop import NicoDesktop, NicoDesktopError
+
+        try:
+            windows = NicoDesktop(_config(self._config)).windows()
+        except NicoDesktopError as exc:
+            raise NicoDesktopError(str(exc)) from exc
+        wanted = title.strip().lower()
+        for item in windows:
+            if wanted and wanted in item.title.lower():
+                return item.handle
+        raise NicoDesktopError(f'No visible window title contains "{title}".')
+
+    def execute(self, **params: Any) -> ToolResult:
+        from openjarvis.nico.desktop import NicoDesktopError
+        from openjarvis.nico.uia import (
+            MAX_ELEMENTS,
+            UIAProbe,
+            UIProbeError,
+            point_summary,
+            probe_summary,
+        )
+
+        probe = UIAProbe()
+        try:
+            x, y = params.get("x"), params.get("y")
+            if x is not None and y is not None:
+                payload = point_summary(probe.element_at(int(x), int(y)))
+                found = payload["element"]
+                content = json.dumps(payload, sort_keys=True)
+                if found is None:
+                    content = "No interactive control under that point.\n" + content
+                return ToolResult(
+                    tool_name=self.tool_id,
+                    content=content,
+                    success=True,
+                    metadata=payload,
+                )
+
+            handle = int(params.get("handle") or 0)
+            window = params.get("window")
+            if not handle and window:
+                handle = self._resolve_handle(str(window))
+            limit = int(params.get("max_elements") or MAX_ELEMENTS)
+            result = probe.elements(handle, max_elements=limit)
+        except (UIProbeError, NicoDesktopError, ValueError, TypeError) as exc:
+            return _error(self.tool_id, exc)
+
+        payload = probe_summary(result)
+        content = json.dumps(payload, sort_keys=True)
+        if not result.elements:
+            content = "No interactive controls found.\n" + content
+        return ToolResult(
+            tool_name=self.tool_id,
+            content=content,
+            success=True,
+            metadata=payload,
+        )
+
+
 __all__ = [
     "DesktopAppsTool",
     "DesktopClipboardTool",
+    "DesktopElementsTool",
     "DesktopFileManageTool",
     "DesktopFileReadTool",
     "DesktopFileSearchTool",

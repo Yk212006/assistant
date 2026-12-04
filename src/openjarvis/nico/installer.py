@@ -111,6 +111,18 @@ def startup_dir() -> Path:
     return Path.home() / ".config" / "autostart"
 
 
+def _graphical_session() -> bool:
+    """Whether an XDG autostart entry could actually run on this host.
+
+    A headless server has no display and no session bus, so the entry would be
+    written and then never executed. systemd (or launchd) is the supported
+    mechanism there.
+    """
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        return True
+    return os.environ.get("XDG_SESSION_TYPE", "").lower() in {"x11", "wayland"}
+
+
 @dataclass(frozen=True, slots=True)
 class InstallPaths:
     """Every path the installer touches, resolved once."""
@@ -463,15 +475,28 @@ class Installer:
         from openjarvis.nico.backup import available_ciphers
 
         ciphers = [name for name, ready in available_ciphers().items() if ready]
+        # DPAPI is a Windows-only cipher. Telling a Linux owner to "use Windows
+        # DPAPI" names a fallback their machine does not have; there the extra
+        # (AES-256-GCM) is the only way to encrypt a backup at all.
+        if self._platform == "nt":
+            encryption_remedy = (
+                "Install the security-signing extra for portable AES-256-GCM, "
+                "or omit the passphrase to use Windows DPAPI."
+            )
+        else:
+            encryption_remedy = (
+                "Install the security-signing extra for AES-256-GCM; this "
+                "platform has no Windows DPAPI fallback, so a passphrase "
+                "backup is the only way to encrypt one. Run: "
+                "uv sync --extra security-signing"
+            )
         check_list.append(
             Check(
                 "encryption",
                 "Backup encryption",
                 "ok" if ciphers else "missing",
                 ", ".join(ciphers) if ciphers else "no cipher available",
-                ""
-                if ciphers
-                else "Install the security-signing extra or use Windows DPAPI.",
+                "" if ciphers else encryption_remedy,
             )
         )
 
@@ -521,8 +546,10 @@ class Installer:
                     "startup",
                     "Logon startup entry",
                     "skipped",
-                    "not managed on this platform",
-                    "",
+                    "headless session: an XDG autostart entry would not run"
+                    if not _graphical_session()
+                    else "not managed on this platform",
+                    "Use `deploy/systemd/openjarvis.service` or the launchd plist.",
                 )
             )
 
@@ -844,6 +871,16 @@ class Installer:
 
     def install_startup(self, *, dry_run: bool = False) -> ActionResult:
         target = self._paths.startup_entry
+        if self._platform != "nt" and not _graphical_session():
+            # Reporting "ok" for an entry that can never run would tell a
+            # headless server owner they have boot persistence when they do not.
+            return ActionResult(
+                "startup",
+                "skipped",
+                "no graphical session: an XDG autostart entry would never run "
+                "here; enable deploy/systemd/openjarvis.service (or the launchd "
+                "plist) instead",
+            )
         body = self._startup_body()
         if dry_run:
             return ActionResult("startup", "planned", f"write {target}")

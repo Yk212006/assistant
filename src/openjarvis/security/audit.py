@@ -12,7 +12,7 @@ import threading
 import uuid
 from functools import wraps
 from pathlib import Path
-from typing import Any, List, Optional, Tuple, Union
+from typing import Any, List, Optional, Sequence, Tuple, Union
 
 from openjarvis.core.config import DEFAULT_CONFIG_DIR
 from openjarvis.core.events import Event, EventBus, EventType
@@ -138,10 +138,21 @@ def _release_archive_lease(handle, lease_path: Path) -> None:
 
 
 #: Columns copied verbatim into an archive, in insertion order.
-_ARCHIVE_COLUMNS = (
-    "SELECT id, timestamp, event_type, findings_json, content_preview,"
-    " action_taken, row_hash, prev_hash"
+#: Columns every chain reader selects, in the order the verifiers unpack them.
+#: A database or archive written before P0-3 has none of the last five; readers
+#: fill them in rather than assuming the file is corrupt.
+_ROW_COLUMNS = (
+    "id, timestamp, event_type, findings_json, content_preview, action_taken,"
+    " row_hash, prev_hash, actor_type, actor_id, device_id, surface,"
+    " hash_version"
 )
+_ARCHIVE_COLUMNS = f"SELECT {_ROW_COLUMNS}"
+
+#: Actor identity is part of the chain hash from this version on. The grammar is
+#: versioned instead of replaced: rows hashed under version 1 keep their hash
+#: and keep verifying, so an existing audit history is never invalidated.
+AUDIT_HASH_VERSION = 2
+AUDIT_HASH_VERSION_LEGACY = 1
 
 
 def row_chain_hash(
@@ -151,6 +162,12 @@ def row_chain_hash(
     findings_json: Any,
     content_preview: Any,
     action_taken: Any,
+    *,
+    actor_type: Any = "",
+    actor_id: Any = "",
+    device_id: Any = "",
+    surface: Any = "",
+    hash_version: Any = AUDIT_HASH_VERSION_LEGACY,
 ) -> str:
     """Return the chain hash of one audit row.
 
@@ -160,10 +177,36 @@ def row_chain_hash(
     another module would keep verifying after one side changed, which is the
     silent failure a hash chain exists to prevent.
     """
-    return hashlib.sha256(
+    payload = (
         f"{prev_hash}|{timestamp}|{event_type}|{findings_json}"
-        f"|{content_preview}|{action_taken}".encode()
-    ).hexdigest()
+        f"|{content_preview}|{action_taken}"
+    )
+    try:
+        version = int(hash_version or AUDIT_HASH_VERSION_LEGACY)
+    except (TypeError, ValueError):
+        version = AUDIT_HASH_VERSION_LEGACY
+    if version >= AUDIT_HASH_VERSION:
+        # The actor is covered by the hash, so an identity cannot be edited out
+        # of a record after the fact without breaking the chain from that row.
+        payload += (
+            f"|v{version}|{actor_type or ''}|{actor_id or ''}"
+            f"|{device_id or ''}|{surface or ''}"
+        )
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def chain_fields(row: Sequence[Any]) -> Tuple[Any, Any, Any, Any, Any]:
+    """Return ``(actor_type, actor_id, device_id, surface, hash_version)``.
+
+    A record read from an archive written before P0-3 carries only its first
+    eight columns. The missing ones are the historical truth — no actor was
+    recorded and the row used hash version 1 — so readers fill them in instead
+    of treating the archive as corrupt.
+    """
+    extra = list(row[8:13])
+    extra += [""] * (5 - len(extra))
+    actor_type, actor_id, device_id, surface, version = extra
+    return actor_type, actor_id, device_id, surface, version or 1
 
 
 def archive_temp_pattern(db_path: Union[str, Path]) -> "re.Pattern[str]":
@@ -229,7 +272,12 @@ class AuditLogger:
                 content_preview TEXT,
                 action_taken TEXT,
                 row_hash    TEXT DEFAULT '',
-                prev_hash   TEXT DEFAULT ''
+                prev_hash   TEXT DEFAULT '',
+                actor_type  TEXT NOT NULL DEFAULT '',
+                actor_id    TEXT NOT NULL DEFAULT '',
+                device_id   TEXT NOT NULL DEFAULT '',
+                surface     TEXT NOT NULL DEFAULT '',
+                hash_version INTEGER NOT NULL DEFAULT 1
             )
             """
         )
@@ -262,6 +310,20 @@ class AuditLogger:
             self._conn.execute(
                 "ALTER TABLE security_events ADD COLUMN prev_hash TEXT DEFAULT ''"
             )
+        # P0-3 actor identity. ``hash_version`` defaults to 1 for rows that were
+        # hashed before it existed, which is exactly the grammar they used, so
+        # the migration adds columns without rewriting or invalidating a hash.
+        for name, declaration in (
+            ("actor_type", "TEXT NOT NULL DEFAULT ''"),
+            ("actor_id", "TEXT NOT NULL DEFAULT ''"),
+            ("device_id", "TEXT NOT NULL DEFAULT ''"),
+            ("surface", "TEXT NOT NULL DEFAULT ''"),
+            ("hash_version", "INTEGER NOT NULL DEFAULT 1"),
+        ):
+            if name not in columns:
+                self._conn.execute(
+                    f"ALTER TABLE security_events ADD COLUMN {name} {declaration}"
+                )
         self._conn.commit()
 
     @_db_locked
@@ -331,6 +393,11 @@ class AuditLogger:
                 findings_json,
                 event.content_preview,
                 event.action_taken,
+                actor_type=event.actor_type,
+                actor_id=event.actor_id,
+                device_id=event.device_id,
+                surface=event.surface,
+                hash_version=AUDIT_HASH_VERSION,
             )
 
             # The id is chosen here, not by SQLite: a plain ``INTEGER PRIMARY
@@ -345,14 +412,16 @@ class AuditLogger:
                 """
                 INSERT INTO security_events
                     (id, timestamp, event_type, findings_json, content_preview,
-                     action_taken, row_hash, prev_hash)
+                     action_taken, row_hash, prev_hash, actor_type, actor_id,
+                     device_id, surface, hash_version)
                 VALUES (
                     (SELECT MAX(
                         COALESCE((SELECT MAX(id) FROM security_events), 0),
                         COALESCE((SELECT MAX(archived_through_id)
                                   FROM audit_retention), 0)
                      ) + 1),
-                    ?, ?, ?, ?, ?, ?, ?)
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )
                 """,
                 (
                     event.timestamp,
@@ -362,6 +431,11 @@ class AuditLogger:
                     event.action_taken,
                     row_hash,
                     prev_hash,
+                    str(event.actor_type or ""),
+                    str(event.actor_id or ""),
+                    str(event.device_id or ""),
+                    str(event.surface or ""),
+                    AUDIT_HASH_VERSION,
                 ),
             )
             self._conn.commit()
@@ -380,7 +454,8 @@ class AuditLogger:
         """Query logged security events with optional filters."""
         sql = (
             "SELECT timestamp, event_type, findings_json,"
-            " content_preview, action_taken"
+            " content_preview, action_taken, actor_type, actor_id,"
+            " device_id, surface"
             " FROM security_events WHERE 1=1"
         )
         params: list = []
@@ -398,7 +473,7 @@ class AuditLogger:
         rows = self._conn.execute(sql, params).fetchall()
         events: List[SecurityEvent] = []
         for row in rows:
-            ts, etype, findings_json, preview, action = row
+            ts, etype, findings_json, preview, action, atype, aid, did, surface = row
             findings_raw = json.loads(findings_json) if findings_json else []
             findings = [
                 ScanFinding(
@@ -418,6 +493,10 @@ class AuditLogger:
                     findings=findings,
                     content_preview=preview or "",
                     action_taken=action or "",
+                    actor_type=atype or "",
+                    actor_id=aid or "",
+                    device_id=did or "",
+                    surface=surface or "",
                 )
             )
         return events
@@ -451,7 +530,8 @@ class AuditLogger:
         """
         rows = self._conn.execute(
             "SELECT id, timestamp, event_type, findings_json,"
-            " content_preview, action_taken, row_hash, prev_hash"
+            " content_preview, action_taken, row_hash, prev_hash,"
+            " actor_type, actor_id, device_id, surface, hash_version"
             " FROM security_events ORDER BY id"
         ).fetchall()
 
@@ -460,15 +540,29 @@ class AuditLogger:
         for row in rows:
             if anchor_id is not None and row[0] <= anchor_id:
                 continue
-            rid, ts, etype, fj, preview, action, stored_hash, stored_prev = row
+            rid, ts, etype, fj, preview, action, stored_hash, stored_prev = row[:8]
+            atype, aid, did, surface, version = chain_fields(row)
             # Skip rows that predate the Merkle upgrade
             if not stored_hash:
                 continue
             # Verify prev_hash link
             if stored_prev != expected_prev:
                 return False, rid
-            # Verify row_hash
-            computed = row_chain_hash(stored_prev, ts, etype, fj, preview, action)
+            # Verify row_hash. The grammar is the row's own version, so a record
+            # written before actor identity existed still verifies unchanged.
+            computed = row_chain_hash(
+                stored_prev,
+                ts,
+                etype,
+                fj,
+                preview,
+                action,
+                actor_type=atype,
+                actor_id=aid,
+                device_id=did,
+                surface=surface,
+                hash_version=version,
+            )
             if computed != stored_hash:
                 return False, rid
             expected_prev = stored_hash
@@ -654,14 +748,20 @@ class AuditLogger:
                     content_preview TEXT,
                     action_taken TEXT,
                     row_hash TEXT DEFAULT '',
-                    prev_hash TEXT DEFAULT ''
+                    prev_hash TEXT DEFAULT '',
+                    actor_type TEXT NOT NULL DEFAULT '',
+                    actor_id TEXT NOT NULL DEFAULT '',
+                    device_id TEXT NOT NULL DEFAULT '',
+                    surface TEXT NOT NULL DEFAULT '',
+                    hash_version INTEGER NOT NULL DEFAULT 1
                 )
                 """
             )
             archive.executemany(
                 "INSERT INTO security_events (id, timestamp, event_type,"
                 " findings_json, content_preview, action_taken, row_hash,"
-                " prev_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                " prev_hash, actor_type, actor_id, device_id, surface,"
+                " hash_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rows,
             )
             archive.commit()

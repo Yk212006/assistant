@@ -10,7 +10,12 @@ the archive as an authenticated container:
 * the whole ZIP is encrypted with AES-256-GCM under a scrypt-derived key when
   a passphrase is supplied, or with Windows DPAPI (user-scoped) when it is not;
 * restoring decrypts, verifies every hash, writes through a temporary file and
-  refuses to overwrite existing state unless ``--force`` is explicit.
+  refuses to overwrite existing state unless ``--force`` is explicit;
+* the selection is a coverage contract (``KNOWN_STATE``): a file under a
+  runtime directory whose name is persistent state is still copied (see
+  ``PROTECTED_STATE_NAMES``), a file the contract does not name is copied
+  and reported for review, and a state-looking file inside a runtime
+  directory is reported (``shadowed``) instead of silently trusted.
 
 Ciphertext that fails authentication is reported, never "restored anyway".
 There is no plaintext backup mode: an unencrypted archive of NICO's config,
@@ -27,9 +32,11 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import time
 import zipfile
+import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,6 +52,160 @@ PAYLOAD_MARKER = "nico-state"
 MIN_PASSPHRASE_CHARS = 12
 MAX_PAYLOAD_BYTES = 512 * 1024 * 1024
 MAX_MANIFEST_BYTES = 1024 * 1024
+#: One entry that is larger than this is skipped (and reported), not zipped
+#: into the payload, so a stray model file cannot make the payload huge.
+MAX_ENTRY_BYTES = 256 * 1024 * 1024
+MAX_ENTRIES = 4096
+
+#: A backup is written to a temporary file beside its destination and the
+#: container carries the payload base64-encoded, so the bytes it needs on
+#: disk are larger than the state it holds: base64 alone grows the payload
+#: by a third, and the ciphertext, the manifest and the temporary copy
+#: exist at the same time. The factor is deliberately conservative; an
+#: estimate that is too tight silently leaves a half-written backup behind.
+_BACKUP_SPACE_FACTOR = 1.6
+#: Never write a backup with less than this much room left over: a
+#: filesystem filled to its last byte cannot hold the temporary files the
+#: run itself needs while it is still writing.
+_MIN_FREE_SPACE = 64 * 1024 * 1024
+#: A restore stages every entry beside its destination and keeps the
+#: previous version of a replaced file until the whole set has landed, so
+#: it needs roughly twice the payload before it can replace anything.
+_RESTORE_SPACE_FACTOR = 2.0
+
+#: scrypt is the only KDF this format writes. These bounds apply when an
+#: archive is *read*: the stored parameters are honoured (so an archive made
+#: with other parameters still opens), but a hostile container cannot make
+#: restoring it allocate unbounded memory or spend minutes deriving a key.
+SCRYPT_N = 16384
+SCRYPT_R = 8
+SCRYPT_P = 1
+MIN_SCRYPT_N = 1024
+MAX_SCRYPT_N = 1 << 20
+MAX_SCRYPT_R = 32
+MAX_SCRYPT_P = 16
+MAX_SCRYPT_MEMORY = 256 * 1024 * 1024
+
+#: Directories under the NICO home that hold runtime data. Logs, caches, the
+#: model runtime, the backup directory itself and the WhatsApp bridge's
+#: ``node_modules`` are re-created on demand (or are the archives
+#: themselves), so a backup excludes them instead of copying gigabytes of
+#: derived files.
+EXCLUDED_DIRECTORIES = (
+    "backups",
+    "cache",
+    "logs",
+    "runtime",
+    "skill-cache",
+    "whatsapp_baileys_bridge/node_modules",
+)
+#: Runtime files: SQLite WAL sidecars are copied through the backup API
+#: instead, a ``.pid`` names a live process, the version-check cache is
+#: disposable and temporary files belong to a backup/restore in progress.
+EXCLUDED_SUFFIXES = (
+    "-wal",
+    "-shm",
+    "-journal",
+    ".pid",
+    ".nico-tmp",
+    ".nico-snapshot",
+    ".nico-restore",
+    ".nico-pre-restore",
+)
+EXCLUDED_NAMES = (
+    "version-check.json",
+    "imessage-agent.pid",
+    "slack-daemon.pid",
+)
+
+#: The backup coverage contract: every persistent component NICO keeps and the
+#: paths it lives at under the home. A component added later that keeps its
+#: state at a new name is still copied (the walk includes every file that is
+#: not runtime data), but it is reported under ``review`` so the contract is
+#: updated deliberately instead of being assumed to be a cache forever.
+KNOWN_STATE: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("configuration", ("config.toml",)),
+    ("identity", ("SOUL.md", "USER.md", "MEMORY.md", "personas/", "prompts/")),
+    ("memory", ("memory.db", "memory_facts.jsonl", "memory/")),
+    (
+        "conversations",
+        ("sessions.db", "nico_shared.db", "nico_outbox.db"),
+    ),
+    ("approvals", ("approvals.db", "approvals_gateway.db")),
+    ("agents", ("agents.db", "agents/")),
+    ("scheduler", ("scheduler.db", "operators/")),
+    (
+        "devices",
+        ("nico_devices.db", "nico_mobile.db", "nico_pairing.json"),
+    ),
+    ("access-control", ("nico_rbac.json",)),
+    (
+        "integrations",
+        ("credentials.toml", "cloud-keys.env", ".vault_key", "connectors/"),
+    ),
+    ("skills", ("skills/", "learning/")),
+    (
+        "whatsapp",
+        ("whatsapp_baileys_bridge/auth/", "nico_whatsapp_seen.json"),
+    ),
+    ("recipes", ("recipes/", "templates/")),
+    ("automation", (".state/", "experiments/", ".scripts/")),
+    (
+        "diagnostics",
+        ("telemetry.db", "anon_id", "traces.db", "audit.db", "digest.db", "digests/"),
+    ),
+    (
+        "connector-state",
+        ("sync_state.db", "knowledge.db", "attachments.db", "optimize.db"),
+    ),
+    ("power", ("nico_power_sim.json", "nico_power_journal.jsonl")),
+)
+#: Persistent state that is never runtime data, even under a directory this
+#: module excludes. A database or credential here is what a restore cannot
+#: re-create, so excluding it by location would silently break a restore.
+PROTECTED_STATE_NAMES = frozenset(
+    {
+        "config.toml",
+        "credentials.toml",
+        "cloud-keys.env",
+        ".vault_key",
+        "MEMORY.md",
+        "USER.md",
+        "SOUL.md",
+        "memory_facts.jsonl",
+        "memory.db",
+        "sessions.db",
+        "approvals.db",
+        "approvals_gateway.db",
+        "agents.db",
+        "scheduler.db",
+        "nico_devices.db",
+        "nico_mobile.db",
+        "nico_shared.db",
+        "nico_outbox.db",
+        "audit.db",
+        "traces.db",
+        "digest.db",
+        "telemetry.db",
+        "optimize.db",
+        "sync_state.db",
+        "knowledge.db",
+        "attachments.db",
+        "nico_pairing.json",
+        "nico_rbac.json",
+    }
+)
+#: Application trees are never NICO state: a vendored dependency set (the
+#: WhatsApp bridge's node_modules, a virtual environment) is pruned by name
+#: instead of being walked, because it holds thousands of third-party files.
+#: Every other directory is walked: runtime directories are cheap to scan
+#: (names only) and a known state file stored inside one must still be found.
+_RUNTIME_TREES = ("node_modules", ".venv", "venv", "site-packages", "__pycache__")
+#: A file under a runtime directory with one of these suffixes looks like
+#: state a component stored in the wrong place. It is not copied (the
+#: directory is regenerable), but it is reported for review.
+_REVIEW_SUFFIXES = (".db", ".sqlite", ".sqlite3", ".jsonl")
+_REVIEW_SCAN_LIMIT = 256
 
 _AAD_PREFIX = f"{BACKUP_FORMAT}|{BACKUP_VERSION}|"
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_.\-]+(/[A-Za-z0-9_.\-]+)*$")
@@ -95,6 +256,15 @@ def resolve_passphrase(
 # ---------------------------------------------------------------------------
 
 
+def _is_windows() -> bool:
+    """Whether this process runs on Windows.
+
+    A function rather than an inline ``os.name`` check so the platform branch
+    (and the guidance it produces) is testable on every host.
+    """
+    return os.name == "nt"
+
+
 def _aesgcm():
     try:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -103,16 +273,91 @@ def _aesgcm():
     return AESGCM
 
 
-def _derive_key(passphrase: str, salt: bytes) -> bytes:
+def _derive_key(
+    passphrase: str,
+    salt: bytes,
+    *,
+    n: int = SCRYPT_N,
+    r: int = SCRYPT_R,
+    p: int = SCRYPT_P,
+) -> bytes:
     return hashlib.scrypt(
         passphrase.encode("utf-8"),
         salt=salt,
-        n=16384,
-        r=8,
-        p=1,
+        n=n,
+        r=r,
+        p=p,
         dklen=32,
-        maxmem=64 * 1024 * 1024,
+        maxmem=MAX_SCRYPT_MEMORY,
     )
+
+
+def _kdf_parameters(container: Dict[str, Any]) -> tuple[int, int, int]:
+    """Return the scrypt parameters stored in *container*, within bounds.
+
+    Older archives omit nothing (the fields were written from the first
+    format), but a missing or partial ``kdf`` falls back to the current
+    defaults instead of failing, so an existing archive keeps opening.
+    """
+    kdf = container.get("kdf")
+    kdf = kdf if isinstance(kdf, dict) else {}
+    name = str(kdf.get("name") or "scrypt")
+    if name != "scrypt":
+        raise NicoBackupError(
+            f"This backup uses an unsupported key-derivation function "
+            f"({name!r}); it needs a newer NICO build or a different tool."
+        )
+
+    def _bounded(key: str, default: int, low: int, high: int) -> int:
+        try:
+            value = int(kdf.get(key, default))
+        except (TypeError, ValueError) as exc:
+            raise NicoBackupError(
+                f"The backup's scrypt {key} parameter is not a number: {kdf.get(key)!r}"
+            ) from exc
+        if not low <= value <= high:
+            raise NicoBackupError(
+                f"The backup's scrypt {key} parameter is out of range "
+                f"({value}); refusing to derive a key with it."
+            )
+        return value
+
+    n = _bounded("n", SCRYPT_N, MIN_SCRYPT_N, MAX_SCRYPT_N)
+    r = _bounded("r", SCRYPT_R, 1, MAX_SCRYPT_R)
+    p = _bounded("p", SCRYPT_P, 1, MAX_SCRYPT_P)
+    if n & (n - 1):
+        raise NicoBackupError(
+            f"The backup's scrypt n parameter ({n}) is not a power of two."
+        )
+    # scrypt allocates roughly 128 * r * n bytes; refuse before allocating.
+    if 128 * r * n * p > MAX_SCRYPT_MEMORY:
+        raise NicoBackupError(
+            "The backup's scrypt parameters would need more than "
+            f"{MAX_SCRYPT_MEMORY // (1024 * 1024)} MB to derive a key; "
+            "refusing a container that cannot be restored safely."
+        )
+    return n, r, p
+
+
+def _atomic_replace(source: Path, target: Path) -> None:
+    """Replace *target* with *source* atomically.
+
+    A seam so a test can fail the commit at a chosen point and prove that a
+    half-finished restore puts the previous state back.
+    """
+    os.replace(source, target)
+
+
+def _occupied(path: Path) -> bool:
+    """Whether *path* exists, including a dangling symlink."""
+    return path.exists() or path.is_symlink()
+
+
+def _unlink_if_present(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
 
 
 def _dpapi(protect: bool, data: bytes) -> bytes:
@@ -172,10 +417,15 @@ def _seal(payload: bytes, passphrase: str) -> Dict[str, Any]:
     if passphrase:
         cipher = _aesgcm()
         if cipher is None:
+            fallback = (
+                " Omit the passphrase to use Windows DPAPI instead."
+                if _is_windows()
+                else " There is no other cipher on this platform, so a "
+                "passphrase is mandatory here."
+            )
             raise NicoBackupError(
                 "Passphrase-encrypted backups need the `security-signing` "
-                "extra (AES-256-GCM). Run: uv sync --extra security-signing. "
-                "Omit the passphrase to use Windows DPAPI instead."
+                "extra (AES-256-GCM). Run: uv sync --extra security-signing." + fallback
             )
         salt = secrets.token_bytes(16)
         nonce = secrets.token_bytes(12)
@@ -188,18 +438,20 @@ def _seal(payload: bytes, passphrase: str) -> Dict[str, Any]:
             "kdf": {
                 "name": "scrypt",
                 "salt": base64.b64encode(salt).decode("ascii"),
-                "n": 16384,
-                "r": 8,
-                "p": 1,
+                "n": SCRYPT_N,
+                "r": SCRYPT_R,
+                "p": SCRYPT_P,
             },
             "nonce": base64.b64encode(nonce).decode("ascii"),
             "ciphertext": base64.b64encode(sealed).decode("ascii"),
         }
-    if os.name != "nt":
+    if not _is_windows():
         raise NicoBackupError(
-            "This platform has no built-in backup encryption. Supply a "
-            "passphrase file (uv sync --extra security-signing) so the archive "
-            "is encrypted with AES-256-GCM."
+            "This platform has no built-in backup encryption (Windows DPAPI is "
+            "the only one). Set NICO_BACKUP_PASSPHRASE (12 or more characters) "
+            "or pass --passphrase-file, with the `security-signing` extra "
+            "installed, so the archive is encrypted with AES-256-GCM. On a "
+            "headless server put the value in the service's EnvironmentFile."
         )
     return {
         "cipher": "dpapi",
@@ -223,13 +475,25 @@ def _open(container: Dict[str, Any], passphrase: str) -> bytes:
                 "--passphrase-file (or NICO_BACKUP_PASSPHRASE)."
             )
         kdf = container.get("kdf") or {}
+        kdf = kdf if isinstance(kdf, dict) else {}
         try:
             salt = base64.b64decode(str(kdf.get("salt") or ""))
             nonce = base64.b64decode(str(container.get("nonce") or ""))
             sealed = base64.b64decode(str(container.get("ciphertext") or ""))
         except (ValueError, TypeError) as exc:
             raise NicoBackupError(f"The backup container is malformed: {exc}") from exc
-        key = _derive_key(passphrase, salt)
+        if len(salt) != 16 or len(nonce) != 12:
+            raise NicoBackupError(
+                "The backup container is malformed: its salt or nonce has "
+                "the wrong length."
+            )
+        if not sealed:
+            raise NicoBackupError("The backup container has no ciphertext.")
+        # Read the stored parameters instead of assuming the current ones:
+        # an archive written with other scrypt parameters still opens, and a
+        # hostile container is rejected before it can cost memory or time.
+        n, r, p = _kdf_parameters(container)
+        key = _derive_key(passphrase, salt, n=n, r=r, p=p)
         try:
             return implementation(key).decrypt(
                 nonce, sealed, _AAD_PREFIX.encode("ascii") + b"aes-256-gcm"
@@ -240,10 +504,12 @@ def _open(container: Dict[str, Any], passphrase: str) -> bytes:
                 f"was modified ({type(exc).__name__})."
             ) from exc
     if cipher == "dpapi":
-        if os.name != "nt":
+        if not _is_windows():
             raise NicoBackupError(
                 "This backup was encrypted with Windows DPAPI and can only be "
-                "restored by the same Windows user on this machine."
+                "restored by the same Windows user on this machine. Restore it "
+                "there, or re-create the backup with NICO_BACKUP_PASSPHRASE "
+                "(AES-256-GCM) so it can be restored on any platform."
             )
         try:
             sealed = base64.b64decode(str(container.get("data") or ""))
@@ -268,62 +534,173 @@ def _home(config: Any = None) -> Path:
     return get_config_dir()
 
 
-def _config_paths(config: Any) -> List[Path]:
-    """Return the candidate NICO state files for *config*."""
+def _is_excluded(relative: Path) -> bool:
+    """Whether *relative* (under the NICO home) is runtime, not state."""
+    if not relative.parts:
+        return True
+    if relative.name in PROTECTED_STATE_NAMES:
+        # The contract wins over the directory: a database that ended up
+        # under cache/ is still state, and a backup must not silently drop
+        # what a restore needs.
+        return False
+    posix = relative.as_posix()
+    for directory in EXCLUDED_DIRECTORIES:
+        if posix == directory or posix.startswith(directory + "/"):
+            return True
+    if relative.name in EXCLUDED_NAMES:
+        return True
+    return relative.name.endswith(EXCLUDED_SUFFIXES)
+
+
+@dataclass(frozen=True, slots=True)
+class _Discovery:
+    """One traversal of the NICO home, shared by every selection view."""
+
+    home: Path
+    files: tuple[Path, ...]
+    shadowed: tuple[str, ...]
+
+
+def _review_candidate(relative: Path) -> bool:
+    """Whether *relative* is state-looking but inside a runtime directory.
+
+    The directory itself is regenerable, so its files are not copied: a
+    cached benchmark or embedding index stays out. A database there may,
+    however, be a component that put its persistent state in the wrong
+    place; naming it in the report means the contract is reviewed instead
+    of the file being silently trusted as disposable.
+    """
+    if relative.name in PROTECTED_STATE_NAMES:
+        return False
+    if not relative.name.endswith(_REVIEW_SUFFIXES):
+        return False
+    if relative.name in EXCLUDED_NAMES or relative.name.endswith(EXCLUDED_SUFFIXES):
+        return False
+    posix = relative.as_posix()
+    return any(posix.startswith(directory + "/") for directory in EXCLUDED_DIRECTORIES)
+
+
+def _discover(config: Any = None) -> _Discovery:
+    """Walk the NICO home once and return the selection snapshot.
+
+    Inclusion, exclusion, classification and reporting all come from this
+    one traversal. Separate walks (one for the selection, another for the
+    runtime directories to review) could see a home that changed between
+    them and report the same database as both copied and shadowed, or copy
+    a file it then reported as excluded.
+
+    The snapshot holds only the selected paths plus the bounded review
+    list, never an inventory of every excluded file, so a home with a
+    large cache costs one names-only scan and no catalogue of it.
+
+    Symlinks are never followed: a link out of the home is not NICO state,
+    and following one could copy an arbitrary file or loop.
+    """
     home = _home(config)
-    paths: List[Path] = [home / "config.toml"]
+    try:
+        home = home.resolve()
+    except OSError:
+        return _Discovery(home, (), ())
+    if not home.is_dir():
+        return _Discovery(home, (), ())
+    selected: List[Path] = []
+    shadowed: List[str] = []
+    for root, directories, files in os.walk(home, followlinks=False):
+        base = Path(root)
+        directories[:] = [
+            name
+            for name in sorted(directories)
+            if name not in _RUNTIME_TREES and not (base / name).is_symlink()
+        ]
+        for name in sorted(files):
+            candidate = base / name
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+            relative = candidate.relative_to(home)
+            if _is_excluded(relative):
+                if len(shadowed) < _REVIEW_SCAN_LIMIT and _review_candidate(relative):
+                    shadowed.append(relative.as_posix())
+                continue
+            selected.append(candidate)
+    return _Discovery(home, tuple(selected), tuple(sorted(shadowed)))
 
-    def _attr(obj: Any, name: str, default: Any = "") -> Any:
-        return getattr(obj, name, default) if obj is not None else default
 
-    nico = getattr(config, "nico", None)
-    scheduler = getattr(config, "scheduler", None)
-    memory = getattr(config, "memory", None)
-    sessions = getattr(config, "sessions", None)
-    traces = getattr(config, "traces", None)
-    security = getattr(config, "security", None)
+def state_paths(config: Any = None) -> List[Path]:
+    """Return every persistent file under the NICO home, sorted.
 
-    for candidate in (
-        _attr(nico, "approvals_db_path") or home / "approvals_gateway.db",
-        _attr(nico, "mobile_db_path") or home / "nico_mobile.db",
-        _attr(nico, "mobile_pairing_file") or home / "nico_pairing.json",
-        _attr(nico, "device_registry_file") or home / "nico_devices.db",
-        _attr(scheduler, "db_path"),
-        _attr(memory, "db_path"),
-        _attr(sessions, "db_path"),
-        _attr(traces, "db_path"),
-        _attr(security, "audit_log_path"),
-    ):
-        if candidate:
-            paths.append(Path(str(candidate)).expanduser())
-    return paths
+    The selection is a walk of the home rather than a list of known file
+    names: NICO keeps conversations (``nico_shared.db``), memory
+    (``memory.db``, ``memory_facts.jsonl``, ``MEMORY.md``), identity
+    (``USER.md``), device and pairing state, the task registry
+    (``agents.db``), the scheduler (``scheduler.db``), automation settings
+    (``operators/``), integration credentials (``credentials.toml``,
+    ``cloud-keys.env``, the vault key, the WhatsApp auth directory) and
+    learned skills there, and a fixed list silently stopped covering the
+    files added later. Runtime data is excluded per file (see
+    ``EXCLUDED_DIRECTORIES``), so only state that has to survive a restore
+    is copied. The runtime directories themselves are still walked: a known
+    state file stored inside one (see ``PROTECTED_STATE_NAMES``) is copied
+    rather than silently dropped by a directory-level rule, and the walk is
+    names-only, so scanning them costs no reads. Application trees
+    (``_RUNTIME_TREES``) are pruned by name.
+
+    Symlinks are never followed: a link out of the home is not NICO state,
+    and following one could copy an arbitrary file or loop.
+
+    This is a view over ``_discover``: a backup uses that same snapshot
+    (``_build_payload``), so the files it copies are exactly the files
+    this returns, and ``coverage`` classifies the same set.
+    """
+    return list(_discover(config).files)
+
+
+def _classify(relative: Path) -> str:
+    """Return the contract component for *relative*, or ``""`` if unknown."""
+    posix = relative.as_posix()
+    for component, prefixes in KNOWN_STATE:
+        for prefix in prefixes:
+            if prefix.endswith("/"):
+                if posix.startswith(prefix):
+                    return component
+            elif posix == prefix:
+                return component
+    return ""
+
+
+def coverage(config: Any = None) -> Dict[str, Any]:
+    """Report how the backup selection lines up with the contract.
+
+    Every view comes from one ``_discover`` snapshot: a file this calls
+    shadowed was not copied by the same run, and a file it calls
+    unclassified was copied, even if the home changed while it ran.
+    """
+    snapshot = _discover(config)
+    components: Dict[str, List[str]] = {}
+    unclassified: List[str] = []
+    for path in snapshot.files:
+        name = path.relative_to(snapshot.home).as_posix()
+        component = _classify(Path(name))
+        if component:
+            components.setdefault(component, []).append(name)
+        else:
+            unclassified.append(name)
+    return {
+        "files": sum(len(names) for names in components.values()) + len(unclassified),
+        "components": dict(sorted(components.items())),
+        "unclassified": unclassified,
+        "shadowed": list(snapshot.shadowed),
+    }
 
 
 def state_files(config: Any = None) -> List[Path]:
-    """Return existing state files that live inside the NICO home.
+    """Return the existing state files a backup would copy.
 
-    Files configured outside the home directory are skipped on purpose: a
-    backup should not silently copy arbitrary paths the user pointed at.
+    Kept as the public name: ``nico.power`` and the tests ask for files,
+    and every file under the home is already state that stays in place.
+    Files configured outside the home directory are still not copied: a
+    backup should not silently read arbitrary paths the user pointed at.
     """
-    home = _home(config).resolve()
-    selected: List[Path] = []
-    seen: set[str] = set()
-    for path in _config_paths(config):
-        try:
-            resolved = path.resolve()
-        except OSError:
-            continue
-        if not resolved.is_file():
-            continue
-        if not resolved.is_relative_to(home):
-            logger.info("Skipping NICO state outside the home directory: %s", path)
-            continue
-        key = str(resolved)
-        if key in seen:
-            continue
-        seen.add(key)
-        selected.append(resolved)
-    return selected
+    return state_paths(config)
 
 
 def _looks_like_sqlite(path: Path) -> bool:
@@ -342,7 +719,7 @@ def _snapshot(path: Path) -> bytes:
         except OSError as exc:
             raise NicoBackupError(f"Could not read {path.name}: {exc}") from exc
 
-    snapshot_path = path.with_name(f".{path.name}.nico-snapshot")
+    snapshot_path = path.with_name(f".{path.name}.{secrets.token_hex(4)}.nico-snapshot")
     try:
         try:
             source = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
@@ -368,38 +745,208 @@ def _snapshot(path: Path) -> bytes:
 
 
 # ---------------------------------------------------------------------------
+# Disk-space pre-check
+# ---------------------------------------------------------------------------
+
+
+def estimate_backup_size(
+    config: Any = None, *, snapshot: Optional[_Discovery] = None
+) -> Dict[str, Any]:
+    """Estimate the bytes a backup of the NICO state needs.
+
+    The estimate is conservative and cheap: it sums the sizes of the files
+    the contract selects (a SQLite snapshot is about the size of its
+    database) and grows that by the container's own expansion (the JSON
+    container base64-encodes the ZIP payload) plus a safety margin. It does
+    not read a single file, so scanning a large home stays fast, and it
+    does not count existing backups: they are never touched to make room,
+    so they are not part of the space a run needs.
+    """
+    snapshot = snapshot or _discover(config)
+    payload = 0
+    for path in snapshot.files:
+        try:
+            payload += path.stat().st_size
+        except OSError:
+            # A file that disappeared mid-scan is skipped here; the build
+            # reports it as unreadable, so the estimate stays a lower
+            # bound instead of failing the whole backup.
+            continue
+    return {
+        "files": len(snapshot.files),
+        "payload_bytes": payload,
+        "required_bytes": _required_bytes(payload, _BACKUP_SPACE_FACTOR),
+    }
+
+
+def _required_bytes(payload: int, factor: float) -> int:
+    """Bytes needed to hold *payload* plus its overhead and a margin."""
+    expanded = int(payload * factor)
+    return expanded + max(_MIN_FREE_SPACE, expanded // 10)
+
+
+def _existing_ancestor(path: Path) -> Optional[Path]:
+    """Return the nearest existing directory at or above *path*."""
+    for candidate in (path, *path.parents):
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def free_bytes(destination: Any) -> Optional[int]:
+    """Return the free bytes on the filesystem holding *destination*.
+
+    The destination may not exist yet (a fresh external drive keeps its
+    backups in a new directory), so the nearest existing ancestor decides
+    which filesystem is measured: a directory on another mount must not be
+    checked against the free space of the NICO home. ``None`` means the
+    space could not be measured, which a caller treats as "not safe to
+    write" instead of assuming there is room.
+    """
+    try:
+        directory = _existing_ancestor(Path(destination).expanduser())
+    except OSError:
+        return None
+    if directory is None:
+        return None
+    try:
+        return int(shutil.disk_usage(str(directory)).free)
+    except OSError:
+        return None
+
+
+def check_space(destination: Any, required: int, *, purpose: str) -> Dict[str, Any]:
+    """Refuse *purpose* into *destination* unless *required* bytes fit.
+
+    A failure names the directory, the estimate and the free space and
+    nothing else: a diagnostic never includes a file's contents or the
+    names a user's data lives under. It also never removes an existing
+    backup to make room; that decision belongs to the user.
+
+    The free space is checked again by the write itself: a volume can
+    fill up between this check and the write, and the failure there is
+    reported as a failed backup that leaves no archive behind.
+    """
+    directory = _existing_ancestor(Path(destination).expanduser())
+    if directory is None:
+        raise NicoBackupError(
+            f"Cannot prepare {purpose} in {destination}: no directory "
+            "exists at or above it."
+        )
+    free = free_bytes(destination)
+    if free is None:
+        raise NicoBackupError(
+            "Could not determine the free space on the filesystem holding "
+            f"{directory} for {purpose}; refusing to write without knowing "
+            "whether it fits."
+        )
+    if free < required:
+        raise NicoBackupError(
+            f"Not enough free space for {purpose} in {directory}: it needs "
+            f"about {_mb(required)} and {_mb(free)} is free. Free some "
+            "space or choose another destination; NICO never deletes an "
+            "existing backup to make room."
+        )
+    return {
+        "directory": str(directory),
+        "required_bytes": required,
+        "free_bytes": free,
+    }
+
+
+def _mb(count: int) -> str:
+    """Format a byte count for a diagnostic (never a file's contents)."""
+    return f"{count / (1024 * 1024):.1f} MB"
+
+
+# ---------------------------------------------------------------------------
 # Create / inspect / verify
 # ---------------------------------------------------------------------------
 
 
-def _build_payload(config: Any, *, now: float) -> tuple[bytes, List[Dict[str, Any]]]:
-    files = state_files(config)
+def _build_payload(
+    config: Any, *, now: float, snapshot: Optional[_Discovery] = None
+) -> tuple[bytes, List[Dict[str, Any]], List[str], List[str], List[str]]:
+    """Build the ZIP payload for *config* and return it with its entries.
+
+    The last two lists are the coverage review: files that were copied but
+    that the contract does not name, and state-looking files inside a
+    runtime directory that were not copied. Both are reported, never
+    silently trusted.
+
+    A file larger than ``MAX_ENTRY_BYTES`` is skipped and reported instead
+    of being zipped: a backup that silently dropped a database would be
+    worse than one that names what it left out, and an unbounded payload
+    would make the archive unusable.
+    """
+    # One discovery snapshot feeds the entries, their classification and the
+    # two reports: the manifest cannot list a file this run did not
+    # classify, or report as shadowed one it copied.
+    snapshot = snapshot or _discover(config)
+    home = snapshot.home
+    files = snapshot.files
     entries: List[Dict[str, Any]] = []
+    skipped: List[str] = []
+    review: List[str] = []
+    shadowed = list(snapshot.shadowed)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         for path in files:
+            name = path.relative_to(home).as_posix()
+            try:
+                size = path.stat().st_size
+            except OSError:
+                skipped.append(name)
+                continue
+            if size > MAX_ENTRY_BYTES:
+                logger.warning(
+                    "Skipping an oversized NICO state file (%d bytes): %s",
+                    size,
+                    path,
+                )
+                skipped.append(name)
+                continue
             data = _snapshot(path)
-            name = path.relative_to(_home(config).resolve()).as_posix()
+            if len(data) > MAX_ENTRY_BYTES:
+                logger.warning(
+                    "Skipping an oversized NICO snapshot (%d bytes): %s",
+                    len(data),
+                    path,
+                )
+                skipped.append(name)
+                continue
+            component = _classify(path.relative_to(home))
+            if not component:
+                review.append(name)
             entries.append(
                 {
                     "name": name,
                     "size": len(data),
                     "sha256": hashlib.sha256(data).hexdigest(),
                     "kind": "sqlite" if data[:16] == _SQLITE_HEADER else "file",
+                    "component": component or "unclassified",
                 }
             )
             archive.writestr(f"files/{name}", data)
+            if len(entries) > MAX_ENTRIES:
+                raise NicoBackupError(
+                    f"The NICO home holds more than {MAX_ENTRIES} state "
+                    "files; a backup refuses to grow without bound."
+                )
         manifest = {
             "payload": PAYLOAD_MARKER,
             "format": BACKUP_FORMAT,
             "version": BACKUP_VERSION,
             "created_at": _now_iso(now),
             "entries": entries,
+            "skipped": skipped,
+            "review": review,
+            "shadowed": shadowed,
         }
         archive.writestr(
             "manifest.json", json.dumps(manifest, indent=2, sort_keys=True)
         )
-    return buffer.getvalue(), entries
+    return buffer.getvalue(), entries, skipped, review, shadowed
 
 
 def create_backup(
@@ -417,11 +964,25 @@ def create_backup(
             f"{target} already exists; choose a new path so an older backup is "
             "never silently overwritten."
         )
-    payload, entries = _build_payload(config, now=moment)
-    if not entries:
+    snapshot = _discover(config)
+    if not snapshot.files:
         raise NicoBackupError(
             "There is no NICO state to back up in "
             f"{_home(config)}. Start NICO once so its config exists."
+        )
+    # Check before building the payload: a backup that cannot fit must not
+    # spend minutes snapshotting databases into memory first.
+    check_space(
+        target,
+        estimate_backup_size(config, snapshot=snapshot)["required_bytes"],
+        purpose="a backup",
+    )
+    payload, entries, skipped, review, shadowed = _build_payload(
+        config, now=moment, snapshot=snapshot
+    )
+    if not entries:
+        raise NicoBackupError(
+            f"No NICO state file in {_home(config)} could be read; nothing was written."
         )
     if len(payload) > MAX_PAYLOAD_BYTES:
         raise NicoBackupError("The NICO state is too large for a single backup.")
@@ -433,19 +994,34 @@ def create_backup(
     }
     text = json.dumps(container, indent=2) + "\n"
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(target.name + ".nico-tmp")
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # A per-run temporary name: two backups writing the same path (a manual
+    # run beside the timer) no longer share one temporary file, so they
+    # cannot interleave into a half-written archive.
+    temporary = target.with_name(f".{target.name}.{secrets.token_hex(4)}.nico-tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, target)
+        _atomic_replace(temporary, target)
+    except OSError as exc:
+        # A full disk or an unplugged SSD must read as a failed backup, not
+        # as a traceback, and no half-written file is left under the name
+        # of a backup that never finished.
+        raise NicoBackupError(f"Could not write the backup {target}: {exc}") from exc
     finally:
         try:
             temporary.unlink()
         except OSError:
             pass
+    if review or shadowed:
+        logger.warning(
+            "NICO backup needs a coverage review: %d file(s) not in the "
+            "contract, %d state-looking file(s) inside a runtime directory",
+            len(review),
+            len(shadowed),
+        )
     logger.info(
         "NICO backup created (%s, %d file(s), %d bytes)",
         container["cipher"],
@@ -461,6 +1037,9 @@ def create_backup(
         "bytes": target.stat().st_size,
         "files": [entry["name"] for entry in entries],
         "entries": len(entries),
+        "skipped": skipped,
+        "review": review,
+        "shadowed": shadowed,
     }
 
 
@@ -510,6 +1089,7 @@ class BackupEntry:
     name: str
     size: int
     sha256: str
+    kind: str = "file"
 
     @classmethod
     def from_dict(cls, raw: Dict[str, Any]) -> "BackupEntry":
@@ -520,7 +1100,12 @@ class BackupEntry:
         digest = str(raw.get("sha256") or "")
         if size < 0 or len(digest) != 64:
             raise NicoBackupError(f"Backup entry {name!r} has no usable hash.")
-        return cls(name=name, size=size, sha256=digest)
+        kind = str(raw.get("kind") or "file")
+        if kind not in {"file", "sqlite"}:
+            raise NicoBackupError(
+                f"Backup entry {name!r} has an unknown kind: {kind!r}"
+            )
+        return cls(name=name, size=size, sha256=digest, kind=kind)
 
 
 def _open_payload(
@@ -546,7 +1131,36 @@ def _open_payload(
         raise NicoBackupError(f"The backup manifest is unreadable: {exc}") from exc
     if manifest.get("payload") != PAYLOAD_MARKER:
         raise NicoBackupError("The backup manifest belongs to another tool.")
+    if int(manifest.get("version") or 0) != BACKUP_VERSION:
+        raise NicoBackupError(
+            "The backup payload was written by an incompatible NICO build "
+            f"(version {manifest.get('version')!r}); this build reads "
+            f"version {BACKUP_VERSION}."
+        )
     entries = [BackupEntry.from_dict(raw) for raw in manifest.get("entries") or []]
+    if not entries:
+        # An archive with nothing in it would "restore" nothing and report
+        # success, which hides a truncated backup.
+        raise NicoBackupError(
+            "The backup has no files to restore; it is empty or truncated."
+        )
+    if len(entries) > MAX_ENTRIES:
+        raise NicoBackupError("The backup lists more files than NICO can restore.")
+    names = [entry.name for entry in entries]
+    if len(set(names)) != len(names):
+        raise NicoBackupError(
+            "The backup lists the same file twice; it was not written by "
+            "this NICO build."
+        )
+    # A restore holds every payload in memory at once, so the declared
+    # total is bounded before a single entry is read: a manifest that
+    # names hundreds of large files cannot make the restore exhaust RAM.
+    declared = sum(entry.size for entry in entries)
+    if declared > MAX_PAYLOAD_BYTES:
+        raise NicoBackupError(
+            "The backup declares more state than a restore handles at once "
+            f"({declared} bytes); refusing it."
+        )
     return archive_file, entries
 
 
@@ -557,9 +1171,38 @@ def _read_entry(archive_file: zipfile.ZipFile, entry: BackupEntry) -> bytes:
         raise NicoBackupError(
             f"The backup is missing its payload for {entry.name!r}."
         ) from exc
-    if info.file_size > MAX_PAYLOAD_BYTES:
+    if entry.size > MAX_ENTRY_BYTES or entry.size > MAX_PAYLOAD_BYTES:
         raise NicoBackupError(f"{entry.name!r} is larger than expected.")
-    data = archive_file.read(info)
+    if info.file_size != entry.size:
+        raise NicoBackupError(
+            f"The backup declares {entry.size} bytes for {entry.name!r} but "
+            f"its archive entry holds {info.file_size}; refusing it."
+        )
+    # Read in bounded chunks: a crafted ZIP can declare one size and
+    # decompress to another, so memory is capped by the declared payload
+    # instead of by the header or the compressed stream.
+    chunks: List[bytes] = []
+    total = 0
+    try:
+        with archive_file.open(info) as handle:
+            while True:
+                chunk = handle.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > entry.size:
+                    raise NicoBackupError(
+                        f"{entry.name!r} decompresses to more than its "
+                        "manifest declares; refusing it."
+                    )
+                chunks.append(chunk)
+    except NicoBackupError:
+        raise
+    except (zipfile.BadZipFile, zlib.error, OSError, RuntimeError, EOFError) as exc:
+        raise NicoBackupError(
+            f"Could not read {entry.name!r} from the backup: {exc}"
+        ) from exc
+    data = b"".join(chunks)
     actual = hashlib.sha256(data).hexdigest()
     if actual != entry.sha256:
         raise NicoBackupError(
@@ -583,6 +1226,55 @@ def verify_backup(archive: Any, *, passphrase: str = "") -> Dict[str, Any]:
     }
 
 
+def _stage(destination: Path, data: bytes) -> Path:
+    """Write *data* to an owner-only staged file beside *destination*."""
+    temporary = destination.with_name(
+        f".{destination.name}.{secrets.token_hex(4)}.nico-restore"
+    )
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except OSError:
+        _unlink_if_present(temporary)
+        raise
+    return temporary
+
+
+def _discard(staged: List[tuple[Path, Path, "BackupEntry"]]) -> None:
+    for temporary, _, _ in staged:
+        _unlink_if_present(temporary)
+
+
+def _verify_file(path: Path, entry: "BackupEntry") -> None:
+    try:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as exc:
+        raise NicoBackupError(f"Could not re-read {entry.name!r}: {exc}") from exc
+    if digest != entry.sha256:
+        raise NicoBackupError(
+            f"Integrity check failed for {entry.name!r}; refusing to keep it."
+        )
+
+
+def _clean_staged(home: Path) -> None:
+    """Remove staged files left behind by an interrupted restore.
+
+    Only the ``.nico-restore`` files are removed: a ``.nico-pre-restore``
+    file is the previous version of a file that a killed restore had
+    already replaced, so it is the copy worth keeping.
+    """
+    for root, directories, files in os.walk(home, followlinks=False):
+        directories[:] = [
+            name for name in directories if not (Path(root) / name).is_symlink()
+        ]
+        for name in files:
+            if name.startswith(".") and name.endswith(".nico-restore"):
+                _unlink_if_present(Path(root) / name)
+
+
 def restore_backup(
     archive: Any,
     *,
@@ -590,80 +1282,124 @@ def restore_backup(
     target_home: Optional[Any] = None,
     force: bool = False,
 ) -> Dict[str, Any]:
-    """Restore a backup into *target_home* after verifying every entry."""
+    """Restore a backup into *target_home* after verifying every entry.
+
+    The restore is a transaction over files:
+
+    1. every entry is decrypted and hash-checked in memory (nothing on disk
+       is touched when the archive is corrupt or the passphrase is wrong);
+    2. every entry is written to a staged file beside its destination and
+       hash-checked again from disk;
+    3. only then is each destination replaced, keeping the previous file
+       beside it until the whole set has landed and been read back.
+
+    A failure at any point (a full disk, a locked file, an interrupted
+    process) therefore puts the previous state back instead of leaving a
+    mix of old and new files in a working installation.
+    """
     home = (
         Path(target_home).expanduser().resolve() if target_home else _home().resolve()
     )
-    home.mkdir(parents=True, exist_ok=True)
     archive_file, entries = _open_payload(archive, passphrase)
-    restored: List[str] = []
-    total = 0
     with archive_file:
-        payloads: List[tuple[BackupEntry, bytes]] = []
-        for entry in entries:
-            data = _read_entry(archive_file, entry)
-            payloads.append((entry, data))
-            total += len(data)
+        payloads = [(entry, _read_entry(archive_file, entry)) for entry in entries]
 
-        conflicts = [
-            entry.name for entry, _ in payloads if (home / entry.name).exists()
-        ]
-        if conflicts and not force:
-            raise NicoBackupError(
-                "Refusing to overwrite existing NICO state: "
-                + ", ".join(conflicts)
-                + ". Re-run with --force to replace it."
-            )
+    total = sum(len(data) for _, data in payloads)
+    # The restore stages every entry beside its destination and keeps the
+    # previous version of a replaced file until the whole set has landed,
+    # so it needs roughly twice the payload before it writes anything.
+    check_space(
+        home,
+        _required_bytes(total, _RESTORE_SPACE_FACTOR),
+        purpose="a restore",
+    )
+    conflicts = [entry.name for entry, _ in payloads if _occupied(home / entry.name)]
+    if conflicts and not force:
+        raise NicoBackupError(
+            "Refusing to overwrite existing NICO state: "
+            + ", ".join(conflicts)
+            + ". Re-run with --force to replace it."
+        )
 
+    staged: List[tuple[Path, Path, BackupEntry]] = []
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+        _clean_staged(home)
         for entry, data in payloads:
-            destination = (home / entry.name).resolve()
+            candidate = home / entry.name
+            if candidate.is_symlink():
+                raise NicoBackupError(
+                    f"Refusing to replace the symlink {entry.name!r}."
+                )
+            destination = candidate.resolve()
             if not destination.is_relative_to(home):
                 raise NicoBackupError(
                     f"Refusing to write outside the NICO home: {entry.name!r}"
                 )
             destination.parent.mkdir(parents=True, exist_ok=True)
-            temporary = destination.with_name(destination.name + ".nico-restore")
-            # All NICO state is personal: restore it owner-only.
-            mode = 0o600
-            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-            try:
-                with os.fdopen(descriptor, "wb") as handle:
-                    handle.write(data)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                if data[:16] == _SQLITE_HEADER:
-                    # A WAL left from the replaced database must never be
-                    # replayed onto the restored file.
-                    for suffix in ("-wal", "-shm"):
-                        try:
-                            Path(str(destination) + suffix).unlink()
-                        except OSError:
-                            pass
-                os.replace(temporary, destination)
-                try:
-                    os.chmod(destination, mode)
-                except OSError:  # pragma: no cover - Windows best effort
-                    pass
-            finally:
-                try:
-                    temporary.unlink()
-                except OSError:
-                    pass
-            restored.append(entry.name)
+            staged.append((_stage(destination, data), destination, entry))
+        for temporary, _, entry in staged:
+            _verify_file(temporary, entry)
+    except Exception as exc:
+        _discard(staged)
+        if isinstance(exc, NicoBackupError):
+            raise
+        raise NicoBackupError(
+            f"Could not prepare the restore; nothing was replaced: {exc}"
+        ) from exc
 
-    # Verify what landed on disk, not only what was decrypted.
-    for entry in entries:
-        written = home / entry.name
-        actual = hashlib.sha256(written.read_bytes()).hexdigest()
-        if actual != entry.sha256:
-            raise NicoBackupError(
-                f"{entry.name!r} changed while it was being restored."
-            )
-    logger.info("NICO backup restored into %s (%d file(s))", home, len(restored))
+    committed: List[tuple[Path, Optional[Path]]] = []
+    try:
+        for temporary, destination, entry in staged:
+            previous: Optional[Path] = None
+            if _occupied(destination):
+                previous = destination.with_name(
+                    f".{destination.name}.{secrets.token_hex(4)}.nico-pre-restore"
+                )
+                _atomic_replace(destination, previous)
+            # Record the pair before installing the new file: if that
+            # replace fails, the old file is only at `previous`, so the
+            # rollback has to know about it.
+            committed.append((destination, previous))
+            _atomic_replace(temporary, destination)
+            if entry.kind == "sqlite":
+                # A WAL left from the replaced database must never be
+                # replayed onto the restored file.
+                for suffix in ("-wal", "-shm"):
+                    _unlink_if_present(Path(str(destination) + suffix))
+        # Verify what landed on disk before dropping the previous copies.
+        for _, _, entry in staged:
+            _verify_file(home / entry.name, entry)
+    except Exception as exc:
+        for destination, previous in reversed(committed):
+            try:
+                if previous is not None:
+                    _atomic_replace(previous, destination)
+                else:
+                    _unlink_if_present(destination)
+            except OSError:  # pragma: no cover - disk-level failure
+                logger.error(
+                    "Could not roll back %s; the previous version is %s",
+                    destination,
+                    previous,
+                )
+        _discard(staged)
+        if isinstance(exc, NicoBackupError):
+            raise
+        raise NicoBackupError(
+            f"Restoring the backup failed and the previous state was put back: {exc}"
+        ) from exc
+
+    for _, previous in committed:
+        if previous is not None:
+            _unlink_if_present(previous)
+    _discard(staged)
+
+    logger.info("NICO backup restored into %s (%d file(s))", home, len(entries))
     return {
         "home": str(home),
-        "restored": restored,
-        "entries": len(restored),
+        "restored": [entry.name for entry in entries],
+        "entries": len(entries),
         "bytes": total,
         "verified": True,
     }
@@ -686,12 +1422,18 @@ __all__ = [
     "BACKUP_VERSION",
     "MIN_PASSPHRASE_CHARS",
     "NicoBackupError",
+    "KNOWN_STATE",
+    "PROTECTED_STATE_NAMES",
     "available_ciphers",
+    "check_space",
+    "coverage",
     "create_backup",
+    "estimate_backup_size",
     "inspect_backup",
     "read_container",
     "resolve_passphrase",
     "restore_backup",
     "state_files",
+    "state_paths",
     "verify_backup",
 ]

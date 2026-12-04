@@ -96,7 +96,7 @@ from pathlib import Path
 
 import tomlkit
 
-analytics = tomlkit.parse(Path(sys.argv[1]).read_text())["analytics"]
+analytics = tomlkit.parse(Path(sys.argv[1]).read_text(encoding="utf-8"))["analytics"]
 assert bool(analytics["enabled"]) is (sys.argv[2] == "true")
 assert bool(analytics.get("choice_recorded", False)) is (sys.argv[3] == "true")
 PY

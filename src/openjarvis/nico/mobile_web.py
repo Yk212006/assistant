@@ -36,21 +36,24 @@ Endpoints (all ``/v1/mobile/*`` routes other than enrollment require
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import logging
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from openjarvis.nico.mobile import (
     MobileNotPairedError,
+    MobilePairingExpiredError,
     MobilePairingLockedError,
     NicoMobileChat,
     NicoMobileError,
     PairingStore,
 )
+from openjarvis.nico.tls import TlsError, is_loopback_host, resolve_config_tls
+from openjarvis.security.actor import mobile_actor, use_actor
 
 logger = logging.getLogger("openjarvis.nico.mobile.web")
 
@@ -159,6 +162,7 @@ _PAGE = """<!doctype html>
     <h1>Status</h1>
     <p class="muted" id="statusUpdated"></p>
     <div class="grid" id="statusGrid"></div>
+    <button class="ghost wide" id="renewBtn" type="button">Renew this device token</button>
     <button class="ghost wide" id="forgetBtn" type="button">Disconnect this device</button>
     <button class="ghost wide" id="closeStatus" type="button">Close</button>
   </div>
@@ -272,6 +276,7 @@ _JS = """(function () {
   var TOKEN_KEY = 'nico.device-token';
   var LEGACY_KEY = 'nico.pairing';
   var deviceId = '';
+  var deviceExpires = '';
   var CONV = 'web:main';
   var messages = document.getElementById('messages');
   var input = document.getElementById('input');
@@ -307,32 +312,53 @@ _JS = """(function () {
     return 'mobile browser';
   }
 
-  function api(path, options) {
+  function api(path, options, retried) {
     options = options || {};
     var headers = options.headers || {};
-    headers['Authorization'] = 'Bearer ' + token();
+    // Remember which credential this request actually presented: a renewal or
+    // another tab can rotate it while the request is in flight.
+    var presented = token();
+    headers['Authorization'] = 'Bearer ' + presented;
     if (options.body) { headers['Content-Type'] = 'application/json'; }
     return fetch(path, {
       method: options.method || 'GET',
       headers: headers,
       body: options.body ? JSON.stringify(options.body) : undefined
     }).then(function (response) {
-      if (response.status === 401) { forgetToken(); showPairing(); throw new Error('unpaired'); }
       return response.json().catch(function () { return {}; }).then(function (data) {
+        // Only an authentication answer clears the stored token. A network
+        // error, a 5xx or an unreadable body leaves a still-valid token alone.
+        if (response.status === 401 || response.status === 403) {
+          // A newer token is stored than the one this request carried, so the
+          // refusal is about a superseded credential rather than this device's
+          // access. Retry once with the current token instead of erasing one
+          // that still works.
+          if (!retried && token() && token() !== presented) {
+            return api(path, options, true);
+          }
+          var expired = data.code === 'expired-device';
+          forgetToken();
+          showPairing(expired
+            ? 'This device token expired. Enroll this device again with the pairing code.'
+            : 'This device is no longer enrolled. Enter the pairing code.');
+          throw new Error(expired ? 'expired' : 'unpaired');
+        }
         if (!response.ok) { throw new Error(data.error || ('HTTP ' + response.status)); }
         return data;
       });
     });
   }
 
-  function showPairing() {
+  function showPairing(reason) {
     dot.className = 'dot off';
-    // An authentication failure must not leave the Status or Approvals
-    // sheet covering the enrollment form it just opened.
     var status = document.getElementById('statusSheet');
     var approvals = document.getElementById('approvalsSheet');
     if (status) { status.hidden = true; }
     if (approvals) { approvals.hidden = true; }
+    if (reason) {
+      pairError.textContent = reason;
+      pairError.hidden = false;
+    }
     pairSheet.hidden = false;
   }
 
@@ -382,9 +408,11 @@ _JS = """(function () {
       })
       .catch(function (error) {
         pending.className = 'bubble error';
-        pending.textContent = error.message === 'unpaired'
-          ? 'Pair this device to continue.'
-          : 'NICO could not answer: ' + error.message;
+        pending.textContent = error.message === 'expired'
+          ? 'This device token expired. Enroll this device again with the pairing code.'
+          : (error.message === 'unpaired'
+            ? 'Pair this device to continue.'
+            : 'NICO could not answer: ' + error.message);
       })
       .finally(function () {
         busy = false;
@@ -499,7 +527,9 @@ _JS = """(function () {
       var healthSummary = health.summary || {};
       deviceId = data.device_id || deviceId;
       grid.appendChild(card('Assistant', (data.assistant || {}).name || 'NICO'));
+      deviceExpires = data.device_expires_at || deviceExpires;
       grid.appendChild(card('Device', (data.device_label || 'this device') + (data.device_id ? ' · ' + data.device_id : '')));
+      grid.appendChild(card('Token', deviceExpires ? ('expires ' + deviceExpires) : 'no expiry reported'));
       grid.appendChild(card('Model', model.model || model.error || 'unknown'));
       grid.appendChild(card('Engine', (model.engine || '') + (model.loaded ? ' · loaded' : '')));
       grid.appendChild(card('Health', health.ok ? 'all checks pass' : (healthSummary.failed || 0) + ' failing'));
@@ -592,6 +622,39 @@ _JS = """(function () {
     });
   });
 
+  document.getElementById('renewBtn').addEventListener('click', function () {
+    var btn = document.getElementById('renewBtn');
+    var label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Renewing…';
+    fetch('/v1/mobile/renew', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + token(), 'Content-Type': 'application/json' },
+      body: '{}'
+    }).then(function (response) {
+      return response.json().catch(function () { return {}; }).then(function (data) {
+        if (response.status === 401 || response.status === 403) {
+          forgetToken();
+          showPairing('This device token expired. Enroll this device again with the pairing code.');
+          throw new Error('expired');
+        }
+        if (!response.ok || !data.token) { throw new Error(data.error || 'Renewal failed'); }
+        // The stored token is replaced only after the server accepted the
+        // rotation, so a failed attempt leaves this device able to connect.
+        setToken(data.token);
+        deviceExpires = data.expires_at || '';
+        btn.textContent = 'Token renewed';
+        window.setTimeout(function () { btn.textContent = label; }, 2000);
+        loadHistory();
+      });
+    }).catch(function (error) {
+      if (error.message !== 'expired') {
+        btn.textContent = label;
+        window.alert('Could not renew this device token: ' + error.message);
+      }
+    }).finally(function () { btn.disabled = false; });
+  });
+
   document.getElementById('forgetBtn').addEventListener('click', function () {
     if (!window.confirm("Forget this device token? You will need the pairing code to enroll it again.")) { return; }
     forgetToken();
@@ -675,17 +738,6 @@ _ASSETS: Dict[str, Tuple[str, str]] = {
 _PAGE_PATHS = {"/", "/index.html", "/m", "/m/", "/m/index.html"}
 
 
-def is_loopback_host(host: str) -> bool:
-    """Return whether *host* only accepts connections from this machine."""
-    text = str(host or "").strip().lower()
-    if text in {"localhost", ""}:
-        return True
-    try:
-        return ipaddress.ip_address(text).is_loopback
-    except ValueError:
-        return False
-
-
 class _Handler(BaseHTTPRequestHandler):
     server_version = "NicoMobile/1.0"
     protocol_version = "HTTP/1.1"
@@ -765,16 +817,29 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return False
         device = devices.verify(token)
-        if device is None:
+        if device is not None:
+            self._device = device
+            return True
+        # ``verify`` answers "may this request proceed", which is all the
+        # ordinary routes need. The enrollment state is only inspected for the
+        # refusal message, so a phone can tell "expired, enroll again" from
+        # "revoked or unknown".
+        state, _ = devices.inspect(token)
+        if state == "expired":
             self._error(
                 401,
-                "That device token is unknown or has been revoked. Enroll "
-                "this device again with the pairing code.",
-                code="bad-device",
+                "This device's token has expired. Enroll this device again with "
+                "the pairing code.",
+                code="expired-device",
             )
             return False
-        self._device = device
-        return True
+        self._error(
+            401,
+            "That device token is unknown or has been revoked. Enroll "
+            "this device again with the pairing code.",
+            code="bad-device",
+        )
+        return False
 
     def _check_origin(self) -> bool:
         """Reject cross-site POSTs; the app is same-origin only."""
@@ -857,6 +922,9 @@ class _Handler(BaseHTTPRequestHandler):
                         "device_label": (getattr(self, "_device", {}) or {}).get(
                             "label", ""
                         ),
+                        "device_expires_at": (getattr(self, "_device", {}) or {}).get(
+                            "expires_at", ""
+                        ),
                     },
                 )
                 return
@@ -893,6 +961,7 @@ class _Handler(BaseHTTPRequestHandler):
                         **snapshot(getattr(chat, "config", None)),
                         "device_id": device.get("id", ""),
                         "device_label": device.get("label", ""),
+                        "device_expires_at": device.get("expires_at", ""),
                     },
                 )
                 return
@@ -918,38 +987,59 @@ class _Handler(BaseHTTPRequestHandler):
         if route == "/v1/mobile/pair":
             self._enroll(payload)
             return
+        if route == "/v1/mobile/renew":
+            # Authenticated like every other data route: only a live device
+            # token gets as far as the rotation.
+            if not self._check_auth():
+                return
+            self._renew()
+            return
         if not parsed.path.startswith("/v1/mobile/"):
             self._error(404, "Not found.", code="not-found")
             return
         if not self._check_auth():
             return
 
+        # From here on this request acts as the device whose token was just
+        # verified. Nothing in the body or a header can name another device, and
+        # the context is reset before the thread handles another request.
+        try:
+            actor = mobile_actor(getattr(self, "_device", {}) or {})
+        except ValueError:
+            self._error(
+                401,
+                "This device is not enrolled. Enroll it with the pairing code.",
+                code="bad-device",
+            )
+            return
+
         chat = self.server.chat
         try:
-            if route == "/v1/mobile/chat":
-                reply = chat.respond(
-                    payload.get("conversation_id") or "web:main",
-                    payload.get("message", ""),
-                    source="web",
-                )
-                self._json(200, reply.to_dict())
-                return
-            if route == "/v1/mobile/reset":
-                removed = chat.reset(payload.get("conversation_id") or "web:main")
-                self._json(200, {"status": "cleared", "removed": removed})
-                return
-            approval = self._approval_route(parsed.path)
-            if approval is not None:
-                approval_id, approve = approval
-                result = chat.decide_approval(
-                    approval_id,
-                    approve=approve,
-                    confirmation=str(payload.get("confirmation", "") or ""),
-                    decided_by=enrollment_scope(getattr(self, "_device", {})),
-                )
-                self._json(200, result)
-                return
-            self._error(404, "Not found.", code="not-found")
+            with use_actor(actor):
+                if route == "/v1/mobile/chat":
+                    reply = chat.respond(
+                        payload.get("conversation_id") or "web:main",
+                        payload.get("message", ""),
+                        source="web",
+                    )
+                    self._json(200, reply.to_dict())
+                    return
+                if route == "/v1/mobile/reset":
+                    removed = chat.reset(payload.get("conversation_id") or "web:main")
+                    self._json(200, {"status": "cleared", "removed": removed})
+                    return
+                approval = self._approval_route(parsed.path)
+                if approval is not None:
+                    approval_id, approve = approval
+                    result = chat.decide_approval(
+                        approval_id,
+                        approve=approve,
+                        confirmation=str(payload.get("confirmation", "") or ""),
+                        decided_by=enrollment_scope(getattr(self, "_device", {})),
+                    )
+                    self._json(200, result)
+                    return
+                self._error(404, "Not found.", code="not-found")
         except NicoMobileError as exc:
             self._error(400, str(exc), code="invalid")
         except Exception as exc:  # noqa: BLE001 - reported, never a 500 traceback
@@ -979,6 +1069,9 @@ class _Handler(BaseHTTPRequestHandler):
             valid = self.server.pairing.verify(code)
         except MobilePairingLockedError as exc:
             self._error(429, str(exc), code="locked")
+            return
+        except MobilePairingExpiredError as exc:
+            self._error(401, str(exc), code="expired-code")
             return
         except MobileNotPairedError as exc:
             self._error(401, str(exc), code="unpaired")
@@ -1013,6 +1106,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         logger.info("Enrolled device %s (%s)", issued["id"], issued["label"])
+        self._record_device_event("device_enrolled", "enrolled", issued)
         self._json(
             200,
             {
@@ -1021,8 +1115,89 @@ class _Handler(BaseHTTPRequestHandler):
                 "label": issued["label"],
                 "token": issued["token"],
                 "created_at": issued["created_at"],
+                "expires_at": issued["expires_at"],
             },
         )
+
+    def _renew(self) -> None:
+        """Rotate this device's token; its identity and creation stay put.
+
+        Only the authenticated id is used, so a request cannot name another
+        device, and the previous token stops working as soon as the update
+        commits. A refusal leaves the working credential in place.
+        """
+        devices = getattr(self.server, "devices", None)
+        if devices is None:
+            self._error(
+                503,
+                "Device enrollment is not configured on this server.",
+                code="no-device-registry",
+            )
+            return
+
+        from openjarvis.nico.remote import NicoRemoteError
+
+        try:
+            renewed = devices.renew(
+                (getattr(self, "_device", {}) or {}).get("id", ""),
+                self._presented_token(),
+            )
+        except NicoRemoteError as exc:
+            self._error(400, str(exc), code="renew-failed")
+            return
+
+        logger.info("Renewed the token for device %s", renewed["id"])
+        self._record_device_event("device_renewed", "renewed", renewed)
+        self._json(
+            200,
+            {
+                "status": "renewed",
+                "device_id": renewed["id"],
+                "label": renewed["label"],
+                "token": renewed["token"],
+                "created_at": renewed["created_at"],
+                "expires_at": renewed["expires_at"],
+            },
+        )
+
+    def _record_device_event(
+        self, event_type: str, action: str, device: Dict[str, Any]
+    ) -> None:
+        """Record an enrollment or rotation in the security audit log.
+
+        The record names the device and the surface; it carries no token, no
+        digest and no pairing code. Auditing must not undo the action it
+        records, so a failure is logged here and never raised to the phone.
+        """
+        config = getattr(getattr(self.server, "chat", None), "config", None)
+        if config is None:
+            return
+        try:
+            from openjarvis.nico.maintenance import audit_database_path
+            from openjarvis.security.audit import AuditLogger
+            from openjarvis.security.types import SecurityEvent, SecurityEventType
+
+            actor = mobile_actor(device)
+            ident = str((device or {}).get("id", "") or "")
+            label = str((device or {}).get("label", "") or "")
+            audit = AuditLogger(db_path=audit_database_path(config))
+            try:
+                audit.log(
+                    SecurityEvent(
+                        event_type=SecurityEventType(event_type),
+                        timestamp=time.time(),
+                        findings=[],
+                        content_preview=f"device {ident} {label}".strip()[:512],
+                        action_taken=action,
+                        **actor.audit_fields(),
+                    )
+                )
+            finally:
+                audit.close()
+        except Exception:  # noqa: BLE001 - auditing is reported, never fatal
+            logger.warning(
+                "Could not record %s in the audit log", event_type, exc_info=True
+            )
 
     def log_message(self, fmt: str, *args: Any) -> None:
         logger.debug("mobile %s - %s", self.address_string(), fmt % args)
@@ -1068,11 +1243,23 @@ def create_mobile_server(
     host: str = "127.0.0.1",
     port: int = 8787,
     devices: Any = None,
+    allow_insecure_plaintext: bool = False,
 ) -> MobileHTTPServer:
-    """Create (but do not start) the mobile app server."""
-    from openjarvis.nico.tls import resolve_config_tls
+    """Create (but do not start) the mobile app server.
 
+    Every request beyond loopback presents that device's own token in an
+    ``Authorization`` header, so a network listener requires server TLS. Plain
+    HTTP on a non-loopback host is refused unless *allow_insecure_plaintext*
+    explicitly accepts putting those tokens on the wire; loopback keeps working
+    without a certificate.
+    """
     tls = resolve_config_tls(getattr(chat, "config", None))
+    if tls is None and not is_loopback_host(host) and not allow_insecure_plaintext:
+        raise TlsError(
+            f"Refusing plain HTTP on {host}: device tokens would travel in "
+            "clear text. Set nico.tls_cert_file and nico.tls_key_file for "
+            "HTTPS, or pass allow_insecure_plaintext=True on a trusted link."
+        )
     return MobileHTTPServer((host, port), chat, pairing, devices, tls)
 
 

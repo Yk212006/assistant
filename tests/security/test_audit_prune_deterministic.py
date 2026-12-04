@@ -20,7 +20,6 @@ exercised every run on every machine, with no sleeps and no retries.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import multiprocessing
 import sqlite3
@@ -169,21 +168,41 @@ def _row_hashes(path: Path) -> dict[int, str]:
 
 
 def _verify_archive_chain(path: Path, start_hash: str = "") -> list[int]:
-    """Recompute every archived row hash from *start_hash*."""
+    """Recompute every archived row hash from *start_hash*.
+
+    Uses the production grammar rather than a second copy of it: the hash
+    includes the actor identity of each row and each row's own version, so this
+    check keeps agreeing with ``AuditLogger.verify_chain``.
+    """
+    from openjarvis.security.audit import chain_fields, row_chain_hash
+
     with closing(sqlite3.connect(path)) as connection:
         rows = connection.execute(
             "SELECT id, timestamp, event_type, findings_json, content_preview,"
-            " action_taken, row_hash, prev_hash"
+            " action_taken, row_hash, prev_hash, actor_type, actor_id,"
+            " device_id, surface, hash_version"
             " FROM security_events ORDER BY id"
         ).fetchall()
     previous = start_hash
-    for row_id, ts, etype, findings, preview, action, row_hash, prev_hash in rows:
+    for row in rows:
+        row_id, ts, etype, findings, preview, action, row_hash, prev_hash = row[:8]
+        actor_type, actor_id, device_id, surface, version = chain_fields(row)
         assert prev_hash == previous, (
             f"archived row {row_id} links to the wrong predecessor"
         )
-        expected = hashlib.sha256(
-            f"{previous}|{ts}|{etype}|{findings}|{preview}|{action}".encode()
-        ).hexdigest()
+        expected = row_chain_hash(
+            previous,
+            ts,
+            etype,
+            findings,
+            preview,
+            action,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            device_id=device_id,
+            surface=surface,
+            hash_version=version,
+        )
         assert row_hash == expected, f"archived row {row_id} does not verify"
         previous = row_hash
     return [int(row[0]) for row in rows]

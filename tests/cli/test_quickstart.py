@@ -138,7 +138,7 @@ class TestQuickstartCommand:
             runner = CliRunner()
             result = runner.invoke(cli, ["quickstart", "--force"])
             assert result.exit_code == 0
-            assert "new = true" in config_path.read_text()
+            assert "new = true" in config_path.read_text(encoding="utf-8")
 
     def test_engine_not_found(self, tmp_path):
         """Helpful message when engine is unreachable."""

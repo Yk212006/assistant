@@ -86,4 +86,8 @@ EXPOSE 8000
 # remain subcommands (for example, `docker run IMAGE serve ...`). Platforms
 # such as Render replace CMD while preserving this entrypoint.
 ENTRYPOINT ["jarvis"]
-CMD ["serve", "--host", "0.0.0.0", "--port", "8000"]
+# The API key travels in an Authorization header. Publish TLS by mounting a
+# PEM pair and setting server.tls_cert_file/server.tls_key_file; the explicit
+# flag keeps the container's plain-HTTP listener working on the operator's
+# network until then.
+CMD ["serve", "--host", "0.0.0.0", "--port", "8000", "--allow-network", "--allow-insecure-plaintext"]

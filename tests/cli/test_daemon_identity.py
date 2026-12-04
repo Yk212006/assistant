@@ -229,7 +229,7 @@ def test_legacy_migration_write_failure_keeps_verified_daemon(
     status = CliRunner().invoke(daemon_cmd.status)
     assert status.exit_code == 0, status.output
     assert "Server is running" in status.output
-    assert daemon_cmd._PID_FILE.read_text() == "4321"
+    assert daemon_cmd._PID_FILE.read_text(encoding="utf-8") == "4321"
     assert daemon_cmd._read_pid_identity() == {}
     terminate.assert_not_called()
 

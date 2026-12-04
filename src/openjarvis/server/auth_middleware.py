@@ -34,9 +34,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
     per-channel signature verification instead.
     """
 
-    def __init__(self, app, api_key: str = "") -> None:  # noqa: ANN001
+    def __init__(self, app, api_key: str = "", device_verifier=None) -> None:  # noqa: ANN001
         super().__init__(app)
         self._api_key = api_key or os.environ.get("OPENJARVIS_API_KEY", "")
+        # A per-device credential is an alternative to the shared API key, not
+        # a replacement: when a NICO device registry is wired in, a phone or
+        # laptop can authenticate with its own token, and revoking that token
+        # stops only that device. ``device_verifier`` returns the device dict
+        # for a live token and ``None`` for an unknown, expired or revoked one.
+        self._device_verifier = device_verifier
 
     async def dispatch(self, request: Request, call_next):  # noqa: ANN001
         # Browser CORS preflights never carry Authorization, and rejecting
@@ -54,12 +60,26 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     status_code=401,
                 )
             scheme, _, token = auth.partition(" ")
+            allowed = False
+            device = None
             # Constant-time comparison to avoid leaking the key via timing.
-            if scheme.lower() != "bearer" or not _api_keys_match(token, self._api_key):
+            if scheme.lower() == "bearer" and token:
+                if _api_keys_match(token, self._api_key):
+                    allowed = True
+                elif self._device_verifier is not None:
+                    try:
+                        device = self._device_verifier(token)
+                    except Exception:  # noqa: BLE001 - treat as no credential
+                        device = None
+                    allowed = device is not None
+            if not allowed:
                 return JSONResponse(
                     {"detail": "Invalid API key"},
                     status_code=401,
                 )
+            # Handlers record who acted. A shared-key request has no owner
+            # device, and a per-device one is named by its own token.
+            request.state.device_id = str((device or {}).get("id") or "")
         return await call_next(request)
 
     @staticmethod
@@ -99,6 +119,27 @@ class AuthMiddleware(BaseHTTPMiddleware):
 def generate_api_key() -> str:
     """Generate a new API key with ``oj_sk_`` prefix."""
     return f"oj_sk_{secrets.token_urlsafe(32)}"
+
+
+def resolve_api_key(config: object = None) -> str:
+    """Return the configured API key: environment first, then config.toml.
+
+    ``jarvis serve`` and ``nico remote diagnose`` must agree on whether a key
+    exists, so both read it through this function.
+    """
+    key = os.environ.get("OPENJARVIS_API_KEY", "").strip()
+    if key:
+        return key
+    try:
+        import tomllib
+
+        from openjarvis.core.paths import get_config_dir
+
+        with open(str(get_config_dir() / "config.toml"), "rb") as handle:
+            raw = tomllib.load(handle)
+        return str(raw.get("server", {}).get("auth", {}).get("api_key", "") or "")
+    except (FileNotFoundError, ImportError, OSError, ValueError):
+        return ""
 
 
 def check_bind_safety(host: str, *, api_key: str) -> None:

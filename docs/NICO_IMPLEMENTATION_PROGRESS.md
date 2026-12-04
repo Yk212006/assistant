@@ -390,8 +390,8 @@ set). The **identity** and **process** layers do not.
 
 ## P0 — Security and connectivity blockers
 
-P0-1 is closed (2026-11-22). Nothing should be exposed beyond loopback until
-P0-2 and P0-3 are closed.
+P0-1 and P0-2 are closed (2026-11-22). Nothing should be exposed beyond
+loopback until P0-3 is closed.
 
 ### P0-1 — Enrollment must issue a device token, not hand back the shared code
 
@@ -463,6 +463,16 @@ request.
 
 ### P0-2 — Credentials need a lifetime
 
+**Status: complete (2026-11-22).** Evidence in §24 of
+`docs/NICO_ARCHITECTURE.md`, the 2026-11-22 P0-2 entry in
+`docs/NICO_TEST_REPORT.md`, and `TestDeviceTokenLifetime`,
+`TestDeviceTokenRenewal`, `TestDeviceSchemaMigration`,
+`TestPairingCodeLifetime` and `TestCredentialLifetimeOverHTTP` in
+`tests/nico/test_remote.py`.
+
+The findings below are the audit as written before the implementation; they are
+kept so the gap and its fix can be read together.
+
 - **Existing implementation:** `DeviceRegistry` schema has `created_at`,
   `last_seen`, `revoked_at`; `PairingStore` has `created_at`.
 - **Exact files:** `src/openjarvis/nico/remote.py` (table + `verify`),
@@ -480,34 +490,75 @@ request.
   a token past `expires_at` yields 401 `bad-device`; renewal is explicit and
   audited; default lifetime is documented.
 
+#### P0-2 implemented (2026-11-22)
+
+- **Files changed:** `src/openjarvis/nico/remote.py` (`expires_at` column plus
+  in-place migration, `inspect`, `renew`, `ttl_seconds`, expiry-aware `verify`,
+  `list`), `src/openjarvis/nico/mobile.py` (`PAIRING_TTL_SECONDS`,
+  `MobilePairingExpiredError`, `pairing_ttl_seconds`, expiry in `pair/verify`,
+  `is_expired`, `status`), `src/openjarvis/nico/mobile_web.py`
+  (`POST /v1/mobile/renew`, `expired-device`/`expired-code` answers, expiry in
+  status/dashboard/enrollment, client renewal + expiry handling),
+  `src/openjarvis/core/config.py` (`device_token_ttl_days`,
+  `mobile_pairing_ttl_minutes`), `src/openjarvis/cli/mobile_cmd.py`,
+  `src/openjarvis/cli/remote_cmd.py`.
+- **Defaults:** device token 30 days, pairing code 60 minutes. Both are stored
+  as timestamps at issue time and both stores accept an injected clock, so no
+  test sleeps.
+- **Renewal:** `POST /v1/mobile/renew` rotates the presented device's digest in
+  one conditional UPDATE pinned to `id AND token_hash AND revoked_at = ''`.
+  Identity (`id`, `label`, `created_at`) is stable, the old token dies at commit,
+  and a refused attempt leaves the working token in place. Expired or revoked
+  tokens cannot renew, and a body `device_id` cannot select another device.
+- **Refusal codes:** `401 expired-device` for a token past its lifetime, `401
+  bad-device` for revoked/unknown, `401 expired-code` for a pairing code past
+  its lifetime, `429 locked` unchanged. This is tighter than the "401
+  `bad-device`" line in the acceptance criteria above, which the P0-2 brief
+  superseded by requiring expired and revoked to be distinguishable.
+- **Migration:** `expires_at` is added in place and is idempotent. A row that
+  predates P0-2 keeps `expires_at = ''` and is treated as **expired** (fail
+  closed), so those devices enroll again once. A version-1 pairing file without
+  `expires_at` must be rotated with `nico mobile pair --rotate`.
+- **Still open under P0-3:** no device identity in `SecurityEvent` audit rows; no
+  audit row is written for renewal. A short-lived access/refresh pair remains a
+  separate roadmap row.
+
 ### P0-3 — Device identity must reach approvals, audit and RBAC
 
-- **Existing implementation:** approval rows carry `decided_by`
-  (`mobile-web`, `whatsapp`, `local-user`, `nico.notifier`); `security/audit.py`
-  writes a Merkle-chained row; `rbac.current_subject` exists and
-  `PermissionGateway._authorize` already reads it.
-- **Exact files:** `src/openjarvis/security/permission_gateway.py`
-  (`_authorize`, approval record), `src/openjarvis/security/audit.py`,
-  `src/openjarvis/security/types.py` (`SecurityEvent`),
-  `src/openjarvis/nico/mobile_web.py`, `src/openjarvis/nico/mobile.py`
-  (`NicoMobileChat.decide_approval`, `WhatsAppChatBridge`),
-  `src/openjarvis/nico/rbac.py`,
-  `src/openjarvis/server/api_routes.py` (HTTP entry point).
-- **Missing functionality:** no surface sets `current_subject` (zero matches for
-  `current_subject.set`) and no call site passes `subject=`, so RBAC evaluates
-  the agent id or the single local owner. `SecurityEvent` has no actor/device
-  field, and the approval record has no `device_id`. `decided_by` is a surface
-  label — the audit cannot say *which phone* approved an action.
-- **Tests needed:** a mobile request with device token A produces an approval and
-  an audit row naming A; a second device B is denied a role that A holds when
-  `rbac_enforce = true`; an unauthenticated subject still fails closed; the
-  `decided_by` label stays for compatibility while `device_id` carries identity.
-- **Dependencies:** P0-1 (a device id must exist).
-- **Estimated complexity:** M (schema migration plus threading one field through
-  three layers; no behaviour change when RBAC is off).
-- **Acceptance criteria:** `nico audit` rows and approval rows identify the
-  requesting device; two devices can hold different roles; the RBAC denial
-  reason names the device's subject; existing approval tests still pass.
+- **Status: implemented 2026-11-22, uncommitted.** Mechanism in §25 of
+  `docs/NICO_ARCHITECTURE.md`.
+- **What was wrong:** no surface set `current_subject` (zero matches for
+  `current_subject.set`) and no call site passed `subject=`, so RBAC evaluated
+  the agent id or the single local owner. `SecurityEvent` had no actor or device
+  field; `decided_by` was a surface label, so the audit could not say which
+  phone acted.
+- **Exact files:** `src/openjarvis/security/actor.py` (new: `Actor`,
+  `current_actor`, `use_actor`, surface factories),
+  `src/openjarvis/security/permission_gateway.py` (`_authorize` resolution,
+  `approve`/`deny` attribution, `_audit_text` identity),
+  `src/openjarvis/security/audit.py` (actor columns, versioned chain hash,
+  archive copy), `src/openjarvis/security/audit_archives.py`,
+  `src/openjarvis/security/audit_retention.py`,
+  `src/openjarvis/security/types.py` (`SecurityEvent`, device event types),
+  `src/openjarvis/nico/rbac.py` (`role_hint`),
+  `src/openjarvis/nico/mobile_web.py` (actor scope, device audit events),
+  `src/openjarvis/nico/mobile.py` (WhatsApp actor), `src/openjarvis/cli/remote_cmd.py`
+  (revocation audit), `src/openjarvis/nico/maintenance.py` (audit path honours
+  `OPENJARVIS_HOME`).
+- **Implemented:** authenticated actor context for owner, mobile, WhatsApp and
+  agent surfaces; request-scoped establishment and guaranteed reset; actor-first
+  authorization with a device role hint that an explicit assignment overrides;
+  fail-closed behaviour when no subject exists; actor fields in the audit chain
+  with a versioned hash and an idempotent migration; approval attribution that
+  makes the row and its event agree; audited enrollment, renewal and revocation.
+- **Tests:** `tests/security/test_actor.py` (34) plus device-identity tests in
+  `tests/nico/test_mobile.py`; counts in `docs/NICO_TEST_REPORT.md`.
+- **Still open:** expiry refusals are not their own event; per-device role
+  assignment is CLI-only; WhatsApp identity is the contact number; no push
+  revocation and no short-lived access/refresh pair.
+- **Acceptance criteria:** met — audit rows and approval rows name the requesting
+  device; two devices resolve to different subjects; an unauthenticated caller
+  fails closed; existing approval and RBAC tests still pass.
 
 ### P0-4 — Transport encryption on the backend, and honest URLs
 

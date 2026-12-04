@@ -41,7 +41,7 @@ Logical layers from the specification map onto existing packages:
 | Memory | `memory/`, `sessions/`, `traces/`, `tools/storage` |
 | Speech & audio | `speech/` (`faster-whisper`, Kokoro), `tools/audio_tool.py` |
 | Integrations | `connectors/`, `channels/`, `tools/browser.py`, MCP |
-| Windows automation | `nico/desktop.py`, `tools/desktop.py`, `cli/desktop_cmd.py`, `tools/shell_exec.py`, `sandbox/`, `security/subprocess_sandbox.py` |
+| Windows automation | `nico/desktop.py`, `nico/desktop_control.py`, `nico/uia.py`, `nico/uia_probe.ps1`, `tools/desktop.py`, `cli/desktop_cmd.py`, `tools/shell_exec.py`, `sandbox/`, `security/subprocess_sandbox.py` |
 | Scheduling & monitoring | `scheduler/`, `daemon/`, `proactive/` |
 | Notification | `channels/`, `tools/proactive_tools.py` |
 | Mobile | not implemented |
@@ -247,26 +247,63 @@ missing or oversized local model is reported before inference. There is no
 silent substitution and no cloud fallback; `ask` converts the error into a
 message rather than a traceback.
 
-## 8. Windows desktop layer (`openjarvis/nico/desktop.py`)
+## 8. Windows desktop layer (`openjarvis/nico/desktop.py`, `desktop_control.py`, `uia.py`)
 
-The desktop layer is deliberately narrow. It does not expose a generic
-automation or input-injection API:
+Every desktop operation is narrow, declared and gated. `nico desktop ...` and
+the registered tools share the same implementation, so the CLI cannot skip the
+gateway:
 
 | Operation | Tool | Risk | Policy |
 |---|---|---|---|
 | OS/CPU/disk/screen information | `desktop_system` | **read-only** | No side effects |
 | Visible top-level windows | `desktop_windows` | **read-only** | Fixed `Get-Process` PowerShell query |
+| Launchable applications | `desktop_apps` | **read-only** | Start-menu scan plus built-in aliases |
+| Running processes | `desktop_processes` | **read-only** | pid, memory and window title |
+| Interactive controls of a window | `desktop_elements` | **read-only** | UI Automation sidecar; ≤150 controls, depth ≤18, 1.2 s budget; never clicks, types or focuses |
+| Control under a screen point | `desktop_elements` (`x`, `y`) | **read-only** | Smallest interactive control containing the point, else UI Automation's own hit test |
+| File search and read | `desktop_file_search`, `desktop_file_read` | **read-only** | Inside `security.allowed_dirs`; sensitive files skipped |
 | Primary-screen capture | `desktop_screen` | **medium** | Requires `nico.screen_awareness = true` and gateway approval |
 | Open a document/folder/media file | `desktop_open` | **medium** | Allow-listed suffixes; refuses executables, scripts, shortcuts, sensitive files and paths outside `security.allowed_dirs`; protected paths escalate to critical |
+| Launch an application | `desktop_launch` | **medium** | Friendly alias or `.exe` inside `allowed_dirs`; confirmation |
+| Minimise, maximise, restore, focus or close a window | `desktop_window` | **medium** | One window, by handle or title substring; confirmation |
+| Press a key combination | `desktop_keys` | **medium** | Confirmation; `desktop_input_enabled` |
+| Type literal text | `desktop_type` | **medium** | Up to 4,000 characters; confirmation |
+| Move, click, scroll or drag | `desktop_mouse` | **medium** | Physical screen pixels; confirmation |
+| Read or write the clipboard | `desktop_clipboard` | **medium** | Credentials are never written; confirmation |
+| Stop one process | `desktop_process_stop` | **medium** | Exact pid or image name; protected processes refused |
+| Write, append, copy, move, rename or delete a file | `desktop_file_manage` | **medium** | Delete needs `nico.desktop_file_delete_enabled` and `confirm=true` |
 
-`nico desktop info|windows|screen|open` and the four registered tools share the
-same implementation. `nico ask --screen` calls `capture_for_ask()`, so it now
-requires the opt-in setting and a gateway decision before reading the screen.
-The capture destination is passed to PowerShell through
-`NICO_CAPTURE_PATH`, never interpolated into the command text. Window listing
-uses a fixed script, not a user-supplied command. Screen capture writes a PNG
-and returns its path; it never sends the image to a tool result, model or cloud
-service by itself.
+`desktop_input_enabled` (default **true**) is the master switch for every
+injection tool: turning it off leaves reading, capture and file access working
+while `desktop_keys`, `desktop_type`, `desktop_mouse` and `desktop_launch`
+refuse. `desktop_file_delete_enabled` defaults to **false**.
+
+### The UI Automation probe (port phase 1)
+
+`nico/uia_probe.ps1` is a one-shot, read-only sidecar: it prints a single JSON
+object and cannot act. `nico/uia.py` runs it with `-File` and numeric arguments
+only, so no caller value is ever interpolated into a command string.
+
+```text
+nico desktop elements                  the foreground window's controls
+nico desktop elements --title Excel    first window whose title matches
+nico desktop elements --handle 0x1A2B  one window, by handle
+nico desktop elements --at 640,480     smallest control under a point
+nico desktop elements --json           machine-readable, for an agent
+```
+
+Elements carry `id`, `name`, `type`, `automationId`, `rect` (physical pixels)
+and `enabled`. The walk is bounded (150 controls by default, depth 18, 1.2 s
+budget) and reports `truncated` when it stops early instead of silently
+returning a partial list. On a host without Windows or PowerShell the probe
+says so plainly; it never falls back to guessing.
+
+`nico ask --screen` calls `capture_for_ask()`, so it requires the opt-in
+setting and a gateway decision before reading the screen. The capture
+destination is passed to PowerShell through `NICO_CAPTURE_PATH`, never
+interpolated into the command text. Window listing uses a fixed script, not a
+user-supplied command. Screen capture writes a PNG and returns its path; it
+never sends the image to a tool result, model or cloud service by itself.
 
 ## 9. Browser and research layer (`openjarvis/security/browser_guard.py`, `openjarvis/nico/research.py`)
 
@@ -678,13 +715,21 @@ policy is testable without a listener or a tailnet.
 
 | Concern | Implementation |
 |---|---|
-| Bind decision | `evaluate_bind` allows loopback always, a Tailscale address when reported, and LAN/wildcard binds only with an explicit opt-in; anything ambiguous is refused with the reason |
-| Tailscale truth | `tailscale_report` parses `tailscale status --json`; a missing CLI is `installed: False` with an install hint, never an assumed private network |
+| Bind decision | `evaluate_bind` allows loopback always, a Tailscale address when reported, and LAN/wildcard binds only with an explicit opt-in; anything ambiguous is refused with the reason. `jarvis serve` and `nico mobile web` both apply it |
+| Tailscale truth | `tailscale_report` parses `tailscale status --json` (`hostname`, `dns_name`, IPv4/IPv6); a missing CLI is `installed: False` with an install hint, never an assumed private network |
+| Main API over the tailnet | `jarvis serve --tailscale` resolves `find_tailscale_ipv4`, requires TLS beyond loopback, and warns when the certificate does not name the address or its MagicDNS name | **Implemented and opt-in**; the owner still installs Tailscale and joins the tailnet |
+| Address changes | `TailnetBindWatcher` re-reads Tailscale every `server.tailscale_recheck_seconds`, tolerates a single miss, and after three stops the listener (non-zero exit) so a supervisor rebinds to the new address | **Implemented**; recovery needs a supervisor (`systemd`, the logon task) to restart the process |
+| Shared conversations | `server/multidevice.py` `ConversationStore`: one copy on the server, a monotonic per-conversation sequence, a client-key idempotent create and a client-message id idempotent append; `GET /v1/conversations/{id}/messages?since=<seq>` is the reconnect catch-up | **Implemented**; the device must be authorized (API key or its own device token) |
+| Background tasks | `TaskRegistry` records a task once per idempotency key with its owner, status and result; `TaskRunner` runs it in a server thread, so a client disconnect neither cancels it nor loses the result, and `pending→running` is the run-once claim | **Implemented**; an unsupervized restart recovers only tasks still `pending` |
+| Device sessions | A device token from `DeviceRegistry` authenticates `/v1/*` alongside the shared API key; the authenticated `device_id` is recorded on messages and tasks; revoking one device stops only that device | **Implemented**; it applies when an API key is configured (the exposed-deployment case) |
+| Client queueing | `nico/client_sync.py` `Outbox` holds outgoing messages while the server is away and `CentralClient.sync` replays them in order, reporting `central` versus `local-fallback` | **Implemented and tested in process**; a real phone or second laptop was not used |
+| Event replay | `ws_bridge` numbers every agent event and keeps a bounded history; `/v1/agents/events?since=<seq>` replays what a reconnecting client missed, then delivers live events without duplicates | **Implemented**; a client that never sends `since` receives only new events |
+| Connection diagnostics | `nico remote diagnose [--probe]` reports Tailscale state, bind policy, certificate coverage, API-key presence and, with `--probe`, real HTTPS requests: `/health`, anonymous `/v1/models` (must be 401) and authenticated `/v1/models` (must be 200) | **Implemented** |
 | Per-device auth | `DeviceRegistry` issues `nico_…` tokens stored as SHA-256 digests with `last_seen`; revoking one leaves the rest working; the web API accepts a device token or the pairing code, and a device token never consumes the pairing lockout budget |
 | Backup format | ZIP payload + hashed manifest (`sha256`, size per file) inside an authenticated container: AES-256-GCM with a scrypt key when a passphrase file is supplied, Windows DPAPI (user scope) otherwise; no plaintext mode exists |
 | Consistent snapshots | SQLite files are copied through `Connection.backup`, so a backup never captures a torn write or a half-checkpointed WAL |
 | Restore contract | Decrypt → verify every hash → refuse traversal names → refuse to overwrite without `--force` → write through a temp file → drop stale `-wal`/`-shm` → re-hash what landed |
-| CLI | `nico remote {status,check,devices}`, `nico mobile web --tailscale`, `nico backup {create,inspect,verify,restore}` |
+| CLI | `nico remote {status,check,diagnose,devices,tls}`, `jarvis serve --tailscale [--allow-network]`, `nico mobile web --tailscale`, `nico backup {create,inspect,verify,restore}` |
 
 DPAPI archives are bound to one Windows user on one machine; the portable
 path is a passphrase file with the `security-signing` extra. Both say which
@@ -887,7 +932,7 @@ Six rules follow from "one owner, one backend":
 | Pairing-code protection | `nico/mobile.py` `PairingStore`: SHA-256 digest, `0600` file, `hmac.compare_digest`, lockout after 8 failures in 300 s | **Implemented**; note the code has no expiry |
 | Bind policy | `nico/remote.py` `evaluate_bind`: loopback always; `100.64.0.0/10` tailnet; LAN needs `--allow-network`; wildcard refused unless explicit + warning; `remote_tailscale_only` | **Implemented** |
 | Tailscale discovery | `nico/remote.py` `tailscale_report` / `find_tailscale_ipv4`; `nico mobile web --tailscale` | **Implemented**; a missing CLI is reported as `installed: false`, never assumed |
-| Transport encryption | `nico/tls.py`: TLS ≥ 1.2 server context, self-signed generator with SANs; wired into `MobileHTTPServer` after `bind()` | **Implemented for the mobile server only and opt-in** via `nico.tls_cert_file`/`tls_key_file`. The FastAPI backend has no TLS of its own |
+| Transport encryption | `nico/tls.py`: TLS ≥ 1.2 server context, self-signed generator with SANs; wired into `MobileHTTPServer` after `bind()` and into Uvicorn through `ssl_context_factory` | **Implemented and opt-in** via `nico.tls_cert_file`/`nico.tls_key_file` (mobile) and `server.tls_cert_file`/`server.tls_key_file` (API). A non-loopback bind without TLS is refused unless `--allow-insecure-plaintext` is explicit |
 | RBAC | `nico/rbac.py`: `owner`, `administrator`, `trusted_device`, `restricted_user`, `read_only`, `automation`; inheritance, tool globs, revocation list, `lockdown()`, 500-entry audit | **Implemented but opt-in** (`nico.rbac_enforce` default `False`) and not device-aware — see 22.6 |
 | Per-device approval | `security/permission_gateway.py` approvals table with `decided_by` (`local-user`, `mobile-web`, `whatsapp`, `nico.notifier`) | **Partial.** One gateway and one approvals table are shared by every device, so decisions are consistent; `decided_by` is a *surface* label, not a device identity |
 | Audit trail | `security/audit.py` Merkle-chained SQLite rows; `SecurityEvent(event_type, timestamp, findings, content_preview, action_taken)` | **Implemented**, but the record has no actor or device field |
@@ -919,9 +964,10 @@ the backend across the network.
    `Host` header. Correct for same-origin use, but on a LAN/tailnet bind the
    `Host` is supplied by the client, so this is not an allow-list of known
    devices. The pairing code remains the actual credential.
-5. `cli/mobile_cmd.py` `mobile_web` — prints `http://…` for every reachable URL
-   even when `create_mobile_server` has resolved a TLS context from config, so
-   the printed scheme can be wrong.
+5. `cli/mobile_cmd.py` `mobile_web` — prints the scheme the listener actually
+   serves (`http`/`https`, from `MobileHTTPServer.origin`), and a non-loopback
+   bind without TLS is refused, so the printed URL cannot advertise the wrong
+   transport.
 6. `server/app.py` `spa_catch_all` — serves the React bundle only when
    `server/static` exists, i.e. after `npm run build`. A deployment that skips
    the frontend build still answers `/health` but returns no app.
@@ -941,7 +987,7 @@ Verdicts are about the code as committed at `a881c56`.
 | E4 | Device revocation | **Partial** | `DeviceRegistry.revoke()` works per device. Revoking a device that paired with the shared code requires rotating the code for *all* devices (`PairingStore.pair(rotate=True)`) |
 | E5 | Authentication expiration and renewal | **Missing** | No `expires_at` on the API key, the pairing code or a device token; only `last_seen` is recorded. Approval TTL is the only expiry in the system |
 | E6 | Protection against session theft | **Partial** | Only digests at rest, `0600`, constant-time compare, no cookies (so no CSRF surface). But long-lived shared secrets sit in `localStorage` (`nico.pairing`, `openjarvis-settings.apiKey`), readable by any XSS in the bundle, and are never rotated |
-| E7 | Encrypted remote communication | **Partial** | `nico/tls.py` gives TLS ≥ 1.2 to the mobile server, opt-in. FastAPI serves plain HTTP; a tailnet bind relies on Tailscale's WireGuard. A LAN bind (`--allow-network`) is plain HTTP and the CLI says so |
+| E7 | Encrypted remote communication | **Met for NICO's HTTP surfaces** | `nico/tls.py` gives TLS ≥ 1.2 to the mobile server and to `jarvis serve` (Uvicorn `ssl_context_factory`). A non-loopback bind is refused without TLS; plain HTTP is loopback-only unless `--allow-insecure-plaintext` is explicit. Provider traffic still depends on each provider's own TLS |
 | E8 | No publicly exposed administrative endpoints | **Met** (when a key is set) | `AuthMiddleware` gates `/docs`, `/redoc`, `/openapi.json`, `/metrics`; loopback default; wildcard bind refused without explicit opt-in + warning |
 | E9 | Consistent approvals across devices | **Partial** | One gateway, one approvals table, one risk ceiling, one TTL → consistent by construction. But `mobile_allow_approvals` is a single global switch and `decided_by` cannot identify *which* phone approved |
 | E10 | Audit records identifying the requesting device | **Missing** | `SecurityEvent` has no actor/device field; approval rows store a surface label (`mobile-web`, `whatsapp`); RBAC audit stores `subject`, but no surface sets it (22.6) |
@@ -1119,3 +1165,372 @@ this change.
 The objective from §22 holds for the parts now implemented: one NICO backend can
 serve several of the owner's devices, each with its own credential, without a
 permanent credential shared between them.
+
+---
+
+## 24. P0-2 implemented — credential lifetime and renewal (2026-11-22)
+
+Section 22 found that a device token and the owner's pairing code were both valid
+until somebody revoked them by hand. This section records the implementation
+that closes that finding. It is an implementation record, not a new audit; P0-3
+(device identity in audit and RBAC) is untouched.
+
+### 24.1 What now expires
+
+| Credential | Lifetime | Config key | Where enforced |
+|---|---|---|---|
+| Device token | **30 days** | `nico.device_token_ttl_days` | `DeviceRegistry.verify/inspect` |
+| Owner pairing code | **60 minutes** | `nico.mobile_pairing_ttl_minutes` | `PairingStore.verify` |
+
+Both lifetimes are stored as timestamps when the credential is created, not
+derived from the current configuration, so changing a key never silently
+resurrects or kills an existing credential. A non-positive or unreadable value
+falls back to the default rather than creating a credential with no expiry, and
+the device lifetime has a 60-second floor so a token cannot be issued already
+expired.
+
+Both stores take an injectable `clock` (`DeviceRegistry(clock=…)`,
+`PairingStore(clock=…)`) and an optional `ttl_seconds` override. Every expiry
+test in `tests/nico/test_remote.py` drives a fake clock; nothing sleeps.
+
+The server is authoritative. `GET /v1/mobile/status`, `POST /v1/mobile/pair` and
+`POST /v1/mobile/renew` report `expires_at` (an ISO-8601 UTC timestamp) so the
+client can inform the owner, but the client never decides whether a credential
+is still valid.
+
+### 24.2 Expired, revoked and unknown
+
+`DeviceRegistry.inspect(token)` returns `(state, device)` with state `ok`,
+`expired`, `revoked` or `unknown`. `verify(token)` keeps the older contract
+(device or `None`) and is what an ordinary route uses, so a caller that only
+asks "may this request proceed" cannot mistake an expired credential for a live
+one. The distinction is internal and is reflected outward only as an error
+code: `401 expired-device` versus `401 bad-device`. Neither response contains a
+token, a digest or any device identifier.
+
+Expiry is compared with `now >= expires_at`, so the exact boundary is already
+expired. Revocation is checked before expiry, so a revoked token reads
+`revoked` even when its lifetime has also run out.
+
+### 24.3 Renewal
+
+`POST /v1/mobile/renew` (authenticated exactly like every other data route: one
+live device token) calls `DeviceRegistry.renew(device_id, token)` with the id
+that authentication produced. Semantics:
+
+- **Rotation.** A new `nico_…` secret is generated; only its digest is written.
+  The old token stops matching as soon as the single UPDATE commits.
+- **Identity is stable.** `id`, `label` and `created_at` are unchanged, so
+  revocation, listing and future audit identity keep referring to one device.
+  Only `token_hash`, `expires_at` and `last_seen` change.
+- **Atomic.** The UPDATE is pinned to `id AND token_hash AND revoked_at = ''`.
+  Nothing is written before it succeeds, so a refusal or a lost race leaves the
+  working credential in place. There is no path where a failed renewal leaves a
+device with no usable token.
+- **No self-service for a dead credential.** An expired or revoked token cannot
+  renew: authentication rejects it before the route runs. The owner re-enrolls
+  with the pairing code.
+- **No cross-device rotation.** The device id comes from the authenticated
+  token, never from the body; a body `device_id` is ignored, and `renew` also
+  refuses a mismatch. The route cannot rotate another device's token.
+- **The pairing code is not a renewal credential.** It is not a device token, so
+  authentication rejects it like any other unknown value.
+- **No refresh-token pair.** Renewal is explicit and owner-visible, not an
+  automatic refresh loop; a stolen token cannot keep itself alive silently.
+
+### 24.4 Pairing-code lifetime and rotation
+
+`PairingStore` writes `expires_at` beside the code digest (file version 2).
+`verify` checks the lockout **first**, then expiry, then compares digests. That
+ordering matters: an expired code cannot become a way around the 8-failure /
+300-second lockout, and expiry never clears the recorded failures. An expired
+code refuses enrollment with `401 expired-code`, and the owner replaces it with
+`nico mobile pair --rotate`.
+
+A valid code can enroll several devices inside its lifetime, which is the
+existing intended workflow (one phone, then a tablet). Rotating the code affects
+only *future* enrollments: every already-issued device token has its own digest
+and lifetime, so a rotation no longer invalidates enrolled devices — unlike the
+pre-P0-1 behaviour, where the code was the shared credential.
+
+### 24.5 Migration and legacy rows
+
+`DeviceRegistry.__init__` adds `expires_at` (`ALTER TABLE devices ADD COLUMN
+expires_at TEXT NOT NULL DEFAULT ''`) when an older database is opened, and is
+idempotent. Rows that predate P0-2 keep `expires_at = ''`, which
+`inspect`/`verify` treat as **expired**: an unknown lifetime is not evidence of a
+long one. Those devices re-enroll with the current pairing code; nothing else
+about the row is rewritten. The same rule applies to a version-1 pairing file
+without `expires_at`: it must be rotated.
+
+This is deliberately fail-closed and is the one behaviour change an upgrading
+owner should expect: after this change, a device enrolled before it has to
+enroll again once.
+
+### 24.6 Client behaviour
+
+- The token is replaced **only** after a successful renewal response.
+- A distinct `expired-device` answer (or `403`) clears the local token and
+  returns to the enrollment sheet with an explicit "this token expired" message;
+  the client does not retry an expired credential.
+- A network error, a 5xx or an unreadable body leaves the stored token alone —
+  a temporary outage does not force re-enrollment. This is asserted structurally
+  in `test_client_does_not_clear_the_token_on_a_failed_renewal` and exercised in
+  the browser pass (renewal refused, token kept).
+- The Status sheet offers "Renew this device token" and shows the expiry the
+  server reported. "Disconnect this device" is unchanged.
+- No credential is ever placed in a URL, logged, or cached; the service worker
+  still skips `/v1/` and every non-GET request.
+
+### 24.7 What this does not close
+
+- **P0-3, unchanged:** `SecurityEvent` still carries no actor or device field, so
+  the audit cannot say which phone approved an action. Approval rows do carry
+  `decided_by = mobile-web:<device-id>`.
+- **No short-lived access tokens with refresh:** a 30-day bearer token is still a
+  long-lived secret compared with a minutes-long access/refresh pair; the roadmap
+  row "short-lived tokens with refresh" remains open.
+- **No revocation push:** a device learns its token was revoked or expired on its
+  next request, not immediately.
+- **Browser storage is still not hardware-backed:** see §23.5. Expiry bounds the
+  damage of a stolen `localStorage` token; it does not protect against XSS.
+- **Two servers remain:** `/m/` is still the stdlib mobile server, distinct from
+  `jarvis serve`, and the React PWA still uses the owner API key.
+- **No audit row on renewal:** renewal is logged at INFO with the device id only
+  (`logger.info("Renewed the token for device %s", …)`), not written to the
+  security audit chain. That is part of P0-3's scope.
+
+## 25. P0-3 implemented — authenticated actor, permissions and audit identity (2026-11-22)
+
+Every security-sensitive action now has an identifiable authenticated actor, and
+the gateway authorizes *that* actor. NICO is still a single-owner assistant: the
+actor model adds device-level accountability, not multi-user tenancy.
+
+### 25.1 The actor model
+
+`src/openjarvis/security/actor.py` defines one frozen `Actor`:
+
+| Field | Meaning |
+|---|---|
+| `actor_type` | `owner`, `mobile`, `whatsapp`, `agent` or `system` |
+| `actor_id` | the owner id, the verified device id, the allow-listed contact, or the agent id |
+| `device_id` | set only for a mobile device; empty for a person or an agent |
+| `surface` | the authenticated interface (`mobile-web`, `whatsapp:<account>`, `cli`, `agent`) |
+| `role` | the RBAC role the authenticating surface grants |
+
+`:attr:`Actor.subject` is the namespaced RBAC subject — `mobile:<device-id>`,
+`whatsapp:<digits>`, the bare agent id (existing policies assign agents that
+way), or the configured owner id. `Actor.decided_by` produces the approval
+label the surfaces already wrote, so approval rows and audit events agree.
+
+An actor is constructed **only after** a surface authenticated its caller:
+a verified device token, an allow-listed WhatsApp contact, or the owner's own
+process. No request header or body field is ever an identity source.
+
+### 25.2 Establishment and reset
+
+`use_actor(actor)` sets a `ContextVar` and restores the previous value in a
+`finally` block, so success, refusal and exception all leave the context as it
+was found. Contexts are per-thread and per-task:
+
+- Two mobile requests handled by two threads see their own actors; a test drives
+  eight concurrent threads and four async tasks to prove it.
+- A thread or task that was **not** given an actor sees `None`. Nothing inherits
+  an actor implicitly.
+- A deliberate continuation passes `copy_actor()`'s result into `use_actor`
+  itself; the background-thread test asserts it starts without one.
+
+The mobile HTTP handler builds the actor from `self._device` — the dict
+`DeviceRegistry.verify` returned — inside `do_POST`, and wraps the chat, reset
+and approval dispatch in `use_actor`. `do_GET` needs no actor: the dashboard
+route reads identity from the same verified device.
+
+### 25.3 Permission resolution
+
+`PermissionGateway._authorize` now resolves, in order:
+
+1. an explicit `subject=` argument (internal callers only),
+2. the authenticated actor's subject,
+3. `request.agent_id` (preserved for internal agents),
+4. the legacy `current_subject` ContextVar,
+5. `local_subject` — the owner's own process.
+
+The authenticated actor deliberately outranks `agent_id`: a phone turn that
+invokes a tool cannot borrow the agent's role. The actor's `role` is passed as a
+role hint to `RbacPolicy.authorize`; an explicit assignment for the subject
+always wins, so the owner can promote or demote one device without changing the
+surface. Without an assignment a paired device is a `trusted_device` (medium
+ceiling, no role management) — never the owner. With no subject at all, RBAC
+answers "no authenticated subject" and the action is denied.
+
+Local CLI use is unchanged: with no actor the gateway still resolves the
+configured owner, and a high-risk action still requires approval. Agent
+policies are unchanged because `agent_id` remains a subject. Risk
+classification and the approval tiers were not modified.
+
+### 25.4 Device identity in `SecurityEvent`
+
+`SecurityEvent` gained `actor_type`, `actor_id`, `device_id` and `surface`, all
+defaulting to empty so every existing construction keeps working and a record
+that genuinely had no actor says so. `security_events` gained the four columns
+plus `hash_version`.
+
+The chain hash is **versioned**, not replaced. `row_chain_hash` hashes the
+version-1 grammar for rows written before this change and a version-2 grammar —
+which includes the actor fields — for new rows. `hash_version` defaults to `1`
+when the column is added, so existing Merkle rows keep their exact hash and keep
+verifying. `chain_fields()` fills the missing columns when an archive written
+before P0-3 is read, and `AuditLogger.verify_chain`, `audit_retention` and
+`audit_archives` all verify each row with its own grammar. Archiving copies the
+new columns, so a new archive keeps the identity it recorded; retention anchors,
+pruning, export and the archive inspector needed no format change.
+
+Actor identity is covered by the hash: editing `actor_id` after the fact breaks
+the chain at that row, which the test suite asserts.
+
+### 25.5 Approvals
+
+`PermissionGateway.approve`/`deny` take the deciding actor from the request
+context and store `actor.decided_by` on the approval row, overriding whatever
+label the caller passed. The associated `SecurityEvent` carries the same
+device id, so a row and its event cannot disagree, and a caller cannot claim
+another device's identity. The mobile route still passes
+`mobile-web:<device-id>`; the WhatsApp bridge still passes `whatsapp`. Approval
+risk policy is unchanged.
+
+### 25.6 Enrollment, renewal and revocation auditing
+
+Three new event types record credential lifecycle without any credential:
+`device_enrolled`, `device_renewed` (written by the mobile server) and
+`device_revoked` (written by `nico remote devices revoke` as the local owner).
+Each carries the actor fields and a preview of `device <id> <label>`; no token,
+digest or pairing code is written. A failure to audit is logged at WARNING and
+never fails the action it records — the credential change has already committed
+by then.
+
+### 25.7 WhatsApp
+
+`WhatsAppChatBridge.handle_inbound` establishes the actor **after**
+`filter_inbound` accepts the message, so an unlisted contact never produces an
+actor. The actor is the contact (`whatsapp:<digits>`, `device_id` empty): a
+WhatsApp message cannot present itself as a device or as the owner. The surface
+role is `trusted_device`; an explicit RBAC assignment for
+`whatsapp:<digits>` can move it. The existing allow-list and role checks are
+unchanged.
+
+### 25.8 The `current_subject` discrepancy, resolved
+
+Earlier documents (`docs/nico/PHASE1_IMPLEMENTATION_REPORT.md`, and the P0-3
+row of the progress document) stated that mobile and WhatsApp set
+`current_subject`. They did not: the repository had zero `current_subject.set`
+calls, so RBAC evaluated the agent id or the local owner. The actor context in
+§25.2 is now the real mechanism; `current_subject` is kept as a legacy fallback
+so no existing caller loses its subject.
+
+### 25.9 What this does not close
+
+- **Expiry refusals are not their own audit event.** A rejected expired or
+  revoked token produces a 401 and nothing in the chain; only enrollment,
+  renewal and revocation are recorded.
+- **Role assignment is manual.** Moving one device from `trusted_device` to
+  `owner` is `nico rbac assign mobile:<device-id> owner`; there is no per-device
+  role UI.
+- **WhatsApp identity is a phone number**, so the audit holds that number for
+  allow-listed contacts. It is the accountability identifier, not a secret.
+- **No revocation push** and no short-lived access/refresh pair (§24.7).
+- **A renewal race is resolved client-side.** Two simultaneous renewals: the
+  first commits, the second is refused with no state change. A client request
+  already in flight with the superseded token retries once with the stored one
+  instead of erasing a working credential.
+
+## 26. Multi-device chat integration and the desktop client (2026-12-03)
+
+§23–§25 added device credentials; this section connects normal use to the
+shared store from §22. The rule is unchanged: **one server owns the
+conversation**, and every client is a view of it.
+
+### 26.1 A chat request is a conversation turn
+
+`POST /v1/chat/completions` accepts three optional fields:
+
+| Field | Meaning |
+|---|---|
+| `conversation_key` | Client-side id for this conversation. Creates it once; a retry returns the same conversation. |
+| `conversation_id` | Continues an existing shared conversation (how a second device joins). |
+| `client_message_id` | Idempotency key for this request. |
+
+With none of them the request behaves exactly as before, so the
+OpenAI-compatible surface and every existing client are unchanged. With
+`client_message_id`, the server stores the user turn once, generates the
+reply, and stores the assistant turn once; a retry returns the recorded
+response (`X-OpenJarvis-Replay: 1`) instead of generating a second answer,
+so its tool calls do not run again.
+
+Streaming is wrapped, not reimplemented: `_shared_stream` forwards the
+handler's own bytes and only reads the `data:` frames to record the text. An
+interrupted stream is not recorded as a reply — that generation was cut, so
+its claim is released and the user may regenerate.
+
+### 26.2 One execution claim, not exactly-once
+
+`ConversationStore.reserve_reply` records `pending` for the first caller and
+returns that reply when it becomes `completed`. A second request with the
+same id gets `409` with `Retry-After` while the first is running. This is a
+**claim**, and the document does not call it exactly-once:
+
+- A crash *after* generating but *before* recording leaves the claim
+  `pending`; a retry takes it over after `REPLY_STALE_SECONDS` (10 min) and
+  may repeat that work. Recovery is at-least-once by design, because the
+  alternative is a request no client can ever complete.
+- A generation error releases the claim, so a retry runs immediately.
+- The claim lives in the shared database, so two server processes cannot
+  both win it (`BEGIN IMMEDIATE` + a conditional update).
+
+### 26.3 The desktop client
+
+`frontend/src/lib/chat-sync.ts` is the client half, mirroring
+`nico/client_sync.py` for the desktop runtime:
+
+- Every send carries a client message id and the conversation id, so a retry
+  or a replay cannot duplicate a turn.
+- A transport failure (the server was not reached) queues the message in a
+  durable outbox and switches `mode` to `local-fallback`. An HTTP error means
+  the server answered and rejected it, so it is not queued.
+- Replay is ordered and stops at the first failure rather than skipping
+  ahead; the conversation is the ordering.
+- `SyncBadge` says which mode is in force. A queued message is shown as a
+  local-fallback notice, never as an answer, and notices are dropped from the
+  history later requests send.
+- The queue holds at most 200 messages. Reaching that bound refuses the *new*
+  message and says so; it never discards an older one, whose text could not be
+  recovered.
+- Local desktop capabilities (screen, shortcuts, apps, voice) are untouched:
+  nothing here starts a local model or keeps a second copy of memory.
+
+### 26.4 State lives under NICO's directory
+
+`nico_shared.db` and `nico_outbox.db` resolve through
+`core/paths.get_config_dir()`/`get_data_dir()` **at call time**, so
+`OPENJARVIS_HOME`/`XDG_DATA_HOME` apply to every launcher and no database is
+created beside whatever directory a service started in. A relative
+`multi_device_db_file` resolves against that directory; an absolute one is
+used as given. The schema uses `CREATE TABLE IF NOT EXISTS`, so opening an
+existing database (including one written before this change) adds nothing
+that needs a migration and preserves its rows.
+
+### 26.5 What the review tightened
+
+- A revoked device no longer keeps an open event socket: `/v1/agents/events`
+  accepts a device token and re-checks it (read-only) before each send.
+- A replay that cannot reach back far enough says so with a `replay_gap`
+  message instead of returning a silently short history.
+- `CentralClient.sync` stops at a message that used all its attempts instead
+  of delivering later messages first.
+- `jarvis serve` resumes tasks a previous process accepted but never started;
+  a task recorded as `running` is never retried automatically.
+
+### 26.6 Not verified
+
+No phone or second laptop was connected. The desktop client is covered by
+`tsc` and the Python tests, not by a live desktop session, so the badge and
+the queued-replay path were not observed on screen.

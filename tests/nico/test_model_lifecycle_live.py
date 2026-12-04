@@ -51,6 +51,27 @@ def _ollama() -> str:
     return binary
 
 
+def _ensure_local_engine_registered() -> None:
+    """Re-register the Ollama engine after the suite's per-test registry reset.
+
+    ``tests/conftest.py`` clears every registry before each test, which is the
+    right isolation for tests that inject fakes. Engine registration, though,
+    happens once in ``openjarvis.engine``'s import-time decorators, so after
+    the first test in a session the registry is empty for good: the second
+    live test then finds no engine and NICO reports "Local engine 'ollama' is
+    not reachable" while the daemon is answering on the same host.
+    """
+    from openjarvis.core.registry import EngineRegistry
+
+    # Importing the package registers every built-in engine; on the first call
+    # that alone is enough, and on later calls the import is cached, so the
+    # explicit registration below is what restores what the reset removed.
+    from openjarvis.engine.ollama import OllamaEngine
+
+    if not EngineRegistry.contains("ollama"):
+        EngineRegistry.register("ollama")(OllamaEngine)
+
+
 def _config() -> JarvisConfig:
     config = JarvisConfig()
     config.engine.default = "ollama"
@@ -65,6 +86,7 @@ def _config() -> JarvisConfig:
 def lifecycle():
     """A lifecycle manager over the real Ollama client, reset afterwards."""
     _ollama()
+    _ensure_local_engine_registered()
     from openjarvis.nico.models import NicoModelManager
 
     manager = NicoModelManager(_config())

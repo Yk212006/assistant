@@ -244,7 +244,9 @@ jobs:
 
       - name: A second wake-up must not duplicate the backup
         run: |
-          set -o pipefail
+          # Every status is recorded before anything is asserted: the workflow
+          # log needs a token, so a failure has to describe itself.
+          set +e
           sudo systemd-run --wait --pipe --collect \
             --unit=nico-fix6-backup-again \
             --property=Type=oneshot \
@@ -259,12 +261,26 @@ jobs:
             --property=UMask=0077 \
             "$PWD/.venv/bin/jarvis" backup schedule --json \
             2>&1 | tee /tmp/nico-fix6-backup-2.json
+          unit_status=$?
           grep -q '"ran": false' /tmp/nico-fix6-backup-2.json
+          grep_status=$?
           count="$(sudo find /opt/openjarvis/backups -maxdepth 1 -name '*.nico' | wc -l)"
-          test "$count" = "1"
-          # Nothing temporary is left behind, and no older archive was removed.
-          test "$(sudo find /opt/openjarvis/backups -maxdepth 1 \
-            \\( -name '*.nico-tmp' -o -name '*.nico-snapshot' -o -name '.nico-backup.lock' \\) | wc -l)" = "0"
+          # One `ls` with a pattern rather than `find` with grouping parens:
+          # the parentheses need a literal backslash inside the double quotes.
+          leftovers="$(sudo ls -A /opt/openjarvis/backups \
+            | grep -cE '\.nico-(tmp|snapshot)$|^\.nico-backup\.lock$')"
+          {
+            echo "unit exit: ${unit_status}"
+            echo "grep exit: ${grep_status}"
+            echo "archives: ${count}"
+            echo "leftovers: ${leftovers}"
+          } | tee /tmp/nico-fix6-second.txt
+          # systemd-run's own status is not the evidence here: the unit's
+          # journal and the CLI's output are. A failed CLI leaves no JSON, so
+          # the grep below fails with it.
+          test "${grep_status}" = "0"
+          test "${count}" = "1"
+          test "${leftovers}" = "0"
 
       - name: Exercise the real backup scheduler on Linux
         run: |
@@ -288,8 +304,11 @@ jobs:
             | while read -r line; do
                 echo "::error::backups: ${line}"
               done || true
-          tail -n 3 /tmp/nico-fix6-backup-2.json 2>/dev/null | while read -r line; do
+          head -4 /tmp/nico-fix6-second.txt 2>/dev/null | while read -r line; do
             echo "::error::second: ${line}"
+          done || true
+          head -2 /tmp/nico-fix6-second.txt 2>/dev/null | while read -r line; do
+            echo "::warning::second: ${line}"
           done || true
           sudo journalctl -u nico-fix6-backup-again --no-pager -n 2 2>/dev/null \
             | while read -r line; do

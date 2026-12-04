@@ -234,7 +234,12 @@ class VoiceLoop:
         if self._model:
             kwargs["model"] = self._model
         try:
-            result = self._engine.generate(self._history, **kwargs)
+            from openjarvis.nico.admission import conversation_scope
+
+            # Voice is P0: while NICO is answering out loud, background work is
+            # deferred and cooperative tasks yield at their next checkpoint.
+            with conversation_scope(self.config, voice=True):
+                result = self._engine.generate(self._history, **kwargs)
             content = (
                 result.get("content", "") if isinstance(result, dict) else str(result)
             )

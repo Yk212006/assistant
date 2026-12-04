@@ -17,11 +17,27 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 
+from openjarvis.nico.admission import (
+    P_INTERACTIVE,
+    PRIORITY_LABELS,
+    AdmissionController,
+    AdmissionDecision,
+    TaskYielded,
+    Workload,
+    activate_signal,
+    coerce_workload,
+    deactivate_signal,
+    get_admission_controller,
+    normalise_priority,
+    priority_label,
+    workload_for_priority,
+)
 from openjarvis.nico.autonomy import (
     MAX_PROMPT_CHARS,
     MAX_TASK_TOOLS,
@@ -34,6 +50,7 @@ from openjarvis.nico.autonomy import (
     quiet_hours,
 )
 from openjarvis.scheduler.scheduler import (
+    DEFAULT_TASK_PRIORITY,
     SCHEDULER_TASK_END,
     SCHEDULER_TASK_START,
     ScheduledTask,
@@ -46,6 +63,18 @@ logger = logging.getLogger(__name__)
 
 MAX_NOTIFICATION_CHARS = 2000
 DEFAULT_TICK_LIMIT = 25
+#: A deferred task is retried after this long by default. Short enough that a
+#: conversation ending does not leave work waiting a whole poll interval, long
+#: enough that a machine under pressure is not re-evaluated every second.
+DEFAULT_DEFER_SECONDS = 60.0
+MAX_DEFER_SECONDS = 900.0
+#: Deferrals needed before a task's effective priority is raised one step. It
+#: can never rise above P2, so aging protects against starvation without ever
+#: letting background work outrank the user or an urgent alert.
+DEFERRALS_PER_PRIORITY_STEP = 3
+#: Concurrent background executions the scheduler will start. Admission control
+#: decides what each workload may actually run; this only bounds the threads.
+MAX_SCHEDULER_WORKERS = 4
 
 #: Delivery attempts before a retryable failure is reported as failed. The row
 #: is never deleted, so the notification stays inspectable and can be flushed.
@@ -74,6 +103,8 @@ class TaskOutcome:
     executed: bool
     success: bool
     detail: str = ""
+    priority: int = DEFAULT_TASK_PRIORITY
+    deferred_reason: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -82,6 +113,9 @@ class TaskOutcome:
             "executed": self.executed,
             "success": self.success,
             "detail": self.detail,
+            "priority": self.priority,
+            "priority_label": priority_label(self.priority),
+            "deferred_reason": self.deferred_reason,
         }
 
 
@@ -177,6 +211,79 @@ def _validate_schedule(
     )
 
 
+def _validate_deadline(raw: Any) -> Optional[str]:
+    """Validate an optional ISO deadline and return it in UTC."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise NicoSchedulerError(
+            f"A deadline must be an ISO datetime, got {text!r}."
+        ) from exc
+    return _utc_iso(moment)
+
+
+def _deferral_history(metadata: Dict[str, Any]) -> int:
+    """Deferrals this task has accumulated, across a restart.
+
+    ``deferred`` is the current wait; ``resumed_from_defer`` is what a restart
+    preserved. Taking the larger keeps starvation aging monotonic instead of
+    resetting every time NICO is restarted.
+    """
+    current = int((metadata.get("deferred") or {}).get("count") or 0)
+    resumed = int((metadata.get("resumed_from_defer") or {}).get("count") or 0)
+    return max(current, resumed)
+
+
+def _parse_deadline(raw: Any) -> Optional[datetime]:
+    """Parse a stored deadline; an unreadable one is treated as absent."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment
+
+
+def _resolve_priority(raw: Any, workload: Any = None) -> int:
+    """Return the persisted priority, optionally derived from a workload name."""
+    if raw is not None and str(raw).strip() != "":
+        try:
+            return normalise_priority(int(raw))
+        except (TypeError, ValueError) as exc:
+            raise NicoSchedulerError(
+                f"A task priority must be an integer from 0 to 5, got {raw!r}."
+            ) from exc
+    if workload is not None and str(workload).strip():
+        try:
+            return _WORKLOAD_PRIORITY[coerce_workload(workload).value]
+        except (KeyError, ValueError) as exc:
+            raise NicoSchedulerError(
+                f"Unknown workload {workload!r} for a scheduled task."
+            ) from exc
+    return DEFAULT_TASK_PRIORITY
+
+
+_WORKLOAD_PRIORITY: Dict[str, int] = {
+    Workload.CONVERSATION.value: 0,
+    Workload.VOICE.value: 0,
+    Workload.ALERT.value: 1,
+    Workload.INTERACTIVE.value: 2,
+    Workload.BROWSER.value: 2,
+    Workload.BACKGROUND.value: 3,
+    Workload.SCHEDULED.value: 3,
+    Workload.BACKUP.value: 3,
+    Workload.PROJECT.value: 4,
+    Workload.LEETCODE.value: 5,
+}
+
+
 class NicoTaskScheduler(TaskScheduler):
     """Scheduled tasks that obey NICO's autonomy tier and quiet hours."""
 
@@ -193,6 +300,9 @@ class NicoTaskScheduler(TaskScheduler):
         clock: Optional[Callable[[], datetime]] = None,
         max_delivery_attempts: int = DEFAULT_MAX_DELIVERY_ATTEMPTS,
         retry_base_seconds: float = DEFAULT_RETRY_BASE_SECONDS,
+        admission: Optional[AdmissionController] = None,
+        lifecycle: Any = None,
+        defer_seconds: Optional[float] = None,
     ) -> None:
         super().__init__(store, system, poll_interval=poll_interval, bus=bus)
         self._config = config
@@ -203,6 +313,44 @@ class NicoTaskScheduler(TaskScheduler):
         self._retry_base = max(1.0, float(retry_base_seconds))
         self._maintenance_day: Optional[str] = None
         self._maintenance_retry_at: Optional[datetime] = None
+        self._admission = admission
+        self._lifecycle = lifecycle
+        self._defer_seconds = max(
+            1.0,
+            float(
+                defer_seconds
+                if defer_seconds is not None
+                else getattr(
+                    getattr(config, "nico", None), "admission_task_defer_seconds", 60.0
+                )
+                or DEFAULT_DEFER_SECONDS
+            ),
+        )
+        self._workers: Dict[str, threading.Thread] = {}
+        self._last_eviction: Optional[float] = None
+        #: Deferred work is resumed once per process, not once per poll cycle:
+        #: a deferral's own ``next_run`` decides when it is due again, and
+        #: clearing the state on every tick would also erase the deferral count
+        #: that protects a task from starvation.
+        self._recovered_deferred = False
+
+    # -- collaborators -------------------------------------------------------
+
+    @property
+    def admission(self) -> Any:
+        """The shared admission controller (created once for the process)."""
+        if self._admission is None:
+            self._admission = get_admission_controller(self._config)
+        return self._admission
+
+    @property
+    def lifecycle(self) -> Any:
+        """The shared model lifecycle manager (created once for the process)."""
+        if self._lifecycle is None:
+            from openjarvis.nico.model_lifecycle import get_model_lifecycle
+
+            self._lifecycle = get_model_lifecycle(self._config)
+        return self._lifecycle
 
     # -- shared state --------------------------------------------------------
 
@@ -240,6 +388,14 @@ class NicoTaskScheduler(TaskScheduler):
 
         kind, value = _validate_schedule(schedule_type, schedule_value)
 
+        # Priority and deadline are persisted with the task, so the queue order
+        # survives a restart and two schedulers over one database agree.
+        priority = _resolve_priority(kwargs.get("priority"), kwargs.get("workload"))
+        deadline = _validate_deadline(kwargs.get("deadline"))
+        metadata = dict(kwargs.get("metadata") or {})
+        if deadline:
+            metadata.setdefault("deadline", deadline)
+
         gateway = self.gateway
         if gateway is None:
             raise NicoSchedulerError(
@@ -260,7 +416,6 @@ class NicoTaskScheduler(TaskScheduler):
 
         # A cron expression is wall-clock time: evaluate it in NICO's own
         # timezone so "0 8-23 * * *" means 08:00–23:00 local, not UTC.
-        metadata = dict(kwargs.get("metadata") or {})
         if kind == "cron" and not metadata.get("timezone"):
             zone = str(getattr(getattr(self._config, "nico", None), "timezone", ""))
             if zone.strip():
@@ -270,65 +425,252 @@ class NicoTaskScheduler(TaskScheduler):
             text,
             kind,
             value,
-            **{**kwargs, "tools": ",".join(tools), "metadata": metadata},
+            **{
+                **kwargs,
+                "tools": ",".join(tools),
+                "metadata": metadata,
+                "priority": priority,
+                "deadline": deadline,
+            },
         )
 
     # -- execution -----------------------------------------------------------
 
     def _execute_task(self, task: ScheduledTask) -> TaskOutcome:
-        """Run one due task inside the autonomy tier."""
-        started_at = _now_iso()
-        self._publish_start(task)
+        """Run one due task inside its priority lane and the autonomy tier.
 
-        gateway = self.gateway
-        if gateway is None:
-            decision = TaskAutonomyDecision(
-                allowed=False,
-                tier="unavailable",
-                max_risk=autonomy_tier(None)[1],
-                reason=(
-                    "No permission gateway is installed, so NICO cannot "
-                    "authorise an unattended run."
-                ),
-            )
-        else:
-            decision = evaluate_task(task, gateway)
+        Admission is decided *before* the claim, so a deferred task keeps its
+        queue position and is retried later instead of being marked failed. The
+        claim then makes execution single-owner: two schedulers over one
+        database cannot both run one occurrence, and a task that is no longer
+        due is not run at all.
+        """
+        workload = self._workload_for(task)
+        admission = self.admission.begin(
+            workload,
+            priority=self._effective_priority(task),
+            memory_gb=self._declared(task, "memory_gb"),
+            disk_gb=self._declared(task, "disk_gb"),
+            cpu_bound=bool((task.metadata or {}).get("cpu_bound", True)),
+            overdue=self._is_overdue(task),
+            reason=f"scheduled task {task.id}",
+        )
+        if not admission.allowed:
+            return self._defer(task, admission)
 
-        self._mark_running(task.id)
-
-        if not decision.allowed:
-            return self._finish_blocked(task, decision, started_at)
-
-        success = False
-        result_text = ""
-        error_text = ""
         try:
-            result_text = self._run_prompt(task)
-            success = True
-        except Exception as exc:  # noqa: BLE001 - a failed run is recorded, not raised
-            error_text = str(exc)
-            logger.error("Task %s failed: %s", task.id, exc)
+            started_at = _utc_iso(self._clock())
+            if not self._store.claim_task(task.id, started_at):
+                return TaskOutcome(
+                    task_id=task.id,
+                    status="skipped",
+                    executed=False,
+                    success=False,
+                    detail="another runner claimed this task, or it is no longer due",
+                    priority=task.priority,
+                )
+            self._publish_start(task)
 
-        finished_at = _now_iso()
-        with self._lock:
-            self._store.log_run(
+            gateway = self.gateway
+            if gateway is None:
+                decision = TaskAutonomyDecision(
+                    allowed=False,
+                    tier="unavailable",
+                    max_risk=autonomy_tier(None)[1],
+                    reason=(
+                        "No permission gateway is installed, so NICO cannot "
+                        "authorise an unattended run."
+                    ),
+                )
+            else:
+                decision = evaluate_task(task, gateway)
+
+            if not decision.allowed:
+                return self._finish_blocked(task, decision, started_at)
+
+            signal = self._register_yield(task)
+            token = activate_signal(signal) if signal is not None else None
+            success = False
+            result_text = ""
+            error_text = ""
+            try:
+                result_text = self._run_prompt(task)
+                success = True
+            except TaskYielded as yielded:
+                return self._yield_task(task, str(yielded), started_at)
+            except Exception as exc:  # noqa: BLE001 - a failed run is recorded
+                error_text = str(exc)
+                logger.error("Task %s failed: %s", task.id, exc)
+            finally:
+                if token is not None:
+                    deactivate_signal(token)
+                if signal is not None:
+                    self.admission.unregister_yield(task.id)
+
+            finished_at = _utc_iso(self._clock())
+            with self._lock:
+                self._store.log_run(
+                    task_id=task.id,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    success=success,
+                    result=result_text,
+                    error=error_text,
+                )
+                advanced = self._advance(task.id, finished_at)
+
+            self._announce(task, success=success, result=result_text, error=error_text)
+            self._publish_end(task, success, result_text, error_text)
+            return TaskOutcome(
                 task_id=task.id,
-                started_at=started_at,
-                finished_at=finished_at,
+                status=(advanced or {}).get("status", "unknown"),
+                executed=True,
                 success=success,
-                result=result_text,
-                error=error_text,
+                detail=error_text or result_text[:500],
+                priority=task.priority,
             )
-            advanced = self._advance(task.id, finished_at)
+        finally:
+            self.admission.end(workload)
 
-        self._announce(task, success=success, result=result_text, error=error_text)
-        self._publish_end(task, success, result_text, error_text)
+    # -- priority lane helpers -----------------------------------------------
+
+    def _workload_for(self, task: ScheduledTask) -> Workload:
+        """Return the workload class the task runs under.
+
+        A task may name its workload (``metadata["workload"]``); otherwise the
+        persisted priority decides. The mapping is why a weekly project task
+        can never share a budget with LeetCode practice.
+        """
+        named = (task.metadata or {}).get("workload")
+        if named:
+            try:
+                return coerce_workload(named)
+            except ValueError:
+                logger.warning(
+                    "Task %s names an unknown workload %r; using its priority",
+                    task.id,
+                    named,
+                )
+        return workload_for_priority(task.priority)
+
+    @staticmethod
+    def _declared(task: ScheduledTask, key: str) -> float:
+        """Return a resource figure the task declared (``memory_gb``/``disk_gb``)."""
+        raw = (task.metadata or {}).get(key)
+        try:
+            return max(0.0, float(raw))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _is_overdue(self, task: ScheduledTask) -> bool:
+        deadline = _parse_deadline(
+            task.deadline or (task.metadata or {}).get("deadline")
+        )
+        if deadline is None:
+            return False
+        return self._clock() > deadline
+
+    def _effective_priority(self, task: ScheduledTask) -> int:
+        """Raise a repeatedly deferred task's priority, never above P2.
+
+        This is the anti-starvation rule: the machine may keep deferring
+        practice work while the user is active, but a task deferred nine times
+        competes with user-requested work rather than losing forever. It can
+        never reach P0 or P1, so urgent work is never displaced.
+        """
+        priority = normalise_priority(task.priority)
+        deferred = _deferral_history(task.metadata or {})
+        steps = deferred // DEFERRALS_PER_PRIORITY_STEP
+        return max(P_INTERACTIVE, priority - steps)
+
+    def _order_key(self, task: ScheduledTask) -> tuple:
+        """Queue order: effective priority, then overdue, then due time."""
+        return (
+            self._effective_priority(task),
+            0 if self._is_overdue(task) else 1,
+            task.next_run or "",
+        )
+
+    def _register_yield(self, task: ScheduledTask) -> Any:
+        """Register a cooperative yield signal where the task supports it."""
+        metadata = task.metadata or {}
+        cooperative = metadata.get("cooperative")
+        if cooperative is False:
+            return None
+        if not cooperative and normalise_priority(task.priority) < P_INTERACTIVE:
+            return None
+        return self.admission.register_yield(task.id, task.priority)
+
+    def _yield_task(
+        self, task: ScheduledTask, reason: str, started_at: str
+    ) -> TaskOutcome:
+        """Reschedule a task that voluntarily gave the machine back.
+
+        Nothing is killed and nothing is lost: the task recorded its own
+        progress before its checkpoint, its status stays ``active`` and it is
+        retried shortly.
+        """
+        now = self._clock()
+        retry = min(MAX_DEFER_SECONDS, max(1.0, self._defer_seconds))
+        with self._lock:
+            row = self._store.get_task(task.id)
+            if row is not None:
+                metadata = dict(row.get("metadata") or {})
+                previous = dict(metadata.get("yielded") or {})
+                metadata["yielded"] = {
+                    "reason": reason,
+                    "at": _utc_iso(now),
+                    "count": int(previous.get("count") or 0) + 1,
+                }
+                row["metadata"] = metadata
+                row["status"] = "active"
+                row["next_run"] = _utc_iso(now + timedelta(seconds=retry))
+                self._store.update_task(row)
+        logger.info("Task %s yielded: %s", task.id, reason)
+        self._publish_end(task, False, "", f"yielded: {reason}")
         return TaskOutcome(
             task_id=task.id,
-            status=(advanced or {}).get("status", "unknown"),
-            executed=True,
-            success=success,
-            detail=error_text or result_text[:500],
+            status="yielded",
+            executed=False,
+            success=False,
+            detail=f"yielded: {reason}",
+            priority=task.priority,
+            deferred_reason=reason,
+        )
+
+    def _defer(self, task: ScheduledTask, decision: AdmissionDecision) -> TaskOutcome:
+        """Keep a task queued because it may not run now, and say why."""
+        now = self._clock()
+        retry = min(
+            MAX_DEFER_SECONDS,
+            max(1.0, float(decision.retry_after_seconds or self._defer_seconds)),
+        )
+        reason = decision.deferred_reason or "resources are not available"
+        with self._lock:
+            row = self._store.get_task(task.id)
+            if row is not None:
+                metadata = dict(row.get("metadata") or {})
+                metadata["deferred"] = {
+                    "reason": reason,
+                    "at": _utc_iso(now),
+                    "count": _deferral_history(metadata) + 1,
+                    "retry_at": _utc_iso(now + timedelta(seconds=retry)),
+                    "workload": decision.workload.value,
+                    "priority": decision.priority,
+                }
+                row["metadata"] = metadata
+                row["status"] = "active"
+                row["next_run"] = _utc_iso(now + timedelta(seconds=retry))
+                self._store.update_task(row)
+        logger.info("Task %s deferred: %s", task.id, reason)
+        return TaskOutcome(
+            task_id=task.id,
+            status="deferred",
+            executed=False,
+            success=False,
+            detail=reason,
+            priority=task.priority,
+            deferred_reason=reason,
         )
 
     def _run_prompt(self, task: ScheduledTask) -> str:
@@ -344,19 +686,22 @@ class NicoTaskScheduler(TaskScheduler):
         if meta.get("operator_id"):
             ask_kwargs["system_prompt"] = meta.get("system_prompt", "")
             ask_kwargs["operator_id"] = meta["operator_id"]
-        result = self._system.ask(task.prompt, **ask_kwargs)
+        # A task that names its model keeps it resident for the duration of the
+        # run: an idle sweep may not evict the model this task is using.
+        reference = getattr(self.lifecycle, "reference", None)
+        if callable(reference):
+            with reference(str(meta.get("model") or ""), purpose="scheduled task"):
+                result = self._system.ask(task.prompt, **ask_kwargs)
+        else:  # pragma: no cover - a lifecycle double without reference()
+            result = self._system.ask(task.prompt, **ask_kwargs)
         # Agents may return structured results; the run log is text.
         if isinstance(result, (dict, list)):
             return json.dumps(result, default=str)
         return "" if result is None else str(result)
 
     def _mark_running(self, task_id: str) -> None:
-        with self._lock:
-            row = self._store.get_task(task_id)
-            if row is None or row.get("status") != "active":
-                return
-            row["status"] = "running"
-            self._store.update_task(row)
+        """Claim a task if it is still due (kept for callers of the old API)."""
+        self._store.claim_task(task_id, _utc_iso(self._clock()))
 
     def _advance(self, task_id: str, finished_at: str) -> Optional[Dict[str, Any]]:
         """Update the task after a run. The caller already holds ``_lock``."""
@@ -371,7 +716,14 @@ class NicoTaskScheduler(TaskScheduler):
         elif row["status"] == "running":
             row["status"] = "active"
         metadata = dict(row.get("metadata") or {})
-        if metadata.pop("autonomy_blocked", None) is not None:
+        # A run that happened is no longer blocked, deferred or yielded. The
+        # history kept in ``resumed_from_defer`` stays, so a restart cannot
+        # erase the deferral count that protects the task from starvation.
+        changed = False
+        for key in ("autonomy_blocked", "deferred", "yielded"):
+            if metadata.pop(key, None) is not None:
+                changed = True
+        if changed:
             row["metadata"] = metadata
         self._store.update_task(row)
         return row
@@ -416,6 +768,7 @@ class NicoTaskScheduler(TaskScheduler):
             executed=False,
             success=False,
             detail=decision.reason,
+            priority=task.priority,
         )
 
     # -- notifications -------------------------------------------------------
@@ -696,23 +1049,37 @@ class NicoTaskScheduler(TaskScheduler):
         *,
         dry_run: bool = False,
         limit: int = DEFAULT_TICK_LIMIT,
+        background: bool = False,
     ) -> List[TaskOutcome]:
-        """Run due tasks once (used by the CLI and external schedulers)."""
+        """Run due tasks once (used by the CLI, the poll loop and timers).
+
+        With ``background`` each admitted task runs in its own worker thread so
+        one slow task cannot delay the next poll cycle (and therefore another
+        task's reminder). The CLI keeps the synchronous form: a one-shot tick
+        returns once the work it started is finished.
+        """
         if limit <= 0:
             raise NicoSchedulerError("A tick limit must be greater than zero.")
+        moment = self._clock()
         if not dry_run:
             # A one-shot tick after a crash must not leave work stranded in the
             # "running" state, where the queue would never pick it up again.
-            self.recover()
+            self.recover(now=moment)
             self.deliver_due()
-            self._run_daily_maintenance(self._clock())
-        now_iso = _utc_iso(self._clock())
+            self._run_daily_maintenance(moment)
+            self._maybe_evict_models(moment)
+        now_iso = _utc_iso(moment)
         with self._lock:
-            due = self._store.get_due_tasks(now_iso)[:limit]
+            rows = self._store.get_due_tasks(now_iso)[:limit]
+        # The store orders by persisted priority; NICO re-orders by *effective*
+        # priority so a task that has been deferred for a long time is not
+        # starved behind fresher work of the same lane.
+        tasks = sorted(
+            (ScheduledTask.from_dict(row) for row in rows), key=self._order_key
+        )
 
         outcomes: List[TaskOutcome] = []
-        for row in due:
-            task = ScheduledTask.from_dict(row)
+        for task in tasks:
             if dry_run:
                 gateway = self.gateway
                 decision = (
@@ -725,18 +1092,107 @@ class NicoTaskScheduler(TaskScheduler):
                         reason="No permission gateway is installed.",
                     )
                 )
+                admission = self.admission.decide(
+                    self._workload_for(task),
+                    priority=self._effective_priority(task),
+                    memory_gb=self._declared(task, "memory_gb"),
+                    disk_gb=self._declared(task, "disk_gb"),
+                    overdue=self._is_overdue(task),
+                )
+                if not admission.allowed:
+                    status = "would-defer"
+                else:
+                    status = "dry-run" if decision.allowed else "blocked"
                 outcomes.append(
                     TaskOutcome(
                         task_id=task.id,
-                        status="dry-run" if decision.allowed else "blocked",
+                        status=status,
                         executed=False,
-                        success=decision.allowed,
-                        detail=decision.reason or "would run",
+                        success=decision.allowed and admission.allowed,
+                        detail=admission.deferred_reason
+                        or decision.reason
+                        or "would run",
+                        priority=task.priority,
+                        deferred_reason=admission.deferred_reason,
                     )
                 )
                 continue
+            if background:
+                outcomes.append(self._spawn(task))
+                continue
             outcomes.append(self._execute_task(task))
         return outcomes
+
+    def _spawn(self, task: ScheduledTask) -> TaskOutcome:
+        """Start one due task in a daemon worker thread (bounded threads)."""
+        with self._lock:
+            alive = {
+                task_id: worker
+                for task_id, worker in self._workers.items()
+                if worker.is_alive()
+            }
+            self._workers = alive
+            if task.id in alive:
+                return TaskOutcome(
+                    task_id=task.id,
+                    status="running",
+                    executed=False,
+                    success=True,
+                    detail="already running in this process",
+                    priority=task.priority,
+                )
+            if len(alive) >= MAX_SCHEDULER_WORKERS:
+                return TaskOutcome(
+                    task_id=task.id,
+                    status="deferred",
+                    executed=False,
+                    success=False,
+                    detail=(
+                        f"{len(alive)} task worker(s) are already running; "
+                        "the next poll cycle will retry"
+                    ),
+                    priority=task.priority,
+                    deferred_reason="scheduler worker limit reached",
+                )
+            worker = threading.Thread(
+                target=self._run_worker,
+                args=(task,),
+                name=f"nico-sched-{task.id[:8]}",
+                daemon=True,
+            )
+            self._workers[task.id] = worker
+            worker.start()
+        return TaskOutcome(
+            task_id=task.id,
+            status="started",
+            executed=False,
+            success=True,
+            detail="started in a worker thread",
+            priority=task.priority,
+        )
+
+    def _run_worker(self, task: ScheduledTask) -> None:
+        try:
+            self._execute_task(task)
+        except Exception:  # noqa: BLE001 - one task must not kill its worker
+            logger.exception("Scheduled task %s crashed its worker", task.id)
+        finally:
+            with self._lock:
+                self._workers.pop(task.id, None)
+
+    def _maybe_evict_models(self, moment: datetime) -> None:
+        """Evict idle models during the poll cycle, not in a timer of its own."""
+        nico = getattr(self._config, "nico", None)
+        idle = float(getattr(nico, "model_idle_seconds", 300.0) or 0.0)
+        interval = max(30.0, idle / 2.0)
+        now = moment.timestamp()
+        if self._last_eviction is not None and (now - self._last_eviction) < interval:
+            return
+        self._last_eviction = now
+        try:
+            self.lifecycle.evict_idle()
+        except Exception:  # noqa: BLE001 - eviction is best effort
+            logger.debug("Idle model eviction failed", exc_info=True)
 
     def _run_daily_maintenance(self, moment: datetime) -> None:
         """Run housekeeping at most once a day, without stopping the loop.
@@ -792,13 +1248,27 @@ class NicoTaskScheduler(TaskScheduler):
         super().start()
 
     def _poll_loop(self) -> None:
-        """Run due tasks and deliver held notifications until stopped."""
+        """Run due tasks and deliver held notifications until stopped.
+
+        Tasks are started in worker threads, so the loop keeps polling while a
+        slow task runs: a long weekly-project task never delays the reminder
+        that is due ten seconds later.
+        """
         while not self._stop_event.is_set():
             try:
-                self.tick()
+                self.tick(background=True)
             except Exception:  # noqa: BLE001 - one bad cycle must not stop it
                 logger.exception("NICO scheduler cycle failed")
             self._stop_event.wait(timeout=self._poll_interval)
+
+    def stop(self) -> None:
+        """Stop polling and give running workers a moment to finish their step."""
+        super().stop()
+        with self._lock:
+            workers = list(self._workers.values())
+            self._workers.clear()
+        for worker in workers:
+            worker.join(timeout=2.0)
 
     def recover(self, now: Optional[datetime] = None) -> List[str]:
         """Return crashed ``running`` tasks to the queue; idempotent."""
@@ -821,11 +1291,35 @@ class NicoTaskScheduler(TaskScheduler):
                 recovered.append(task_id)
         if recovered:
             logger.warning("Recovered %d interrupted task(s)", len(recovered))
+        # Work that was deferred when the server stopped is due again now: a
+        # restart is a fresh capacity decision, and leaving the stored retry
+        # time in place would keep a task asleep for the rest of the window.
+        resumed: List[str] = []
+        with self._lock:
+            rows = [] if self._recovered_deferred else self._store.list_tasks()
+            self._recovered_deferred = True
+            for row in rows:
+                metadata = dict(row.get("metadata") or {})
+                deferred = metadata.get("deferred")
+                if not deferred or row.get("status") != "active":
+                    continue
+                metadata.pop("deferred", None)
+                metadata["resumed_from_defer"] = {
+                    "at": moment,
+                    "reason": str(deferred.get("reason") or ""),
+                    "count": int(deferred.get("count") or 0),
+                }
+                row["metadata"] = metadata
+                row["next_run"] = moment
+                self._store.update_task(row)
+                resumed.append(row["id"])
+        if resumed:
+            logger.info("Resumed %d deferred task(s) after a restart", len(resumed))
         with self._lock:
             stranded = self._store.recover_inflight_notifications(moment, stale_before)
         if stranded:
             logger.warning("Returned %d interrupted send(s) to retry", stranded)
-        return recovered
+        return recovered + resumed
 
     # -- reporting -----------------------------------------------------------
 
@@ -856,7 +1350,31 @@ class NicoTaskScheduler(TaskScheduler):
         counts: Dict[str, int] = {}
         for row in tasks:
             counts[row["status"]] = counts.get(row["status"], 0) + 1
-        return {
+        by_priority = self._store.count_by_priority()
+        priority_totals = {
+            str(priority): sum(
+                statuses.get(str(priority), 0) for statuses in by_priority.values()
+            )
+            for priority in range(6)
+        }
+        deferred_tasks = []
+        for row in tasks:
+            metadata = row.get("metadata") or {}
+            deferred = metadata.get("deferred") or {}
+            if not deferred:
+                continue
+            deferred_tasks.append(
+                {
+                    "task_id": row["id"],
+                    "prompt": str(row["prompt"])[:200],
+                    "priority": int(row.get("priority", DEFAULT_TASK_PRIORITY)),
+                    "reason": str(deferred.get("reason") or ""),
+                    "retry_at": str(deferred.get("retry_at") or ""),
+                    "deferrals": int(deferred.get("count") or 0),
+                }
+            )
+        admission = self.admission.diagnostics()
+        report: Dict[str, Any] = {
             "gateway_installed": gateway is not None,
             "tier": tier,
             "auto_approve_max_risk": ceiling.label,
@@ -866,15 +1384,35 @@ class NicoTaskScheduler(TaskScheduler):
                 "active_now": window.is_quiet(self._clock()),
             },
             "tasks": counts,
+            "task_priorities": priority_totals,
+            "priority_labels": {
+                str(key): value for key, value in PRIORITY_LABELS.items()
+            },
+            "deferred_tasks": deferred_tasks,
             "blocked_tasks": blocked,
             "pending_notifications": len(pending),
             "recent_notifications": len(history),
+            "resources": admission["resources"],
+            "admission": {
+                "enabled": admission["enabled"],
+                "level": admission["level"],
+                "conversation_active": admission["conversation_active"],
+                "active": admission["active"],
+                "deferred": admission["deferred"],
+                "failures": admission["failures"],
+            },
             "delivery": {
                 "notifier": self._notifier_description(),
                 "statuses": delivery_counts,
                 "last_error": last_error,
             },
         }
+        if self._lifecycle is not None:
+            try:
+                report["models"] = self._lifecycle.diagnostics()
+            except Exception:  # noqa: BLE001 - diagnostics never fail the report
+                report["models"] = {"error": "model lifecycle diagnostics unavailable"}
+        return report
 
     def _notifier_description(self) -> Dict[str, Any]:
         describe = getattr(self._notifier, "describe", None)

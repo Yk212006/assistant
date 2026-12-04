@@ -82,6 +82,26 @@ def health(ctx: click.Context, as_json: bool, no_network: bool) -> None:
         ctx.exit(1)
 
 
+@click.command("resources")
+@click.option("--json", "as_json", is_flag=True, help="Emit machine-readable JSON.")
+@click.option(
+    "--tasks/--no-tasks",
+    "tasks",
+    default=True,
+    show_default=True,
+    help="Include the scheduled task queues.",
+)
+def resources(as_json: bool, tasks: bool) -> None:
+    """Show resource pressure, admission decisions and model residency."""
+    from openjarvis.nico.diagnostics import render, resource_diagnostics
+
+    report = resource_diagnostics(_active_config(), include_tasks=tasks)
+    if as_json:
+        click.echo(json.dumps(report, indent=2))
+        return
+    click.echo(render(report))
+
+
 @click.command("about")
 @click.option("--json", "as_json", is_flag=True, help="Emit machine-readable JSON.")
 def about(as_json: bool) -> None:

@@ -1975,6 +1975,50 @@ class NicoConfig:
     resource_ram_critical_percent: float = 95.0
     resource_cpu_warn_percent: float = 90.0
     resource_disk_warn_percent: float = 92.0
+    # Critical thresholds are separate from the warning ones: a warning defers
+    # optional background work, a critical reading only admits the user.
+    resource_cpu_critical_percent: float = 98.0
+    resource_disk_critical_percent: float = 97.0
+    # Hysteresis: a resource must fall this far below a threshold to count as
+    # recovered, and a critical reading must persist this many samples. Together
+    # they stop a value on the threshold from deferring and resuming work on
+    # every sample.
+    resource_recovery_margin_percent: float = 5.0
+    resource_sustained_samples: int = 3
+    # One real sample per interval; callers in between read the cached reading.
+    resource_sample_seconds: float = 30.0
+    # Free disk kept untouched beyond an estimate that already includes its own
+    # overhead (SQLite snapshot, ZIP, base64 container).
+    resource_disk_safety_margin_gb: float = 1.0
+    # Resource-aware admission control. One budget per workload instead of one
+    # global concurrency limit, so a notification is never blocked by a browser
+    # session and a model load never starves a conversation.
+    admission_enabled: bool = True
+    admission_task_defer_seconds: float = 60.0
+    admission_max_concurrent_conversation: int = 4
+    admission_reserved_conversation: int = 4
+    admission_max_concurrent_voice: int = 2
+    admission_reserved_voice: int = 2
+    admission_max_concurrent_alert: int = 4
+    admission_reserved_alert: int = 4
+    admission_max_concurrent_interactive: int = 2
+    admission_reserved_interactive: int = 1
+    admission_max_concurrent_browser: int = 1
+    admission_max_concurrent_background: int = 2
+    admission_max_concurrent_scheduled: int = 1
+    admission_max_concurrent_backup: int = 1
+    admission_max_concurrent_project: int = 1
+    admission_max_concurrent_leetcode: int = 1
+    admission_max_concurrent_model_load: int = 1
+    admission_max_concurrent_model_inference: int = 2
+    admission_reserved_model_inference: int = 1
+    # Local model lifecycle. One resident model on a 16 GB CPU-only host; idle
+    # models are released after the idle window so a browser session or the
+    # next morning's work is not competing with a model nobody is using.
+    model_residency_limit: int = 1
+    model_idle_seconds: float = 300.0
+    model_keep_alive_seconds: int = 300
+    model_idle_eviction_enabled: bool = True
     # Memory owner identity. Scopes personal memories as ``user:<id>`` so the
     # CLI, server and agents all read the same memories.
     user_id: str = "local-user"

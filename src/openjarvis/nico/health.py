@@ -256,8 +256,50 @@ def run_health_checks(
 
     report.checks.append(_check_speech(config))
     report.checks.append(_check_notifications(config, facts=facts))
+    report.checks.append(_check_resources(config))
     report.checks.append(_check_hardware(config))
     return report
+
+
+def _check_resources(config: Any) -> HealthCheck:
+    """Report machine pressure and the admission level, without failing health.
+
+    A busy machine is not a broken installation: this is a warning that
+    explains why background work may be waiting. The reading comes from the
+    shared governor, so it costs no extra sample.
+    """
+    try:
+        from openjarvis.nico.admission import get_admission_controller
+
+        summary = get_admission_controller(config).governor.summary()
+    except Exception as exc:  # noqa: BLE001 - a diagnostic must not crash health
+        return HealthCheck(
+            "resources",
+            SKIPPED,
+            f"Resource sampling unavailable: {type(exc).__name__}",
+            required=False,
+        )
+    level = str(summary.get("level") or "ok")
+    detail = (
+        f"CPU {summary.get('cpu_percent', 0):.0f}%, "
+        f"RAM {summary.get('ram_percent', 0):.0f}% "
+        f"({summary.get('ram_available_mb', 0) / 1024:.1f} GB available), "
+        f"disk {summary.get('disk_percent', 0):.0f}% "
+        f"({summary.get('disk_free_gb', 0):.1f} GB free); admission {level}"
+    )
+    if summary.get("gpu_memory") == "shared":
+        detail += "; integrated GPU shares system RAM (no dedicated VRAM)"
+    if summary.get("vram_dedicated"):
+        detail += f"; dedicated VRAM {summary.get('vram_total_mb', 0):.0f} MB"
+    reasons = summary.get("reasons") or []
+    if reasons:
+        detail += " (" + "; ".join(str(item) for item in reasons) + ")"
+    return HealthCheck(
+        "resources",
+        OK if level == "ok" else WARN,
+        detail,
+        required=False,
+    )
 
 
 def _check_audit_retention(config: Any) -> HealthCheck:

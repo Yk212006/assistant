@@ -70,8 +70,18 @@ def backup_create(
         )
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         destination = str(base / f"nico-{stamp}.nico-backup")
+    from openjarvis.nico.admission import P_INTERACTIVE
+
     try:
-        report = create_backup(destination, passphrase=passphrase, config=config)
+        # A backup the user typed is interactive work (P2): it is admitted
+        # ahead of routine scheduled work, but it still never displaces an
+        # active conversation.
+        report = create_backup(
+            destination,
+            passphrase=passphrase,
+            config=config,
+            admission_priority=P_INTERACTIVE,
+        )
     except NicoBackupError as exc:
         raise click.ClickException(str(exc)) from exc
 

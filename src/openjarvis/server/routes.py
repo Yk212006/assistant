@@ -1001,6 +1001,30 @@ def _get_agent_model_lock(agent: Any) -> threading.Lock:
         return lock
 
 
+def _nico_model_reference(config, model_id: str):
+    """Guard a resident local model against eviction while a request runs.
+
+    One context manager, no engine call: it counts the request only when the
+    model is already resident, which is exactly the guarantee the model
+    lifecycle manager needs. It is a no-op for plain OpenJarvis and for any
+    failure to build the manager, so a diagnostics-side fault can never break
+    a reply.
+    """
+    from contextlib import nullcontext
+
+    if config is None or not model_id:
+        return nullcontext()
+    try:
+        from openjarvis.nico.model_lifecycle import get_model_lifecycle
+        from openjarvis.nico.profile import nico_active
+
+        if not nico_active(config):
+            return nullcontext()
+        return get_model_lifecycle(config).reference(model_id, purpose="chat")
+    except Exception:  # noqa: BLE001 - lifecycle bookkeeping must not break chat
+        return nullcontext()
+
+
 def _handle_agent(
     agent,
     model: str,
@@ -1035,20 +1059,38 @@ def _handle_agent(
     # Locked for the full override-run-restore cycle (#759): only the
     # override/restore lines racing wouldn't be enough, since agent.run()
     # itself reads self._model throughout the call.
-    with _get_agent_model_lock(agent):
-        original_model = agent._model
-        if model:
-            agent._model = model
-        try:
-            if trace_store is not None:
-                from openjarvis.traces.collector import TraceCollector
+    #
+    # The run is also marked as an active conversation for NICO's admission
+    # control: while it lasts, background work is deferred and cooperative
+    # tasks are asked to yield. That is the guarantee behind "the user is never
+    # queued behind background work". It is a no-op for plain OpenJarvis.
+    from openjarvis.nico.admission import conversation_scope
 
-                collector = TraceCollector(agent, store=trace_store, bus=bus)
-                result = collector.run(input_text, context=ctx)
-            else:
-                result = agent.run(input_text, context=ctx)
-        finally:
-            agent._model = original_model
+    try:
+        from openjarvis.core.config import load_config
+
+        nico_config = load_config()
+    except Exception:  # noqa: BLE001 - a config fault must not block a reply
+        nico_config = None
+
+    with conversation_scope(nico_config):
+        with _get_agent_model_lock(agent):
+            original_model = agent._model
+            if model:
+                agent._model = model
+            try:
+                with _nico_model_reference(
+                    nico_config, model or getattr(agent, "_model", "")
+                ):
+                    if trace_store is not None:
+                        from openjarvis.traces.collector import TraceCollector
+
+                        collector = TraceCollector(agent, store=trace_store, bus=bus)
+                        result = collector.run(input_text, context=ctx)
+                    else:
+                        result = agent.run(input_text, context=ctx)
+            finally:
+                agent._model = original_model
 
     usage = UsageInfo(
         prompt_tokens=result.metadata.get("prompt_tokens", 0),

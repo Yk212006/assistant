@@ -25,6 +25,45 @@ class _BrowserSession:
         self._browser = None
         self._page = None
         self._guard: BrowserGuard | None = None
+        self._admission: Any = None
+
+    def _admit_browser(self) -> None:
+        """Take the browser workload slot before Chromium is launched.
+
+        Browser automation is a 1.5 GB process on a 16 GB host, so it is
+        admitted as its own workload: it never starts while the user is talking
+        and it never runs two sessions at once. A refusal is explicit and no
+        browser process is started. Admission is best effort here -- a machine
+        where the controller cannot be built (no config yet) keeps the previous
+        behaviour instead of losing browser automation.
+        """
+        try:
+            from openjarvis.core.config import load_config
+            from openjarvis.nico.admission import (
+                Workload,
+                get_admission_controller,
+            )
+            from openjarvis.nico.profile import nico_active
+
+            config = load_config()
+            # Admission control is NICO's scheduler policy. Plain OpenJarvis
+            # keeps its previous behaviour: the foundation has no NICO budgets
+            # to respect.
+            if not nico_active(config):
+                return
+            controller = get_admission_controller(config)
+            decision = controller.begin(
+                Workload.BROWSER, memory_gb=1.5, reason="browser automation"
+            )
+        except Exception:  # noqa: BLE001 - admission must not break the tool
+            return
+        if not decision.allowed:
+            raise NicoBrowserError(
+                "Browser automation deferred: "
+                + (decision.deferred_reason or "the machine is busy")
+                + ". No browser process was started; retry when it is free."
+            )
+        self._admission = controller
 
     def _ensure_browser(self) -> None:
         if self._page is not None:
@@ -35,6 +74,7 @@ class _BrowserSession:
             raise ImportError(
                 "playwright not installed. Install with: uv sync --extra browser"
             )
+        self._admit_browser()
         self._playwright = sync_playwright().start()
         self._browser = self._playwright.chromium.launch(headless=True)
         # The browser accepts download events so an approved tool can save one,
@@ -65,6 +105,9 @@ class _BrowserSession:
         if self._playwright:
             self._playwright.stop()
         self._playwright = self._browser = self._page = self._guard = None
+        if self._admission is not None:
+            self._admission.end("browser")
+            self._admission = None
 
 
 _session = _BrowserSession()

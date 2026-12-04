@@ -20,9 +20,19 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
     last_run        TEXT,
     agent           TEXT    NOT NULL DEFAULT 'simple',
     tools           TEXT    NOT NULL DEFAULT '',
-    metadata        TEXT    NOT NULL DEFAULT '{}'
+    metadata        TEXT    NOT NULL DEFAULT '{}',
+    priority        INTEGER NOT NULL DEFAULT 3,
+    deadline        TEXT
 );
 """
+
+#: Task columns added after the first release. Existing databases are
+#: migrated in place with ``ALTER TABLE ... ADD COLUMN``; every addition
+#: carries a DEFAULT so SQLite can add it to a non-empty table.
+_TASK_COLUMNS: Dict[str, str] = {
+    "priority": "INTEGER NOT NULL DEFAULT 3",
+    "deadline": "TEXT",
+}
 
 _CREATE_LOGS_TABLE = """\
 CREATE TABLE IF NOT EXISTS task_run_logs (
@@ -144,8 +154,8 @@ _CLAIMABLE_NOTIFICATION_STATUSES = ("pending", "retrying", "pending_approval")
 _INSERT_TASK = """\
 INSERT OR REPLACE INTO scheduled_tasks
     (id, prompt, schedule_type, schedule_value, context_mode,
-     status, next_run, last_run, agent, tools, metadata)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     status, next_run, last_run, agent, tools, metadata, priority, deadline)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 _INSERT_LOG = """\
@@ -153,6 +163,14 @@ INSERT INTO task_run_logs
     (task_id, started_at, finished_at, success, result, error)
 VALUES (?, ?, ?, ?, ?, ?)
 """
+
+
+def _task_priority(task: Dict[str, Any]) -> int:
+    """Return a storable priority for *task*, defaulting to routine work."""
+    try:
+        return int(task.get("priority", 3))
+    except (TypeError, ValueError):
+        return 3
 
 
 class SchedulerStore:
@@ -172,6 +190,7 @@ class SchedulerStore:
         self._conn.execute(_DEDUPE_AUTH_EVENTS)
         self._conn.execute(_CREATE_AUTH_EVENTS_INDEX)
         self._migrate_notifications()
+        self._migrate_tasks()
         self._conn.commit()
 
     # -- Task CRUD -----------------------------------------------------------
@@ -192,6 +211,8 @@ class SchedulerStore:
                 task.get("agent", "simple"),
                 task.get("tools", ""),
                 json.dumps(task.get("metadata", {})),
+                _task_priority(task),
+                task.get("deadline"),
             ),
         )
         self._conn.commit()
@@ -216,13 +237,55 @@ class SchedulerStore:
         return [self._row_to_dict(r) for r in rows]
 
     def get_due_tasks(self, now_iso: str) -> List[Dict[str, Any]]:
-        """Return active tasks whose ``next_run`` is at or before *now_iso*."""
+        """Return due tasks, highest priority first, overdue before on-time.
+
+        Ordering is (priority, has-deadline, deadline, next_run). A priority
+        lane therefore always runs to completion before a lower one starts,
+        and within a lane a task that missed its deadline is picked first. The
+        caller still decides admission and fairness; this is only the queue
+        order, so a database written by an older build behaves identically
+        once ``priority`` defaults to 3 for every row.
+        """
         rows = self._conn.execute(
             "SELECT * FROM scheduled_tasks WHERE status = 'active' "
-            "AND next_run IS NOT NULL AND next_run <= ?",
+            "AND next_run IS NOT NULL AND next_run <= ? "
+            "ORDER BY priority ASC, "
+            "CASE WHEN deadline IS NULL THEN 1 ELSE 0 END ASC, "
+            "deadline ASC, next_run ASC",
             (now_iso,),
         ).fetchall()
         return [self._row_to_dict(r) for r in rows]
+
+    def claim_task(self, task_id: str, now_iso: str) -> bool:
+        """Atomically claim a due task for execution.
+
+        Two runners over the same database (a restarted server beside a timer,
+        two overlapping ticks) can both observe the same due row. Only the
+        caller whose conditional UPDATE matches may execute it, so a task is
+        never run twice for one occurrence. ``last_run`` is stamped here as
+        well: a crash after the claim is recovered by ``recover`` rather than
+        by running the same occurrence again.
+        """
+        cursor = self._conn.execute(
+            "UPDATE scheduled_tasks SET status = 'running', last_run = ? "
+            "WHERE id = ? AND status = 'active' "
+            "AND next_run IS NOT NULL AND next_run <= ?",
+            (now_iso, str(task_id), now_iso),
+        )
+        self._conn.commit()
+        return (cursor.rowcount or 0) == 1
+
+    def count_by_priority(self) -> Dict[str, Dict[str, int]]:
+        """Return ``{status: {priority: count}}`` for diagnostics."""
+        rows = self._conn.execute(
+            "SELECT status, priority, COUNT(*) AS total FROM scheduled_tasks "
+            "GROUP BY status, priority"
+        ).fetchall()
+        counts: Dict[str, Dict[str, int]] = {}
+        for row in rows:
+            status = str(row["status"])
+            counts.setdefault(status, {})[str(int(row["priority"]))] = int(row["total"])
+        return counts
 
     def update_task(self, task: Dict[str, Any]) -> None:
         """Update an existing task (same as save_task — uses INSERT OR REPLACE)."""
@@ -619,6 +682,21 @@ class SchedulerStore:
         self._conn.close()
 
     # -- Migration and helpers -----------------------------------------------
+
+    def _migrate_tasks(self) -> None:
+        """Add the priority and deadline columns to an existing database."""
+        present = {
+            str(row["name"])
+            for row in self._conn.execute(
+                "PRAGMA table_info(scheduled_tasks)"
+            ).fetchall()
+        }
+        for name, definition in _TASK_COLUMNS.items():
+            if name in present:
+                continue
+            self._conn.execute(
+                f"ALTER TABLE scheduled_tasks ADD COLUMN {name} {definition}"
+            )
 
     def _migrate_notifications(self) -> None:
         """Add the delivery-tracking columns to an existing database."""

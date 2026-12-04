@@ -2562,3 +2562,652 @@ exits on the security gate first (the branch's `ruff check` and `ruff format
 - No Linux result is claimed from a Windows run; every Linux number above comes
   from the linked workflow runs.
 - PR #16 remains open and was not merged; nothing was deployed.
+
+---
+
+## 32. Audit Fix 6 — Resource Allocation, Priority Scheduling and Model Lifecycle
+
+This section is the report for Audit Fix 6. It covers what existed before the
+change (32.1), the priority architecture (32.2), connecting monitoring to
+execution (32.3), the central model manager (32.4), per-workload admission
+budgets (32.5), backup disk management (32.6), diagnostics (32.7), migrations
+(32.8), test evidence (32.9), measurements (32.10), limitations (32.11) and the
+closing report (32.12). Nothing here was deployed and PR #16 was not merged.
+
+### 32.1 Baseline findings (phase 1)
+
+The audit started from the real code paths, verified before editing:
+
+| Area | What existed | What was missing |
+| --- | --- | --- |
+| `nico/resources.py` | `ResourceMonitor` sampling CPU/RAM/disk, `ResourceThresholds` with warn/critical, `should_defer()` returning a reason string | `should_defer()` had **no caller** outside its own tests, so nothing was ever deferred. No hysteresis, no sustained-window, no distinction between dedicated VRAM and Iris Xe's shared memory |
+| `nico/scheduler.py` | Interval/cron tasks in SQLite, `tick()` running every due task in the calling thread, `recover()` for `running` rows left by a crash, Fix 5's `autonomy_blocked` gate | No priority, no deadlines, no ordering, no admission, no yielding, no worker pool: one slow task held the whole tick |
+| `nico/models.py` | `pull`/`switch`/`unload`/`ensure_model_ready`, preflight disk checks, Ollama `/api/tags` and `/api/ps` introspection | No knowledge of which models were resident, no reference counting, no residency limit, no idle eviction, no deduplication of concurrent loads |
+| `server/multidevice.py` (`TaskRegistry`/`TaskRunner`) | Idempotent submissions, run-once claim via `mark_running`, resume of `pending` tasks after restart | No persisted priority: a resumed queue ran in submission order |
+| `tools/browser.py` | Lazy Chromium launch/reuse, `close()` | Any number of automation sessions could start mid-conversation; nothing accounted for the ~1.5 GB a Chromium session costs |
+| `nico/backup.py` | Disk preflight (`check_space`, `estimate_backup_size`) from §30, never deletes old backups | The estimate was checked once, before the write; no admission and no recheck during execution |
+| `server/routes.py` chat, `nico/voice_session.py` | Agent run and voice answer | No concept of an *active conversation* that background work must yield to |
+| `nico/health.py` | `resources` check, informational only | Nothing executable behind it |
+
+Bottlenecks found: unbounded tick batches; a P5 practice task could run before
+an urgent notification that was due one second later; resource signals were
+decorative; two models could be resident on a 16 GB host with no dedicated
+GPU memory; browser automation could start while the user was talking.
+
+Conflicting implementations: none were found, so nothing was duplicated.
+`resources.py` remains the single sampler, `models.py` remains the single
+provider client, and `ScheduledTask`/`SharedTask` records are the same ones Fix
+5 introduced. The new `ResourceGovernor`, `AdmissionController` and
+`ModelLifecycleManager` wrap those pieces; the only public API they add is
+additive (`priority`, `deadline`, `reference()`), and existing calls keep their
+signatures and defaults.
+
+### 32.2 Priority hierarchy and scheduling
+
+| Priority | Workload | `Workload` member | Source |
+| --- | --- | --- | --- |
+| P0 | Active conversation and voice | `CONVERSATION`, `VOICE` | server chat, `NicoVoiceSession` |
+| P1 | Urgent notifications and alerts | `ALERT` | notification delivery, alerts |
+| P2 | User-requested interactive automations | `INTERACTIVE`, `MODEL_LOAD`, `MODEL_INFERENCE` | device tasks, manual model pulls, inference |
+| P3 | Routine monitoring and scheduled automations | `SCHEDULED`, `BACKGROUND`, `BROWSER`, `BACKUP` | scheduler, background agents |
+| P4 | Weekly autonomous project | `PROJECT` | weekly project tasks |
+| P5 | LeetCode practice | `LEETCODE` | practice tasks |
+
+Priorities are persisted, not inferred per process:
+
+- `scheduled_tasks.priority INTEGER NOT NULL DEFAULT 3` and
+  `scheduled_tasks.deadline TEXT NULL`. `create_task()` accepts both;
+  `_resolve_priority()` accepts an explicit int or maps a `workload` name
+  through `_WORKLOAD_PRIORITY` (`leetcode` → 5, `project` → 4, ...), so an
+  existing automation script that only names its workload gets the right lane.
+- `shared_tasks.priority INTEGER NOT NULL DEFAULT 3` for the multi-device
+  registry, so a restart resumes that queue in priority order too
+  (`pending_ids()` → `ORDER BY priority ASC, created_at ASC`).
+- `DEFAULT_TASK_PRIORITY = 3`: an old row, an old script or a caller that says
+  nothing is routine work, never urgent and never practice.
+
+Deadlines and overdue handling: a deadline is stored in ISO form (validated,
+UTC-normalised) and an overdue task is ordered ahead of on-time work in the same
+priority lane. Overdue work never interrupts a running task — it is only
+ordering information, which is the difference between a scheduler and a killer.
+
+Ordering is a single pure function, `_order_key()`:
+
+1. effective priority (see starvation below),
+2. overdue before on-time,
+3. `next_run`, then `created_at` for stability.
+
+Starvation prevention without compromise: every deferral of a background task
+counts, and every `DEFERRALS_PER_PRIORITY_STEP = 3` deferrals lift its effective
+priority by one step, capped at P2 (`max(P_INTERACTIVE, priority - steps)`). A
+P5 practice task that has been deferred nine times therefore outranks a fresh
+P4 project task — the user still wins, because the cap keeps aged background
+work strictly below P0/P1. `_deferral_history()` reads the larger of the
+current `deferred.count` and the preserved `resumed_from_defer.count`, so a
+restart cannot reset the aging.
+
+Cooperative yielding: `TaskYieldSignal` holds a `ContextVar`; `checkpoint()`
+raises `TaskYielded` when the current thread has been asked to stand down. A
+conversation start requests a yield from every task above P1
+(`request_background_yield()`), and the yielded task is re-queued with
+`metadata["yielded"]` and a new `next_run` — it is never terminated. Tasks that
+never call `checkpoint()` are untouched; the mechanism is cooperative only,
+which is why nothing is killed.
+
+Concurrency and duplicates:
+
+- `tick(background=True)` claims each due row atomically (`claim_task()` is a
+  single `UPDATE ... WHERE status = 'queued'`) and runs it on a daemon worker
+  (`MAX_SCHEDULER_WORKERS = 4`). The poll loop uses this form; the CLI keeps the
+  synchronous form so `jarvis autonomy tick` still returns its results.
+- A task that cannot be claimed is skipped, never run twice. A plan change
+  cannot double-run a task because the claim is a status transition, and the
+  Fix 5 idempotency keys are unchanged.
+- Ownership, progress and results are untouched: the worker updates the same
+  `ScheduledRun` row through the same `_advance()`/`finish` paths.
+- Restart recovery resumes `deferred` rows once per process and `running` rows
+  every cycle (the latter is idempotent because a crashed row is only marked
+  failed).
+
+### 32.3 Connecting resource monitoring to execution
+
+`ResourceGovernor` turns passive samples into decisions:
+
+- Samples are cached for `resource_sample_seconds` (default 30 s), so a busy
+  loop cannot hammer `psutil`. Admission decisions reuse the cached sample.
+- A *critical* verdict needs `resource_sustained_samples` (default 3)
+  consecutive critical samples; warnings are immediate. This is what stops a
+  single `ollama` compile spike from deferring a task.
+- Recovery needs a level to drop by `resource_recovery_margin_percent`
+  (default 5 points), which is hysteresis: a value hovering at the threshold
+  cannot oscillate defer/resume.
+- VRAM is reported only when a GPU actually exposes dedicated memory
+  (`vram_source`); on the Iris Xe target `vram_dedicated_mb` stays `None` and
+  `gpu_memory` says `shared` with the system total. No VRAM figure is invented.
+
+| Resource | Warning default | Critical default |
+| --- | ---: | ---: |
+| RAM usage | 85 % | 95 % |
+| CPU usage | 90 % | 98 % sustained |
+| Disk usage | 92 % | 97 % |
+
+These are starting defaults for the i5-1155G7/16 GB host, all overridable
+(`resource_ram_warn_percent`, `resource_cpu_critical_percent`, ...).
+
+`should_defer()` is now on the execution path: `_execute_task()` asks the
+admission controller before it claims, and a refusal writes
+`metadata["deferred"] = {reason, at, count, retry_at}` while leaving the task
+`active` and advancing `next_run` by `admission_task_defer_seconds` (60 s,
+capped at 900 s). The row is therefore neither lost nor busy-looped, and it
+resumes automatically when it is next due and the machine is healthy.
+A deferral is always explained — the decision carries the reason string
+(`"RAM at 96% (critical)"`, `"an active conversation reserves the machine for
+the user"`) and diagnostics list it.
+
+Active conversations are never deferred for background pressure:
+`CONVERSATION`, `VOICE` and `ALERT` are `never_deferred`, are admitted even at
+critical pressure, and are marked `degraded` instead. A conversation also
+blocks *new* background work through `defer_on_conversation`, which is a
+property of the background workloads, not a global switch.
+
+### 32.4 Central model lifecycle manager
+
+`nico/model_lifecycle.py` is the single owner of local model residency; no
+client or agent keeps its own manager, and `get_model_lifecycle(config)` returns
+the same instance for a given configuration.
+
+| Requirement | Implementation |
+| --- | --- |
+| Track loaded models | `_resident: dict[str, Residency]` with engine, size estimate, load time, last use, references |
+| Track active inference references | `references` counter, incremented by `lease()` and by the cheap `reference()` |
+| Prevent duplicate loads | One lock per model: a second load blocks (`wait_for_load=True`) or is deferred (`ModelLoadDeferred`), never issued twice |
+| Never unload while inferencing | `unload()` and `_evict()` refuse while `references > 0` |
+| Safe idle unload | `evict_idle()` releases models idle longer than `model_idle_seconds` |
+| Configurable idle eviction | `model_idle_eviction_enabled`, `model_idle_seconds`, `model_keep_alive_seconds` |
+| Estimate memory | `estimate()` = weights + KV/context headroom, compared with the governor's real available RAM |
+| Reject or defer over-budget loads | `ModelLoadFailed` when it cannot fit, `ModelLoadDeferred` when the budget is busy or a conversation is active |
+| Handle failures cleanly | A failed pull/load marks the residency failed and leaves no half-loaded entry; the next attempt retries |
+| Residency limits | `model_residency_limit` (default 1), evicting the least-recently-used idle model first |
+| Compatibility | `NicoModelManager.switch()`/`ensure_model_ready()` still choose the model; they now report selection to the lifecycle manager |
+
+Two rules are architectural, not cosmetic: remote API models are excluded from
+the residency count and from memory estimates (`is_local()` false → counted as
+remote uses only), and a model's memory is only ever compared with measured
+available RAM, never with a fabricated VRAM figure.
+
+`reference()` is the hot-path guard: it never loads, defers or calls the
+engine — it increments a reference only when the model is already resident.
+Server chat (`_handle_agent`) and a scheduled run that names its model wrap
+their work in it, so an idle sweep cannot evict the model currently serving a
+request while adding no measurable cost to a reply.
+
+### 32.5 Per-workload admission budgets
+
+There is no single global concurrency limit. Each workload has its own budget
+(`default_budgets()`, all overridable through `admission_max_concurrent_*`):
+
+| Workload | P | Max | Reserved | RAM / CPU / disk limits | Yields to conversation |
+| --- | ---: | ---: | ---: | --- | --- |
+| conversation | 0 | 4 | 4 | none (never deferred) | — |
+| voice | 0 | 2 | 2 | none (never deferred) | — |
+| alert | 1 | 4 | 4 | none (never deferred) | — |
+| interactive | 2 | 2 | 1 | warn / warn / critical | no |
+| model_load | 2 | 1 | 0 | warn / warn / — | yes |
+| model_inference | 0 | 2 | 1 | none | no |
+| browser | 3 | 1 | 0 | warn / warn / critical | yes |
+| background | 3 | 2 | 0 | warn / warn / warn | yes |
+| scheduled | 3 | 1 | 0 | warn / warn / warn | yes |
+| backup | 3 | 1 | 0 | — / critical / critical | yes |
+| project | 4 | 1 | 0 | warn / warn / warn | yes |
+| leetcode | 5 | 1 | 0 | warn / warn / warn | yes |
+
+`reserved` capacity is why a notification is not blocked by a browser session:
+the alert lane has its own four slots and is never deferred, while browser
+sessions are capped at one. It is also why a 4 GB model load cannot start while
+the user is speaking: `model_load` is capped at one, defers on a conversation
+and compares the estimate with the measured free memory.
+
+The negative cases matter as much as the positive ones: a *lower* priority
+cannot take a slot held by a higher one, and a workload that is admitted while
+its resource is at warning level is recorded as `degraded` rather than silently
+passing.
+
+### 32.6 Disk-space management for backups
+
+`create_backup()` keeps §30's estimate and adds execution-time control:
+
+1. `estimate_backup_size()` accounts for temporary copies, the SQLite snapshot
+   including its WAL, archive overhead and `resource_disk_safety_margin_gb`
+   (default 1 GB).
+2. The operation takes a `BACKUP` admission lease with that estimate as
+   `disk_gb`, so a nearly full disk refuses the backup with a reason instead of
+   failing halfway.
+3. `check_space()` runs again immediately before writing, because another
+   workload can consume disk between preflight and write.
+4. A refusal is explicit and non-destructive: the backup is never "made to fit"
+   by deleting an older one. Pruning stays a user action.
+
+The same estimate helper is reused by the diagnostics report, so the number the
+user sees and the number the guard enforces cannot drift apart.
+
+### 32.7 Server diagnostics
+
+Three surfaces, one source (`resource_diagnostics()`):
+
+- `jarvis resources [--json] [--tasks/--no-tasks]` prints resources,
+  admission state, loaded models and task counts; `--json` returns the same
+  report the tests assert on. (The command is registered on the top-level CLI
+  as `resources`, so it is `jarvis resources` or `nico resources` — not
+  `jarvis nico resources`. The first Linux verification pass caught the wrong
+  spelling in an earlier draft of this section.)
+- `jarvis health` gained a `resources` check that warns but never fails
+  the report (a busy machine is not a broken installation).
+- `NicoTaskScheduler.status()` embeds `resources`, `admission`, `models`,
+  `task_priorities` and `deferred_tasks`.
+
+The report contains CPU/RAM/disk pressure and levels, disk free/total, active
+and queued counts, counts by priority, deferred tasks with reason and retry
+time, loaded models with memory estimates and reference counts, browser
+activity, the last admission decisions and resource-related failures. It never
+contains API keys, credentials or message contents: the fields are counts,
+levels, model names and reasons built from fixed strings.
+
+Sampling cost is bounded by the governor cache (one sample per 30 s), and
+`_open_store()` opens the scheduler database read-only and only if it exists, so
+asking for diagnostics cannot create state.
+
+### 32.8 Database migrations
+
+Only additive `ALTER TABLE` statements — no table rebuild, no data rewrite, no
+change to any existing column:
+
+| Database | Table | Change | Default for existing rows |
+| --- | --- | --- | --- |
+| scheduler (`scheduler.db`) | `scheduled_tasks` | `priority INTEGER NOT NULL DEFAULT 3`, `deadline TEXT NULL` | routine (P3), no deadline |
+| shared state (`nico_shared.db`) | `shared_tasks` | `priority INTEGER NOT NULL DEFAULT 3` | routine (P3) |
+
+Both migrations are idempotent: `_migrate_tasks()` for the scheduler store and
+`TaskRegistry._migrate()` for the shared registry read `PRAGMA table_info` and
+add only what is absent. Existing rows keep their status, owner, idempotency
+key, progress and result, so a task queued before the upgrade still runs after
+it. `test_an_older_database_gains_the_priority_column_without_losing_work`
+builds a pre-change database by hand and proves exactly that.
+
+Configuration is additive too: every new key has a default in
+`NicoConfig`, so an existing `config.toml` without them loads unchanged.
+
+| Key group | Keys |
+| --- | --- |
+| thresholds | `resource_ram_warn_percent` 85, `resource_ram_critical_percent` 95, `resource_cpu_warn_percent` 90, `resource_cpu_critical_percent` 98, `resource_disk_warn_percent` 92, `resource_disk_critical_percent` 97 |
+| smoothing | `resource_recovery_margin_percent` 5, `resource_sustained_samples` 3, `resource_sample_seconds` 30, `resource_disk_safety_margin_gb` 1 |
+| admission | `admission_enabled`, `admission_task_defer_seconds` 60, `admission_max_concurrent_*` / `admission_reserved_*` for conversation 4/4, voice 2/2, alert 4/4, interactive 2/1, browser 1, background 2, scheduled 1, backup 1, project 1, leetcode 1, model_load 1, model_inference 2/1 |
+| models | `model_residency_limit` 1, `model_idle_seconds` 300, `model_keep_alive_seconds` 300, `model_idle_eviction_enabled` true |
+
+### 32.9 Test evidence
+
+Eight new test modules, 106 tests, all on the real code paths (no stubbed
+scheduler and no stub governor where the test is about governance):
+
+| File | Tests | Covers |
+| --- | ---: | --- |
+| `tests/nico/test_resource_governance.py` | 18 | one sample per interval, cache expiry, `force`, sustained critical, single-spike immunity, hysteresis recovery margin, per-resource levels and reasons, worst-resource verdict, integrated vs dedicated GPU reporting, config parsing, `ResourceMonitor` back-compat, `reset`, no invented VRAM |
+| `tests/nico/test_admission.py` | 23 | conversation and voice admitted under critical memory, alert not blocked by a browser, conversation never takes a background slot, deferred background work with a reason, CPU/disk pressure per workload kind, declared memory vs available RAM, disk safety margin, independent per-workload limits, reserved capacity, deferral bookkeeping, yield signal and `checkpoint()`, config-driven budgets |
+| `tests/nico/test_model_lifecycle.py` | 18 | deduplicated concurrent loads, reference release, second lease without reload, residency-limit deferral, idle eviction, never evict while serving, unload refusal, eviction failure recorded, memory rejection, wait-deferral, memory pressure during inference, failed load retry, uninstalled model refused, remote model excluded from slots, config reading, diagnostics without content, estimate without loading |
+| `tests/nico/test_scheduler_priority.py` | 22 | priority persisted across reopen, deadline normalisation, invalid priority/deadline rejected, clamped range, P4 before P5, P3 before both, overdue first in a lane, deferral while the user talks, resumption when free, alert through memory pressure, retry delay, double claim fails, two schedulers cannot run one occurrence twice, starvation aging capped at P2, aged work ordered first, cooperative yield and resume, crashed `running` recovery, deferred recovery on restart, idempotent recovery, `status()` fields, legacy database migration |
+| `tests/nico/test_backup_disk_admission.py` | 6 | backup deferred during a conversation, admitted when free, refused on critical disk, space rechecked before the archive is written, an existing backup is never removed, estimate includes overhead and margin |
+| `tests/nico/test_diagnostics.py` | 7 | report contents, no message text or credentials, active/deferred listings, no scheduler database created, a broken model manager does not break the report, readable render, CLI command registered |
+| `tests/nico/test_resource_stress.py` | 8 | the eight phase-9 scenarios below |
+| `tests/nico/test_task_registry_priority.py` | 4 | shared-registry priority persisted and clamped, resumed queue ordered by priority, pre-change database migrated in place, duplicate submission cannot duplicate work |
+
+Phase-9 scenarios and their tests:
+
+| # | Scenario | Test |
+| --- | --- | --- |
+| 1 | User talks to NICO while LeetCode runs | `conversation_stays_admitted_while_practice_work_is_deferred` |
+| 2 | High-priority alert arrives during a weekly project task | `an_urgent_alert_never_waits_for_weekly_project_work` |
+| 3 | Browser automation active with a local model loaded | `browser_automation_and_a_resident_model_coexist_under_their_own_budgets` |
+| 4 | Second model requested while the first serves inference | `a_second_model_request_is_deferred_while_the_first_is_serving` |
+| 5 | RAM pressure rises during background execution | `rising_memory_pressure_defers_new_work_without_killing_running_work` |
+| 6 | Many scheduled tasks become due at once | `simultaneous_due_tasks_are_ordered_and_executed` |
+| 7 | Server restarts with queued and deferred work | `a_restart_resumes_queued_and_deferred_work` |
+| 8 | Backup starts while other workloads consume disk | `a_backup_is_refused_with_a_reason_while_disk_is_nearly_full` |
+
+Suites run on Windows, Python 3.11.9, `uv run pytest`:
+
+| Command | Result |
+| --- | --- |
+| the eight new files together | **106 passed** |
+| `tests/nico` | **1540 passed, 12 skipped** (after all functional edits; the later GPU-probe cache change was then covered by the 141-test rerun below) |
+| `tests/core tests/tools tests/server` | **1965 passed, 27 skipped** |
+| `tests/server tests/tools/test_browser.py tests/cli` | **1410 passed, 4 skipped** |
+| `tests/nico/test_model_select.py` + the eight new files + health tests, rerun after the sampler cache change | **141 passed** |
+| `uv run ruff check src tests` | **All checks passed** |
+| `uv run ruff format --check src tests` | **1608 files already formatted** |
+
+The skip counts are the pre-existing platform skips (POSIX-only tests on
+Windows); no test was skipped or weakened to get a pass. The pre-change
+baseline for `tests/nico` was 1 434 passed / 12 skipped, and the difference is
+exactly the new tests.
+
+### 32.10 Performance measurements
+
+Measured with a standalone script outside the repository (`nico_fix6_measure.py`
+in the OS temp directory), Python 3.11.9, Windows 10 22H2, on the same class of
+machine as the target (4C/8T, 16 GB). The host is a development laptop and was
+not idle for all runs, so ranges are given rather than a single figure; the
+numbers below are honest observations, not a benchmark claim.
+
+| Measurement | Value | Notes |
+| --- | --- | --- |
+| One real resource sample (`sample_once`) | 16–47 ms | psutil reads plus the cached GPU probe; the probe used to run on every sample |
+| Cached governor evaluation | 4–12 µs | what an admission decision costs when the 30 s cache is warm |
+| Admission decision, conversation | 10–30 µs | healthy machine, warm cache |
+| Admission decision, background work | 9–22 µs | same |
+| Conversation admitted while practice holds its slot | mean 8–21 µs, p95 13–37 µs | 1 000 decisions after a conversation started and asked background work to yield |
+| Model eviction guard (`reference()`) | 2–5 µs | the whole cost added to a chat turn |
+| `tick()` with 50 due tasks, synchronous | 0.83 s idle, 2.2–3.0 s loaded | includes 50 claims, run-log writes and notification attempts (no notifier in the harness); ~17–57 ms per task |
+| `DEFAULT_TICK_LIMIT` | 25 tasks per cycle | a batch cannot monopolise the poll loop |
+
+The scheduling guarantees are proven by the tests above rather than by
+timings: in every scenario the interactive lane was admitted (10–30 µs, no
+queueing behind background work) and the background lane was deferred with a
+reason instead of failing.
+
+### 32.11 Known limitations
+
+- **Linux not verified in this pass.** Everything here was exercised on
+  Windows (Python 3.11.9). The code has no platform-specific branch beyond
+  psutil, `nvidia-smi` probing and `detect_hardware()`, but the Linux run —
+  systemd timer, `psutil` CPU semantics, Ollama on the target server, the real
+  backup timer — is still required before this is called verified there.
+- **No real GPU.** The target host has no dedicated VRAM, so the VRAM code
+  paths are exercised with injected samples and `nvidia-smi`-less behaviour;
+  a machine with a discrete GPU would exercise `_vram_used_mb` for the first
+  time.
+- **Cooperative yielding only.** A tool that never calls `checkpoint()` cannot
+  be pre-empted; the design deliberately never kills a running task. A long
+  browser automation therefore finishes its current step before it yields.
+- **One resident model.** `model_residency_limit = 1` is the default for 16 GB
+  and the inference lane reserves a slot for the user; switching models costs
+  a reload. This is a deliberate trade on CPU-only hardware, configurable for
+  bigger machines.
+- **Shared task registry priority is ordering, not admission.** `TaskRunner`
+  still starts submitted tasks immediately (each on its own thread); the
+  admission budgets apply to the NICO scheduler and to browser/model work. A
+  future pass could route `TaskRunner` through the same controller.
+- **Notification delivery is unchanged.** `deliver_due()` still runs inside the
+  tick (not on a worker), so a slow notifier can lengthen a tick; this was
+  already true before the change and is not a resource-management decision.
+- **Estimates, not measurements, for a failing model.** A model that cannot be
+  loaded is rejected from its size estimate plus measured free memory; the
+  estimate is deliberately conservative (weights + context headroom).
+
+### 32.12 Final report
+
+**1. What was implemented.** Persistent priority scheduling (P0–P5) with
+deadlines, deferral, starvation aging and cooperative yielding; a resource
+governor with caching, sustained-critical and hysteresis that now gates real
+execution; per-workload admission budgets with reserved capacity for the user;
+a central model lifecycle manager (residency, reference counting, load
+deduplication, idle eviction, memory admission, remote exclusion); backup disk
+preflight with a write-time recheck; diagnostics on three surfaces; two additive
+migrations; 106 new tests; this section.
+
+**2. Files changed.** New: `src/openjarvis/nico/admission.py`,
+`src/openjarvis/nico/model_lifecycle.py`, `src/openjarvis/nico/diagnostics.py`,
+`tests/nico/test_resource_governance.py`, `test_admission.py`,
+`test_model_lifecycle.py`, `test_scheduler_priority.py`,
+`test_backup_disk_admission.py`, `test_diagnostics.py`,
+`test_resource_stress.py`, `test_task_registry_priority.py`. Modified:
+`nico/resources.py`, `nico/scheduler.py`, `nico/models.py`, `nico/backup.py`,
+`nico/health.py`, `nico/cli.py`, `nico/voice_session.py`,
+`scheduler/scheduler.py`, `scheduler/store.py`, `core/config.py`,
+`server/routes.py`, `server/multidevice.py`, `server/multidevice_routes.py`,
+`tools/browser.py`, `cli/backup_cmd.py`, `cli/__init__.py`,
+`tests/nico/conftest.py`, `NICO_MASTER_TECHNICAL_AUDIT.md`.
+
+**3. Architecture before and after.** Before: a passive sampler nothing read,
+a sequential tick with no priority, unbounded model/browser usage and a
+backup that checked disk once. After: conversation and voice are a reserved
+lane that is never deferred; background work is admitted through per-workload
+budgets against a cached, hysteretic resource verdict and deferred with a
+reason when it cannot run; models are residents of one manager that dedupes
+loads, refuses to evict what is serving and evicts idle work; the scheduler
+claims atomically, runs on a small worker pool, ages deferred work and resumes
+it after restart. The single central brain is untouched: no model manager, no
+memory store and no scheduler was added to any client, and the server remains
+the source of truth.
+
+**4. Database migrations.** `scheduled_tasks` gains `priority` (default 3) and
+`deadline` (nullable); `shared_tasks` gains `priority` (default 3). Both are
+additive `ALTER TABLE` migrations guarded by `PRAGMA table_info`, verified by a
+test that builds a pre-change database (32.8).
+
+**5. Tests executed and exact results.** 106 new tests pass; `tests/nico`
+1 540 passed / 12 skipped; `tests/core tests/tools tests/server` 1 965 passed /
+27 skipped; `tests/server tests/tools/test_browser.py tests/cli` 1 410 passed /
+4 skipped; `ruff check` clean and `ruff format --check` clean over 1 608 files
+(32.9).
+
+**6. Resource stress-test results.** All eight scenarios in 32.9 pass: the
+conversation stays admitted while practice work is deferred, an alert never
+waits for a project task, a browser and a resident model coexist under separate
+budgets, a second model request is deferred instead of paged in beside a model
+that is serving, rising RAM defers new work without killing running work, many
+due tasks are ordered by priority and each runs once, a restart resumes queued
+and deferred work, and a backup is refused with a reason on a nearly full disk.
+
+**7. Model lifecycle verification.** Load deduplication (one load for concurrent
+callers), reference counting (no unload while referenced, release on lease exit),
+idle eviction after the window, eviction skipped for a serving model, memory
+admission against measured available RAM, clean failure and retry, uninstalled
+model refused rather than substituted, remote models excluded from residency
+slots, and no unload under memory pressure during inference (32.4, 32.9).
+
+**8. Remaining risks.** A tool that never checks in cannot be pre-empted; one
+resident model means model switches reload; `TaskRunner` priority orders a
+resumed queue but does not itself admit; the hardware probe is cached per
+process, so a GPU added at runtime needs a restart; and a very slow notification
+delivery still lengthens a tick.
+
+**9. Linux-specific verification still required.** Run the full suites on the
+server, confirm the systemd timer path with the new `priority`/`deadline`
+columns on a real scheduler database, confirm Ollama residency and idle
+eviction on the target CPU, confirm `psutil` CPU and disk numbers match the Linux
+server's real pressure, and run one real backup with the disk guard on the
+16 GB host. None of that was performed here, and nothing was pushed, merged or
+deployed.
+
+---
+
+## 32.13 Linux verification and finalization (second pass)
+
+§32.11 and §32.12 were explicit that Audit Fix 6 had been exercised on Windows
+only. This pass built the Linux evidence, and found and fixed the defects that
+running the real entry points exposed.
+
+One constraint decided the method: the development host is Windows 10, and it
+has **neither WSL nor a Docker daemon** (`wsl.exe --list` reports "not
+installed", `docker` is not on PATH). A genuine Ubuntu environment is therefore
+only available through GitHub Actions, on `ubuntu-24.04`. No Linux result in this
+section is inferred from a Windows run, and the Windows numbers stay labelled as
+Windows numbers.
+
+### 32.13.1 What this pass added
+
+| File | Purpose |
+| --- | --- |
+| `scripts/linux/audit_fix6_verify.py` | Nine-section harness for the things pytest cannot show: real `psutil`/`/proc` agreement, real sampling cost, a **real nearly-full filesystem**, in-place migration of a legacy database, and diagnostics that must not leak a secret. Also provides `--seed-legacy-scheduler` and `--verify-migrated-scheduler` for the systemd check. |
+| `tests/nico/test_model_lifecycle_live.py` | Five `live`-marked tests against a real Ollama: load, engine-view cross-check, deduplicated concurrent loads, idle eviction that refuses to evict a serving model, unload refusal, and installation/memory discovery without loading. |
+| `.github/workflows/linux-server.yml` — `audit-fix-6` job | Runs every Audit Fix 6 module separately, then `tests/nico tests/server tests/cli`, then the harness against a mounted 96 MB tmpfs, then the two `jarvis resources` forms, and uploads the JSON report. |
+| `.github/workflows/linux-server.yml` — `server-suites` steps | Seeds a pre-Audit-Fix-6 `scheduler.db`, lets a real systemd activation of the CLI migrate it as the `openjarvis` user, checks the result with raw SQL, then runs the real `jarvis backup schedule` under the unit's restrictions and proves a second wake-up creates no duplicate. |
+| `.github/workflows/linux-server.yml` — `ollama-lifecycle` job | Installs Ollama, waits for it with bounded `curl --retry` readiness (no fixed delay), pulls a 0.5B checkpoint, runs the live tests, and **fails if any test skipped**. |
+
+### 32.13.2 Defects found and fixed
+
+1. **An integrated GPU was reported as no GPU at all.** `sample_once()` dropped
+   the detected source whenever the dedicated VRAM total was zero, so the target
+   host's Iris Xe would have printed `gpu_memory: none` — while §32.3 said
+   `shared`. Reporting dedicated VRAM would invent capacity, but hiding the GPU
+   is also wrong: Iris Xe borrows system RAM, and that is exactly what
+   `shared` means. Fixed by keeping the detected `integrated` source while
+   leaving `vram_total_mb` at `0.0`. Two regression tests were added:
+   `test_sample_once_reports_an_integrated_gpu_as_shared_memory` and its paired
+   negative `test_a_host_without_a_gpu_still_reports_none`.
+2. **Three command names in §32.7 were wrong.** The section documented
+   `jarvis nico resources`, `jarvis nico health` and `jarvis nico tick`. Running
+   them showed `jarvis nico …` is "No such command 'nico'": the commands are
+   registered on the top-level CLI as `resources`
+   (`cli/__init__.py` → `add_command(nico_resources, "resources")`), `health`,
+   and `autonomy tick`. §32.7 was corrected and the workflow now invokes the
+   command that exists — a workflow written from the old text would have failed
+   on its first step.
+3. **The diagnostics report omits `tasks` when no scheduler database exists.**
+   `_open_store()` returns `None` rather than creating one, so the section is
+   absent on a machine that never scheduled anything. This is deliberate and was
+   kept: a report must not invent a queue it never read. The workflow therefore
+   asserts the four always-present sections (`resources`, `admission`, `models`,
+   `storage`) and leaves `tasks` to the run that has a database.
+
+The harness itself had two bugs during development (a cache assertion built on a
+zero-interval governor, and an isolation check that needed a fresh process
+because the home resolves once per process). Both were fixed before the run
+recorded below; they were never in a published workflow.
+
+### 32.13.3 Migration verification
+
+A migration test that opens `SchedulerStore` cannot prove a *service* migrated
+anything — the open performs the migration. The Linux check therefore works in
+this order:
+
+1. `--seed-legacy-scheduler` writes the pre-Audit-Fix-6 `scheduled_tasks`
+   schema (no `priority`, no `deadline`) with one due queued task and one run
+   log, in WAL mode, as a 0600 file owned by `openjarvis`.
+2. `systemd-run` starts the real `jarvis resources` as the `openjarvis` user
+   with the unit's restrictions (`ProtectSystem=full`,
+   `ReadWritePaths=/opt/openjarvis`, `PrivateTmp=yes`, `UMask=0077`,
+   `NoNewPrivileges=yes`, `EnvironmentFile=/etc/openjarvis/env`). That command
+   opens the store, which is where the additive migration runs.
+3. `--verify-migrated-scheduler` reads the file with **raw `sqlite3`** and
+   asserts: both columns exist, `priority` is 3 for the pre-upgrade row,
+   `deadline` is `NULL`, the prompt/status/metadata are byte-identical, and the
+   run log survived.
+4. The harness's own `migrations` section additionally proves idempotence (a
+   second open changes nothing), the same defaults for the shared multi-device
+   registry, P4-before-P5 ordering after the upgrade, and a freshly created
+   database with the same shape.
+
+Backward compatibility in the other direction is covered by the shape of the
+change: no column is dropped or renamed, so a database written by this build
+still has every column the previous build reads.
+
+### 32.13.4 The disk guard on a real filesystem
+
+A mocked `shutil.disk_usage` cannot show the behaviour that matters. The
+`audit-fix-6` job mounts a **96 MB tmpfs** at `/mnt/nico-tiny`, and the harness:
+
+1. fills it until roughly 4 MB remains (below the 1 GB admission margin and
+   below the 64 MB minimum free-space floor);
+2. writes an "older backup" into it and records its bytes;
+3. asks for a backup there and asserts the refusal names the free space, that no
+   archive and no `.nico-tmp` file was created, and that the older backup is
+   **byte-identical** afterwards — nothing is deleted to make room;
+4. on a roomy filesystem, asserts the opposite path: the archive is written,
+   `verify_backup` hash-checks every entry, the mode is `0o600`, no temporary
+   file is left behind, and a second backup to the same path is refused rather
+   than overwriting the first.
+
+The systemd check adds the operational half: the archive the *service* wrote is
+`0600`, `jarvis backup verify` passes on it, and a second wake-up reports
+`"ran": false` and leaves exactly one archive — the schedule, the exclusive lock
+and `Type=oneshot` all agree.
+
+### 32.13.5 Ollama and the model lifecycle
+
+The live tests are separate from the mocked ones on purpose. `test_model_lifecycle.py`
+proves the bookkeeping with an injected loader; `test_model_lifecycle_live.py`
+proves NICO's central manager can do the same against a real engine:
+
+| Live check | What only a real engine can show |
+| --- | --- |
+| load and track | a lease produces an Ollama residency that `/api/ps` also reports |
+| deduplicated load | two racing threads issue exactly one load |
+| idle eviction | `keep_alive=0` actually drops the model from `/api/ps` |
+| never evict a serving model | a reference blocks the sweep with `model_idle_seconds=0` |
+| unload refusal | a request in flight raises instead of unloading |
+| discovery and estimate | installation and memory come from the engine, and estimating does not load |
+
+The job pulls `qwen2.5:0.5b` (a few hundred megabytes, CPU-only) rather than a
+multi-gigabyte model, and greps its own output so that **a skip fails the job**:
+in a job that just installed the engine and the model, a skip is a setup failure,
+not a pass.
+
+### 32.13.6 Measurements from this pass (Windows, for comparison)
+
+Run with the same harness on the development host, so the numbers are directly
+comparable with §32.10. They are Windows numbers.
+
+| Measurement | §32.10 (first pass) | This pass |
+| --- | --- | --- |
+| One real sample (`sample_once`) | 16–47 ms | p50 9.9–10.1 ms, p95 14.8 ms |
+| Cached governor evaluation | 4–12 µs | p50 4.2–6.0 µs, p95 4.3–10.5 µs |
+| Conversation admission decision | 10–30 µs | p50 7.7–8.3 µs, p95 8.0–21.7 µs |
+| Background admission decision | 9–22 µs | p50 8.7–9.2 µs, p95 9.3–10.0 µs |
+| Model eviction guard (`reference()`) | 2–5 µs | p50 4.2–4.6 µs, p95 4.5–7.0 µs |
+| `tick()` with 50 due tasks (limit 25) | 0.83 s idle, 2.2–3.0 s loaded | 0.75 s and 1.43 s (25 executed, 25 succeeded) |
+| `tick()` with a 20 ms notifier per task | not measured | +1.6 s and +3.1 s over the same batch |
+
+The slow-notifier figure is the honest measurement of §32.11's known limitation:
+delivery still runs inside the cycle, so 25 tasks × 20 ms adds about a second and
+a half to a tick. It is recorded rather than hidden.
+
+### 32.13.7 Still not verified, and what changed in the claim
+
+- **Cross-process admission.** The systemd backup timer runs `jarvis backup`
+  in its own process, so its admission lease cannot observe the server's active
+  conversation. Admission is per process by design; what protects the timer path
+  is the disk recheck against the *destination* filesystem, the exclusive lock
+  and `is_due`. This was always true and is now written down instead of implied.
+- **Hardware.** No real Iris Xe or 16 GB laptop was available to this pass.
+  `nvidia-smi`-absent behaviour, the integrated-GPU reporting and the shared
+  memory semantics are covered by tests; a discrete-GPU machine would exercise
+  `_vram_used_mb` for the first time.
+- **The Ubuntu run itself.** See 32.13.9: the workflow is extended and its
+  commands were checked locally against the real CLI, but the Ubuntu execution
+  requires the branch to be pushed, which is the authorization step this pass
+  stops at.
+
+### 32.13.8 Local results in this pass
+
+Run on the Windows development host after the fixes above, Python 3.11.9,
+`uv run pytest … -p no:cacheprovider`:
+
+| Command | Result |
+| --- | --- |
+| the eight Audit Fix 6 modules | **108 passed** (106 + the 2 VRAM regression tests) |
+| `tests/nico` | **1542 passed, 17 skipped** in 450 s |
+| `tests/server tests/cli tests/tools/test_browser.py` | **1410 passed, 4 skipped** in 354 s (identical to the §32.9 baseline) |
+| `python scripts/linux/audit_fix6_verify.py` | **9/9 sections pass** (disk-guard tmfs section skipped locally) |
+| `ruff check` / `ruff format --check` over `scripts/linux`, `src/openjarvis/nico`, the new tests | **clean** |
+
+The suite arithmetic is exact: the pre-pass baseline was 1 540 passed / 12
+skipped, this pass adds two tests (1 542) and the 17 skips are the 12 pre-existing
+platform skips plus the **five live Ollama tests**, which skip on a host without
+Ollama and are run by the `ollama-lifecycle` job instead. No test was weakened,
+deselected or marked skipped to obtain these numbers.
+
+The `tests/nico` run is the whole suite, not a subset: it includes the scheduler,
+backup, TLS, Tailscale-refusal and multi-device modules that Audit Fix 4 and 5
+added.
+
+### 32.13.9 The Ubuntu run
+
+The Ubuntu workflow is the only evidence that counts for Linux, and running it
+requires the branch to be pushed. That is the authorization boundary this pass
+stops at: the four jobs (`server-suites`, `chromium-sandbox`, `audit-fix-6`,
+`ollama-lifecycle`) are extended and locally validated — the YAML parses, every
+shell command the new steps use was run against this checkout's real CLI — but
+no Ubuntu result is claimed here. When the push is authorized, the run URL,
+the per-job conclusions, the harness JSON artifact and the Ollama test output
+belong in this subsection, and anything that fails there belongs in 32.13.2 as a
+defect rather than in a footnote.

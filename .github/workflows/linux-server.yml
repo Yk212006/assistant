@@ -131,6 +131,110 @@ jobs:
             | grep -q openjarvis-backup
           sudo systemctl stop openjarvis-backup.timer
 
+      # Audit Fix 6 adds two columns to the scheduler database. These steps
+      # seed the schema that exists *before* the upgrade, let a real systemd
+      # activation of the CLI migrate it as the service user, and then run the
+      # backup unit that a server actually runs.
+      - name: Seed a pre-Audit-Fix-6 scheduler database for the service
+        run: |
+          sudo mkdir -p /opt/openjarvis/.openjarvis /opt/openjarvis/backups
+          sudo "$PWD/.venv/bin/python" scripts/linux/audit_fix6_verify.py \
+            --seed-legacy-scheduler /opt/openjarvis/.openjarvis
+          printf '[nico]\nenabled = true\nbackup_dir = "/opt/openjarvis/backups"\nbackup_interval_hours = 24\nbackup_keep = 7\n' \
+            | sudo tee /opt/openjarvis/.openjarvis/config.toml >/dev/null
+          sudo chown -R openjarvis:openjarvis \
+            /opt/openjarvis/.openjarvis /opt/openjarvis/backups
+
+      - name: Migrate that database through systemd as the service user
+        run: |
+          # The installed unit's restrictions, applied to the real CLI: an
+          # unprivileged user, a read-only /usr and /etc, a private /tmp and
+          # UMask=0077. `jarvis nico resources` opens the scheduler store,
+          # which is where the additive migration runs.
+          sudo systemd-run --wait --pipe --collect \
+            --unit=nico-fix6-migrate \
+            --property=Type=oneshot \
+            --property=User=openjarvis \
+            --property=WorkingDirectory=/opt/openjarvis \
+            --property=Environment=HOME=/opt/openjarvis \
+            --property=EnvironmentFile=/etc/openjarvis/env \
+            --property=NoNewPrivileges=yes \
+            --property=ProtectSystem=full \
+            --property=ReadWritePaths=/opt/openjarvis \
+            --property=PrivateTmp=yes \
+            --property=UMask=0077 \
+            "$PWD/.venv/bin/jarvis" resources --json \
+            | tee /tmp/nico-fix6-resources.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          raw = Path("/tmp/nico-fix6-resources.json").read_text()
+          report = json.loads(raw[raw.find("{") : raw.rfind("}") + 1])
+          for key in ("resources", "admission", "tasks"):
+              assert key in report, f"the diagnostics report has no {key!r}"
+          assert report["resources"]["thresholds"]["ram_critical_percent"] == 95.0
+          print("diagnostics keys:", sorted(report))
+          print("task counts:", report["tasks"])
+          PY
+
+      - name: Verify the service migrated the database without losing work
+        run: |
+          # Raw sqlite3 reads: opening SchedulerStore here would migrate the
+          # database itself and prove nothing about the service's run.
+          sudo "$PWD/.venv/bin/python" scripts/linux/audit_fix6_verify.py \
+            --verify-migrated-scheduler /opt/openjarvis/.openjarvis
+
+      - name: Run the real backup unit against the migrated state
+        run: |
+          sudo systemd-run --wait --pipe --collect \
+            --unit=nico-fix6-backup \
+            --property=Type=oneshot \
+            --property=User=openjarvis \
+            --property=WorkingDirectory=/opt/openjarvis \
+            --property=Environment=HOME=/opt/openjarvis \
+            --property=EnvironmentFile=/etc/openjarvis/env \
+            --property=NoNewPrivileges=yes \
+            --property=ProtectSystem=full \
+            --property=ReadWritePaths=/opt/openjarvis \
+            --property=PrivateTmp=yes \
+            --property=UMask=0077 \
+            "$PWD/.venv/bin/jarvis" backup schedule --json \
+            | tee /tmp/nico-fix6-backup.json
+          grep -q '"ran": true' /tmp/nico-fix6-backup.json
+          # `list_backups()` finds `nico-backup-<stamp>.nico`: that suffix is
+          # what the schedule writes and what rotation counts.
+          count="$(sudo find /opt/openjarvis/backups -maxdepth 1 -name '*.nico' | wc -l)"
+          test "$count" = "1"
+          archive="$(sudo find /opt/openjarvis/backups -maxdepth 1 -name '*.nico' | head -n 1)"
+          test "$(sudo stat -c '%a' "$archive")" = "600"
+          # The archive is authentic: decrypt it and hash-check every entry.
+          sudo env NICO_BACKUP_PASSPHRASE=linux-ci-passphrase \
+            "$PWD/.venv/bin/jarvis" backup verify "$archive"
+
+      - name: A second wake-up must not duplicate the backup
+        run: |
+          sudo systemd-run --wait --pipe --collect \
+            --unit=nico-fix6-backup-again \
+            --property=Type=oneshot \
+            --property=User=openjarvis \
+            --property=WorkingDirectory=/opt/openjarvis \
+            --property=Environment=HOME=/opt/openjarvis \
+            --property=EnvironmentFile=/etc/openjarvis/env \
+            --property=NoNewPrivileges=yes \
+            --property=ProtectSystem=full \
+            --property=ReadWritePaths=/opt/openjarvis \
+            --property=PrivateTmp=yes \
+            --property=UMask=0077 \
+            "$PWD/.venv/bin/jarvis" backup schedule --json \
+            | tee /tmp/nico-fix6-backup-2.json
+          grep -q '"ran": false' /tmp/nico-fix6-backup-2.json
+          count="$(sudo find /opt/openjarvis/backups -maxdepth 1 -name '*.nico' | wc -l)"
+          test "$count" = "1"
+          # Nothing temporary is left behind, and no older archive was removed.
+          test "$(sudo find /opt/openjarvis/backups -maxdepth 1 \
+            \\( -name '*.nico-tmp' -o -name '*.nico-snapshot' -o -name '.nico-backup.lock' \\) | wc -l)" = "0"
+
       - name: Exercise the real backup scheduler on Linux
         run: |
           uv run pytest \
@@ -196,3 +300,186 @@ jobs:
       - name: Show the Chromium sandbox result
         if: always()
         run: cat chromium-sandbox.json
+
+  audit-fix-6:
+    name: Audit Fix 6 resource governance (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: rust-${{ runner.os }}-
+
+      - name: Install the server extras
+        # security-signing is what makes an encrypted backup possible on Linux
+        # (there is no DPAPI fallback here), so the disk guard is exercised with
+        # the cipher the server would really use.
+        run: uv sync --extra dev --extra server --extra security-signing
+
+      - name: Build the Rust extension
+        run: |
+          uv run maturin develop \
+            --manifest-path rust/crates/openjarvis-python/Cargo.toml
+
+      - name: Run every Audit Fix 6 module on its own
+        # One call per module, so a failure names the area instead of a combined
+        # count. No module is deselected and no marker is skipped here.
+        run: |
+          set -euo pipefail
+          for module in \
+            test_resource_governance \
+            test_admission \
+            test_model_lifecycle \
+            test_scheduler_priority \
+            test_backup_disk_admission \
+            test_diagnostics \
+            test_resource_stress \
+            test_task_registry_priority; do
+            echo "::group::tests/nico/$module.py"
+            uv run pytest "tests/nico/$module.py" -q --tb=short
+            echo "::endgroup::"
+          done
+
+      - name: Run the existing server and scheduler regression suites
+        run: |
+          uv run pytest tests/nico tests/server tests/cli \
+            -q --tb=short -m "not live and not cloud and not hub"
+
+      - name: Mount a small filesystem for the disk guard
+        # A real nearly-full filesystem is the one thing a mocked
+        # shutil.disk_usage cannot show. 96 MB is large enough to hold a file
+        # and far below the 1 GB safety margin a backup needs.
+        run: |
+          sudo mkdir -p /mnt/nico-tiny
+          sudo mount -t tmpfs -o size=96m tmpfs /mnt/nico-tiny
+          sudo chown "$(id -u):$(id -g)" /mnt/nico-tiny
+          df -h /mnt/nico-tiny
+
+      - name: Verify resource management on the real filesystem
+        run: |
+          uv run python scripts/linux/audit_fix6_verify.py \
+            --tiny-volume /mnt/nico-tiny \
+            --json-out audit-fix6-linux.json | tee audit-fix6-linux.log
+
+      - name: Collect the diagnostics command
+        run: |
+          home="$(mktemp -d)"
+          OPENJARVIS_HOME="$home" uv run jarvis resources --json \
+            | tee /tmp/nico-resources.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          raw = Path("/tmp/nico-resources.json").read_text()
+          report = json.loads(raw[raw.find("{") : raw.rfind("}") + 1])
+          # `tasks` is absent when there is no scheduler database at all: a
+          # report must not invent a queue it never read.
+          for key in ("resources", "admission", "models", "storage"):
+              assert key in report, f"the report has no {key!r}: {sorted(report)}"
+          assert report["resources"]["thresholds"]["ram_critical_percent"] == 95.0
+          assert "limits" in report["admission"], sorted(report["admission"])
+          print("resources level:", report["resources"]["level"])
+          print("gpu memory:", report["resources"]["gpu_memory"])
+          print("thresholds:", report["resources"]["thresholds"])
+          PY
+          # The human-readable form must work too, and neither form may create
+          # scheduler state on a machine that has none.
+          OPENJARVIS_HOME="$home" uv run jarvis resources
+          test ! -e "$home/scheduler.db"
+          rm -rf "$home"
+
+      - name: Unmount the small filesystem
+        if: always()
+        run: sudo umount /mnt/nico-tiny || true
+
+      - name: Show the Linux measurements
+        if: always()
+        run: cat audit-fix6-linux.log || true
+
+      - name: Upload the Linux verification report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: audit-fix6-linux
+          path: |
+            audit-fix6-linux.json
+            audit-fix6-linux.log
+          if-no-files-found: warn
+
+  ollama-lifecycle:
+    name: Model lifecycle against a real Ollama (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # A 0.5B checkpoint: a real engine, a few hundred megabytes, not a
+      # multi-gigabyte model downloaded for a bookkeeping test.
+      OLLAMA_LIVE_MODEL: qwen2.5:0.5b
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+
+      - name: Install Ollama
+        # The CPU runtime is what the target laptop uses: Iris Xe has no
+        # dedicated memory for Ollama to place weights in.
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          ollama --version
+
+      - name: Wait for the engine to answer
+        # curl's own bounded retries rather than a fixed delay.
+        run: |
+          sudo systemctl start ollama
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused \
+            --max-time 5 http://127.0.0.1:11434/api/tags >/dev/null
+          curl -fsS http://127.0.0.1:11434/api/version
+
+      - name: Pull the verification model
+        run: |
+          ollama pull "$OLLAMA_LIVE_MODEL"
+          ollama list
+
+      - name: Install the server extras
+        run: uv sync --extra dev --extra server --extra security-signing
+
+      - name: Run the live lifecycle tests
+        # A skip in this job is a setup failure, not a pass: the engine and the
+        # model were just installed, so the tests must have executed.
+        run: |
+          set -o pipefail
+          uv run pytest tests/nico/test_model_lifecycle_live.py \
+            -v -m live --tb=short | tee live-lifecycle.log
+          ! grep -q "skipped" live-lifecycle.log
+
+      - name: Show what the engine kept resident
+        if: always()
+        run: ollama ps || true

@@ -69,6 +69,12 @@ class SubmitTaskRequest(BaseModel):
         default="",
         description="Required: a retry returns the existing task.",
     )
+    priority: Optional[int] = Field(
+        default=None,
+        ge=0,
+        le=5,
+        description="NICO priority, 0 (urgent) to 5 (background); defaults to 3.",
+    )
 
 
 def _device_id(request: Request) -> str:
@@ -173,6 +179,7 @@ def create_multidevice_router(state: MultiDeviceState) -> APIRouter:
                 idempotency_key=body.idempotency_key,
                 device_id=_device_id(request),
                 payload=body.payload,
+                priority=body.priority,
             )
         except MultiDeviceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

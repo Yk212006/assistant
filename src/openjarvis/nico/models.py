@@ -593,6 +593,7 @@ class NicoModelManager:
                 "Pulling it would not make it usable."
             )
         self._ensure_disk(status)
+        self._ensure_admission(model_id, status)
         self.authorize(
             "model_pull",
             {
@@ -602,6 +603,32 @@ class NicoModelManager:
             },
         )
         return status
+
+    def _ensure_admission(self, model_id: str, status: ModelStatus) -> None:
+        """Refuse a download while the user or a critical resource needs the box.
+
+        A pull is minutes of network and disk on a 16 GB host; it is never
+        allowed to start while the user is talking to NICO or while the machine
+        is out of memory. Nothing is downloaded when this refuses.
+        """
+        from openjarvis.nico.admission import (
+            P_INTERACTIVE,
+            Workload,
+            get_admission_controller,
+        )
+
+        decision = get_admission_controller(self.config).decide(
+            Workload.MODEL_LOAD,
+            priority=P_INTERACTIVE,
+            memory_gb=status.required_gb,
+            reason=f"pull {model_id}",
+        )
+        if not decision.allowed:
+            raise NicoModelError(
+                f"NICO will not download {model_id!r} now: "
+                f"{decision.deferred_reason}. Nothing was downloaded; retry "
+                "when the machine is free."
+            )
 
     def pull(
         self,
@@ -689,12 +716,27 @@ class NicoModelManager:
             nico.default_model = model_id
         if intelligence is not None:
             intelligence.default_model = model_id
+        from openjarvis.nico.model_lifecycle import get_model_lifecycle
+
+        # Diagnostics only: recording the selection lets `nico resources`
+        # explain a loaded model that is no longer the selected one.
+        get_model_lifecycle(self.config).set_selected(model_id)
         return status
 
     def unload(self, model_id: Optional[str] = None) -> str:
         target = model_id or self.active_model()
         if not target:
             raise NicoModelError("No model selected to unload.")
+        from openjarvis.nico.model_lifecycle import get_model_lifecycle
+
+        references = get_model_lifecycle(self.config).references(target)
+        if references > 0:
+            # Unloading a model mid-inference would fail the request that is
+            # already in flight; the lifecycle manager owns this decision.
+            raise NicoModelError(
+                f"{target!r} is still serving {references} request(s); "
+                "NICO will not unload a model that is in use."
+            )
         self.authorize("model_unload", {"model": target, "engine": self.engine_name})
         if self.engine_name != "ollama":
             raise NicoModelError(
@@ -748,7 +790,13 @@ def ensure_model_ready(
             "No local model is selected. Run `nico model use <model>`."
         )
     manager = NicoModelManager(config, engine=engine)
-    return manager.check_ready(model_id)
+    status = manager.check_ready(model_id)
+    from openjarvis.nico.model_lifecycle import get_model_lifecycle
+
+    # The lifecycle manager needs to know which model the process is using so
+    # diagnostics can compare it with what is actually resident.
+    get_model_lifecycle(config).set_selected(model_id)
+    return status
 
 
 __all__ = [

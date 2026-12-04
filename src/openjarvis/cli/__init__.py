@@ -221,11 +221,13 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.nico.cli import health as nico_health
     from openjarvis.nico.cli import permissions as nico_permissions
     from openjarvis.nico.cli import plan as nico_plan
+    from openjarvis.nico.cli import resources as nico_resources
     from openjarvis.nico.cli import voice as nico_voice
 
     cli.add_command(nico_health, "health")
     cli.add_command(nico_permissions, "permissions")
     cli.add_command(nico_about, "about")
+    cli.add_command(nico_resources, "resources")
     cli.add_command(nico_voice, "voice")
     cli.add_command(nico_plan, "plan")
     cli.add_command(nico_desktop, "desktop")

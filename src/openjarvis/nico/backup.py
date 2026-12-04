@@ -955,8 +955,22 @@ def create_backup(
     passphrase: str = "",
     config: Any = None,
     now: Optional[float] = None,
+    admission_priority: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Write an encrypted backup of the NICO state and return its metadata."""
+    """Write an encrypted backup of the NICO state and return its metadata.
+
+    A backup is storage-heavy work, so it passes the resource controller's
+    ``backup`` budget: a scheduled backup is routine work (P3) and waits while
+    the user is in a conversation, while a backup the user asked for is
+    interactive work (P2) and may run immediately. Refusing is always explicit
+    -- the NICO state is untouched and no archive is written -- and an existing
+    backup is never removed to make room.
+
+    Free space is checked twice: before the payload is built (cheap, from file
+    sizes) and again against the *actual* container size before the write, so a
+    volume that filled up during the snapshot is reported instead of leaving a
+    truncated archive.
+    """
     moment = time.time() if now is None else now
     target = Path(destination).expanduser()
     if target.exists():
@@ -972,75 +986,103 @@ def create_backup(
         )
     # Check before building the payload: a backup that cannot fit must not
     # spend minutes snapshotting databases into memory first.
-    check_space(
-        target,
-        estimate_backup_size(config, snapshot=snapshot)["required_bytes"],
-        purpose="a backup",
+    required = estimate_backup_size(config, snapshot=snapshot)["required_bytes"]
+    check_space(target, required, purpose="a backup")
+
+    from openjarvis.nico.admission import (
+        P_ROUTINE,
+        Workload,
+        get_admission_controller,
     )
-    payload, entries, skipped, review, shadowed = _build_payload(
-        config, now=moment, snapshot=snapshot
-    )
-    if not entries:
-        raise NicoBackupError(
-            f"No NICO state file in {_home(config)} could be read; nothing was written."
+
+    admission = get_admission_controller(config)
+    priority = P_ROUTINE if admission_priority is None else int(admission_priority)
+    with admission.lease(
+        Workload.BACKUP,
+        priority=priority,
+        disk_gb=required / (1024**3),
+        reason="backup",
+    ) as decision:
+        if not decision.allowed:
+            raise NicoBackupError(
+                "Backup deferred: "
+                + (decision.deferred_reason or "resources are not available")
+                + ". The NICO state is unchanged and no archive was written."
+            )
+        payload, entries, skipped, review, shadowed = _build_payload(
+            config, now=moment, snapshot=snapshot
         )
-    if len(payload) > MAX_PAYLOAD_BYTES:
-        raise NicoBackupError("The NICO state is too large for a single backup.")
-    container: Dict[str, Any] = {
-        "format": BACKUP_FORMAT,
-        "version": BACKUP_VERSION,
-        "created_at": _now_iso(moment),
-        **_seal(payload, passphrase),
-    }
-    text = json.dumps(container, indent=2) + "\n"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    # A per-run temporary name: two backups writing the same path (a manual
-    # run beside the timer) no longer share one temporary file, so they
-    # cannot interleave into a half-written archive.
-    temporary = target.with_name(f".{target.name}.{secrets.token_hex(4)}.nico-tmp")
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        _atomic_replace(temporary, target)
-    except OSError as exc:
-        # A full disk or an unplugged SSD must read as a failed backup, not
-        # as a traceback, and no half-written file is left under the name
-        # of a backup that never finished.
-        raise NicoBackupError(f"Could not write the backup {target}: {exc}") from exc
-    finally:
+        if not entries:
+            raise NicoBackupError(
+                f"No NICO state file in {_home(config)} could be read; "
+                "nothing was written."
+            )
+        if len(payload) > MAX_PAYLOAD_BYTES:
+            raise NicoBackupError("The NICO state is too large for a single backup.")
+        container: Dict[str, Any] = {
+            "format": BACKUP_FORMAT,
+            "version": BACKUP_VERSION,
+            "created_at": _now_iso(moment),
+            **_seal(payload, passphrase),
+        }
+        text = json.dumps(container, indent=2) + "\n"
+        # Recheck with the real container size: the first estimate is built from
+        # file sizes and a temporary snapshot can be larger than its database.
+        check_space(
+            target,
+            len(text.encode("utf-8")) + _MIN_FREE_SPACE,
+            purpose="the backup archive",
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # A per-run temporary name: two backups writing the same path (a manual
+        # run beside the timer) no longer share one temporary file, so they
+        # cannot interleave into a half-written archive.
+        temporary = target.with_name(f".{target.name}.{secrets.token_hex(4)}.nico-tmp")
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
-            temporary.unlink()
-        except OSError:
-            pass
-    if review or shadowed:
-        logger.warning(
-            "NICO backup needs a coverage review: %d file(s) not in the "
-            "contract, %d state-looking file(s) inside a runtime directory",
-            len(review),
-            len(shadowed),
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+            _atomic_replace(temporary, target)
+        except OSError as exc:
+            # A full disk or an unplugged SSD must read as a failed backup, not
+            # as a traceback, and no half-written file is left under the name
+            # of a backup that never finished.
+            raise NicoBackupError(
+                f"Could not write the backup {target}: {exc}"
+            ) from exc
+        finally:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+        if review or shadowed:
+            logger.warning(
+                "NICO backup needs a coverage review: %d file(s) not in the "
+                "contract, %d state-looking file(s) inside a runtime directory",
+                len(review),
+                len(shadowed),
+            )
+        logger.info(
+            "NICO backup created (%s, %d file(s), %d bytes)",
+            container["cipher"],
+            len(entries),
+            target.stat().st_size,
         )
-    logger.info(
-        "NICO backup created (%s, %d file(s), %d bytes)",
-        container["cipher"],
-        len(entries),
-        target.stat().st_size,
-    )
-    return {
-        "path": str(target),
-        "format": BACKUP_FORMAT,
-        "version": BACKUP_VERSION,
-        "cipher": container["cipher"],
-        "created_at": container["created_at"],
-        "bytes": target.stat().st_size,
-        "files": [entry["name"] for entry in entries],
-        "entries": len(entries),
-        "skipped": skipped,
-        "review": review,
-        "shadowed": shadowed,
-    }
+        return {
+            "path": str(target),
+            "format": BACKUP_FORMAT,
+            "version": BACKUP_VERSION,
+            "cipher": container["cipher"],
+            "created_at": container["created_at"],
+            "bytes": target.stat().st_size,
+            "files": [entry["name"] for entry in entries],
+            "entries": len(entries),
+            "skipped": skipped,
+            "review": review,
+            "shadowed": shadowed,
+        }
 
 
 def read_container(archive: Any) -> Dict[str, Any]:

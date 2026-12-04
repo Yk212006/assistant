@@ -182,6 +182,9 @@ class SharedTask:
     error: str = ""
     created_at: float = 0.0
     updated_at: float = 0.0
+    #: NICO priority (P0 highest). Persisted so a restart resumes queued work
+    #: in the same order the user would have seen it run.
+    priority: int = 3
 
     def __post_init__(self) -> None:
         if self.progress is None:
@@ -199,6 +202,7 @@ class SharedTask:
             "error": self.error,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "priority": self.priority,
         }
 
 
@@ -247,6 +251,7 @@ def _task(row: Any) -> SharedTask:
         error=row[8] or "",
         created_at=float(row[9] or 0.0),
         updated_at=float(row[10] or 0.0),
+        priority=int(row[11]) if len(row) > 11 and row[11] is not None else 3,
     )
 
 
@@ -672,7 +677,8 @@ class TaskRegistry:
                 result          TEXT NOT NULL DEFAULT '',
                 error           TEXT NOT NULL DEFAULT '',
                 created_at      REAL NOT NULL,
-                updated_at      REAL NOT NULL
+                updated_at      REAL NOT NULL,
+                priority        INTEGER NOT NULL DEFAULT 3
             );
             CREATE INDEX IF NOT EXISTS idx_shared_tasks_status
                 ON shared_tasks (status, created_at);
@@ -681,6 +687,24 @@ class TaskRegistry:
             """
         )
         self._conn.commit()
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after a database was first created.
+
+        ``ALTER TABLE ... ADD COLUMN`` keeps every existing row: a task queued
+        before the upgrade keeps its ``pending`` status and gets the routine
+        default priority instead of being lost.
+        """
+        columns = {
+            str(row[1]) for row in self._conn.execute("PRAGMA table_info(shared_tasks)")
+        }
+        if "priority" not in columns:
+            self._conn.execute(
+                "ALTER TABLE shared_tasks"
+                " ADD COLUMN priority INTEGER NOT NULL DEFAULT 3"
+            )
+            self._conn.commit()
 
     @property
     def db_path(self) -> Path:
@@ -689,7 +713,8 @@ class TaskRegistry:
     def _row(self, task_id: str) -> Any:
         return self._conn.execute(
             "SELECT task_id, kind, idempotency_key, device_id, status,"
-            " payload, progress, result, error, created_at, updated_at"
+            " payload, progress, result, error, created_at, updated_at,"
+            " priority"
             " FROM shared_tasks WHERE task_id = ?",
             (task_id,),
         ).fetchone()
@@ -702,6 +727,7 @@ class TaskRegistry:
         idempotency_key: Any,
         device_id: Any = "",
         payload: Optional[Dict[str, Any]] = None,
+        priority: Any = None,
     ) -> Tuple[SharedTask, bool]:
         """Record a task once per idempotency key.
 
@@ -719,6 +745,13 @@ class TaskRegistry:
             )
         device = str(device_id or "").strip()
         body = json.dumps(_json_dict(payload))
+        # P0..P5, P0 highest; anything unrecognised is routine work rather
+        # than a reason to reject the submission.
+        try:
+            rank = 3 if priority is None else int(priority)
+        except (TypeError, ValueError):
+            rank = 3
+        rank = max(0, min(5, rank))
 
         self._conn.execute("BEGIN IMMEDIATE")
         try:
@@ -733,8 +766,8 @@ class TaskRegistry:
             ident = uuid.uuid4().hex
             self._conn.execute(
                 "INSERT INTO shared_tasks (task_id, kind, idempotency_key,"
-                " device_id, status, payload, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                " device_id, status, payload, created_at, updated_at, priority)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     ident,
                     task_kind,
@@ -744,6 +777,7 @@ class TaskRegistry:
                     body,
                     now,
                     now,
+                    rank,
                 ),
             )
             self._conn.commit()
@@ -874,7 +908,8 @@ class TaskRegistry:
     ) -> List[SharedTask]:
         query = (
             "SELECT task_id, kind, idempotency_key, device_id, status,"
-            " payload, progress, result, error, created_at, updated_at"
+            " payload, progress, result, error, created_at, updated_at,"
+            " priority"
             " FROM shared_tasks"
         )
         clauses: List[str] = []
@@ -895,9 +930,14 @@ class TaskRegistry:
 
     @_serialized
     def pending_ids(self) -> List[str]:
-        """Return tasks that were accepted but never started (e.g. a restart)."""
+        """Return tasks that were accepted but never started (e.g. a restart).
+
+        Ordered by priority then submission time, so a restart resumes urgent
+        work first and equal-priority work in the order it arrived.
+        """
         rows = self._conn.execute(
-            "SELECT task_id FROM shared_tasks WHERE status = ? ORDER BY created_at",
+            "SELECT task_id FROM shared_tasks WHERE status = ?"
+            " ORDER BY priority ASC, created_at ASC",
             (TASK_PENDING,),
         ).fetchall()
         return [str(row[0]) for row in rows]
@@ -934,6 +974,7 @@ class TaskRunner:
         idempotency_key: Any,
         device_id: Any = "",
         payload: Optional[Dict[str, Any]] = None,
+        priority: Any = None,
     ) -> Tuple[SharedTask, bool]:
         """Accept a task and start it only for the submission that created it.
 
@@ -946,6 +987,7 @@ class TaskRunner:
             idempotency_key=idempotency_key,
             device_id=device_id,
             payload=payload,
+            priority=priority,
         )
         if created or task.status == TASK_PENDING:
             self._start(task.task_id)

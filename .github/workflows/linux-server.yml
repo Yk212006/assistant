@@ -87,8 +87,10 @@ jobs:
           sudo mkdir -p /opt/openjarvis/.venv/bin /etc/openjarvis
           # A stand-in `jarvis` records the argv the unit actually executed,
           # so the check below proves the unit runs `backup schedule` and
-          # nothing else (no --force, no passphrase argument).
-          printf '#!/bin/sh\nprintf "%%s" "$*" > /var/tmp/jarvis-args\n' \
+          # nothing else (no --force, no passphrase argument). The marker lives
+          # under /opt/openjarvis because the unit sets PrivateTmp=true, so a
+          # /var/tmp marker would only exist inside the unit's private tmpfs.
+          printf '#!/bin/sh\nprintf "%%s" "$*" > /opt/openjarvis/ci-args\n' \
             | sudo tee /opt/openjarvis/.venv/bin/jarvis >/dev/null
           sudo chmod 0755 /opt/openjarvis/.venv/bin/jarvis
           printf 'OPENJARVIS_API_KEY=%s\nNICO_BACKUP_PASSPHRASE=%s\n' \
@@ -115,9 +117,15 @@ jobs:
               exit 0
               ;;
           esac
+          # systemd-analyze only parses the checked-in files; the manager needs
+          # them installed before it can start the unit.
+          sudo install -m 0644 \
+            deploy/systemd/openjarvis-backup.service \
+            deploy/systemd/openjarvis-backup.timer \
+            /etc/systemd/system/
           sudo systemctl daemon-reload
           sudo systemctl start openjarvis-backup.service
-          test "$(sudo cat /var/tmp/jarvis-args)" = "backup schedule"
+          test "$(sudo cat /opt/openjarvis/ci-args)" = "backup schedule"
           sudo systemctl enable --now openjarvis-backup.timer
           systemctl list-timers openjarvis-backup.timer --no-pager \
             | grep -q openjarvis-backup

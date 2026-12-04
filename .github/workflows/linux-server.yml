@@ -162,6 +162,7 @@ jobs:
 
       - name: Migrate that database through systemd as the service user
         run: |
+          set -o pipefail
           # The installed unit's restrictions, applied to the real CLI: an
           # unprivileged user, a read-only /usr and /etc, a private /tmp and
           # UMask=0077. `jarvis nico resources` opens the scheduler store,
@@ -179,8 +180,8 @@ jobs:
             --property=PrivateTmp=yes \
             --property=UMask=0077 \
             "$PWD/.venv/bin/jarvis" resources --json \
-            | tee /tmp/nico-fix6-resources.json
-          python3 - <<'PY'
+            2>&1 | tee /tmp/nico-fix6-resources.json
+          python3 - 2>&1 <<'PY' | tee /tmp/nico-fix6-parse.log
           import json
           from pathlib import Path
 
@@ -262,6 +263,24 @@ jobs:
         run: |
           uv run pytest tests/nico/test_tls.py tests/nico/test_remote.py \
             -q --tb=short
+
+      # A failing systemd step explains itself here: the workflow log needs a
+      # token to read, the annotations do not.
+      - name: Report a failed systemd step
+        if: failure()
+        run: |
+          for unit in nico-fix6-migrate nico-fix6-backup nico-fix6-backup-again; do
+            sudo journalctl -u "$unit" --no-pager -n 1 2>/dev/null \
+              | while read -r line; do
+                  echo "::error::${unit}: ${line}"
+                done || true
+          done
+          tail -n 3 /tmp/nico-fix6-parse.log 2>/dev/null | while read -r line; do
+            echo "::error::check: ${line}"
+          done || true
+          tail -n 2 /tmp/nico-fix6-resources.json 2>/dev/null | while read -r line; do
+            echo "::warning::cli: ${line}"
+          done || true
 
   chromium-sandbox:
     name: Chromium under the unit sandbox (Ubuntu 24.04)

@@ -3069,6 +3069,57 @@ Windows numbers.
    asserts the four always-present sections (`resources`, `admission`, `models`,
    `storage`) and leaves `tasks` to the run that has a database.
 
+4. **A unit test depended on the host's Ollama.** Ubuntu failed
+   `test_an_idle_model_makes_room_for_the_next_one` with
+   `1 model(s) are already resident (qwen2.5:3b (0 reference(s))); 'llama3:8b'
+   would exceed the residency limit`. The test never injected an unloader, so
+   the eviction fell through to the engine's own unload API: it passed on the
+   Windows development host, which happens to have Ollama listening, and failed
+   on a runner with none. It now injects `Unloader()` and asserts the eviction
+   and both loader calls, so it measures the manager and cannot reach a real
+   engine.
+5. **A backup test depended on Windows DPAPI.** Ubuntu failed
+   `test_space_is_rechecked_before_the_archive_is_written`: the assertion
+expected `Not enough free space` but got the encryption refusal. The test called
+   `create_backup` with no passphrase; Windows encrypts with DPAPI, Linux has no
+   built-in cipher, so the command refused before the write-time recheck the
+   test is about. It now passes a passphrase — the path a Linux server uses — so
+   the second `check_space` call is reached on every platform.
+
+Neither defect weakens a test: item 4 adds an assertion, item 5 makes the test
+reach the code it claims to cover. Both were invisible on Windows for the same
+reason — the developer host supplies what the runner does not.
+
+6. **The live fixture lost the engine registration the suite clears.**
+   `tests/conftest.py` clears every registry before each test, so the
+   import-time `ollama` registration that `openjarvis.engine.ollama` performs was
+   gone by the time `test_model_lifecycle_live.py`'s fixture asked for it. Ubuntu
+   reported `Local engine 'ollama' is not reachable` and the five live tests
+   skipped — and because the job fails on a skip, a setup failure surfaced as a
+   failed job instead of a silent pass. The fixture now imports the module and
+   re-registers the engine when `EngineRegistry.contains("ollama")` is false.
+   Verified locally against this host's Ollama 0.40.19: the five tests skip only
+   for a missing model.
+7. **The service could not execute a CLI inside a home-directory checkout.** The
+   migration step ran `systemd-run … User=openjarvis … $PWD/.venv/bin/jarvis`
+   and exited **203 (EXIT_EXEC)**: `/home/runner` is not traversable by other
+   users, so the service user could not reach the interpreter. The step now
+   grants `o+x` on the four parent directories and proves the executable before
+   using it — `runuser -u openjarvis -- … jarvis --version` printed
+   `jarvis, version 0.0.1.dev1+unknown.g19a64e70f`. This is a deployment rule,
+   not a CI quirk: a unit must not point into a directory its user cannot
+   traverse.
+8. **Two workflow assertions could not report their own failure, and one could
+   pass without checking anything.** Steps that piped a command into `tee` hid
+   that command's exit status, and the temporary-file check handed `find` `\\(`
+   inside a quoted substitution: `find` rejected the expression, wrote its error
+   into a pipe that only counted lines, and the "zero leftovers" assertion passed
+   on an empty stream. Both were fixed (explicit `set -o pipefail`; a directory
+   listing counted with `grep -c`), and the failing step now records the unit
+   status, the JSON grep, the archive count and the leftover count on one line
+   that the reporter annotates. With the honest check the duplicate-wake-up step
+   is green: one archive, `"ran": false`, zero leftovers.
+
 The harness itself had two bugs during development (a cache assertion built on a
 zero-interval governor, and an isolation check that needed a fresh process
 because the home resolves once per process). Both were fixed before the run
@@ -3172,10 +3223,9 @@ a half to a tick. It is recorded rather than hidden.
   `nvidia-smi`-absent behaviour, the integrated-GPU reporting and the shared
   memory semantics are covered by tests; a discrete-GPU machine would exercise
   `_vram_used_mb` for the first time.
-- **The Ubuntu run itself.** See 32.13.9: the workflow is extended and its
-  commands were checked locally against the real CLI, but the Ubuntu execution
-  requires the branch to be pushed, which is the authorization step this pass
-  stops at.
+- **The Ubuntu run itself.** Recorded in 32.13.9: four green jobs on
+  `ubuntu-24.04`. What remains open there is the measurement and artifact data,
+  which stays in the job log.
 
 ### 32.13.8 Local results in this pass
 
@@ -3202,12 +3252,44 @@ added.
 
 ### 32.13.9 The Ubuntu run
 
-The Ubuntu workflow is the only evidence that counts for Linux, and running it
-requires the branch to be pushed. That is the authorization boundary this pass
-stops at: the four jobs (`server-suites`, `chromium-sandbox`, `audit-fix-6`,
-`ollama-lifecycle`) are extended and locally validated — the YAML parses, every
-shell command the new steps use was run against this checkout's real CLI — but
-no Ubuntu result is claimed here. When the push is authorized, the run URL,
-the per-job conclusions, the harness JSON artifact and the Ollama test output
-belong in this subsection, and anything that fails there belongs in 32.13.2 as a
-defect rather than in a footnote.
+The branch was pushed and the extended workflow ran on `ubuntu-24.04`. The run
+quoted here is
+[run 47322513304](https://github.com/Yk212006/assistant/actions/runs/47322513304),
+commit `5607f8e`, 2026-12-04T11:08:52Z → 11:11:59Z, and **all four jobs are
+green**:
+
+| Job | Steps that ran green | What it proves |
+| --- | --- | --- |
+| `Server suites (Ubuntu 24.04)` | 21/21, including `Verify the systemd units parse`, `Seed a pre-Audit-Fix-6 scheduler database`, `Migrate that database through systemd as the service user`, `Verify the service migrated the database without losing work`, `Run the real backup unit against the migrated state`, `A second wake-up must not duplicate the backup`, the backup-scheduler suites, and the TLS / Tailscale refusal suites | a real systemd activation of the CLI migrates a legacy database as `openjarvis`, writes a `0600` archive that decrypts and hash-verifies, and does not duplicate it on a second wake-up |
+| `Audit Fix 6 resource governance (Ubuntu 24.04)` | 17/17, including `Run every Audit Fix 6 module on its own`, the server and scheduler regression suites, `Verify resource management on the real filesystem` (96 MB tmpfs), the diagnostics command, the measurements and the report upload | the eight Audit Fix 6 modules pass individually on Linux, the disk guard refuses on a genuinely small filesystem, and the diagnostics report renders |
+| `Model lifecycle against a real Ollama (Ubuntu 24.04)` | 15/15, including the install, the bounded readiness probe, the model pull, `Run the live lifecycle tests` and `Show what the engine kept resident` | the five live tests ran against a real engine with **no skips** (the job fails on a skip) |
+| `Chromium under the unit sandbox (Ubuntu 24.04)` | 11/11, including `Launch Chromium with the server unit's restrictions` | the browser starts under the server unit's sandbox properties |
+
+Run ids seen on the way there: `47314742524`, `47315916514`, `47316976494`,
+`47318634678`, `47320438052`, `47321311096`. Every failure in them is recorded
+as a defect in 32.13.2 — none was answered by skipping a test, dropping a job or
+loosening an assertion.
+
+**What the service user actually printed.** The workflow log needs a token, so
+the steps re-publish their output as check-run annotations; these lines are
+quoted from the annotation stream of the runs that first turned the steps green:
+
+| Evidence | Value |
+| --- | --- |
+| CLI executed as the service user | `as-openjarvis: jarvis, version 0.0.1.dev1+unknown.g19a64e70f` |
+| migrated scheduler, read back over raw SQL | `check: task counts: {'counts': {'active': 1}, 'by_priority': {'3': 1}, …}` |
+| diagnostics sections | `['admission', 'generated_at', 'models', 'resources', 'storage', 'tasks']` |
+| the archive the service wrote | `-rw------- 1 openjarvis openjarvis 5153 Dec  4 11:04 nico-backup-20261204-110443.nico` |
+| second wake-up | `Finished nico-fix6-backup-again.service - … jarvis backup schedule --json`, one archive in the directory, `"ran": false` |
+
+The migration order in 32.13.3 is the one that ran: the pre-upgrade row kept
+`priority = 3`, `deadline` came back `NULL`, the run log survived, and the
+`scheduled_tasks` write happened inside the unit, not in the verifying process.
+
+**Limits of this evidence.** The harness JSON artifact, the measured Linux
+timings and the `ollama` job's `/api/ps` listing all live in the token-gated job
+log; the steps that produce them are green, but their numbers are not transcribed
+into this document, and §32.13.6 therefore stays a Windows comparison rather
+than a Linux claim. The hardware gaps in 32.13.7 are unchanged: no Iris Xe, no
+16 GB laptop, no `nvidia-smi` host, so the discrete-GPU branch of
+`_vram_used_mb` is still exercised only by tests.

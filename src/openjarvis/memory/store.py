@@ -126,13 +126,24 @@ def _cross_process_lock(lock_path: Path) -> Iterator[None]:
 
 @dataclass(slots=True)
 class Fact:
-    """A single durable memory entry."""
+    """A single durable memory entry.
+
+    ``kind`` and ``scope`` are optional metadata added for scoped memory
+    (NICO's personal/project/preference/summary tiers). Legacy rows load them
+    as empty strings and keep working; every existing reader ignores them.
+    """
 
     text: str
     source: str = ""
     created_at: float = 0.0
     # Provenance tier: one of the TRUST_* constants above ("" for legacy rows).
     trust: str = ""
+    # Memory category: "fact" | "preference" | "project" | "summary" ("" legacy).
+    kind: str = ""
+    # Isolation scope, e.g. "user:<id>" or "project:<name>" ("" legacy).
+    scope: str = ""
+    # Last correction time; 0.0 for rows that were never corrected.
+    updated_at: float = 0.0
 
     @property
     def trusted_for_recall(self) -> bool:
@@ -188,6 +199,39 @@ class FactStore(ABC):
         return sum(
             bool(self.add_with_trust(text, source=source, trust=trust))
             for text in texts
+        )
+
+    def add_entry(
+        self,
+        text: str,
+        *,
+        source: str = "",
+        trust: str = "",
+        kind: str = "",
+        scope: str = "",
+    ) -> bool:
+        """Store one memory entry carrying ``kind``/``scope`` metadata.
+
+        Backends that cannot persist the extra metadata fall back to the plain
+        provenance-aware write, so scoped recall degrades to unscoped rather
+        than silently storing nothing.
+        """
+        return bool(self.add_with_trust(text, source=source, trust=trust))
+
+    def update(self, index: int, text: str, *, source: str | None = None) -> bool:
+        """Replace the text of the *index*-th fact (0-based, as ``list`` returns).
+
+        Backends without mutation support raise instead of pretending the
+        correction succeeded.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not support in-place memory correction"
+        )
+
+    def remove(self, index: int) -> bool:
+        """Delete the *index*-th fact. Return ``True`` if it existed."""
+        raise NotImplementedError(
+            f"{type(self).__name__} does not support individual memory deletion"
         )
 
     def promote_reviewed(self, index: int, expected_text: str) -> bool:
@@ -266,6 +310,9 @@ class LocalFactStore(FactStore):
                     source=str(obj.get("source", "")),
                     created_at=float(obj.get("created_at", 0.0) or 0.0),
                     trust=str(obj.get("trust", "")),
+                    kind=str(obj.get("kind", "")),
+                    scope=str(obj.get("scope", "")),
+                    updated_at=float(obj.get("updated_at", 0.0) or 0.0),
                 )
             )
         return facts
@@ -338,6 +385,87 @@ class LocalFactStore(FactStore):
 
     def add_with_trust(self, text: str, source: str = "", trust: str = "") -> bool:
         return self.add(text, source=source, trust=trust)
+
+    def add_entry(
+        self,
+        text: str,
+        *,
+        source: str = "",
+        trust: str = "",
+        kind: str = "",
+        scope: str = "",
+    ) -> bool:
+        """Store a fact with its memory category and isolation scope.
+
+        Duplicate detection is scoped: the same sentence stored for two
+        different users (or projects) is two distinct memories, while a repeat
+        inside one scope is deduplicated.
+        """
+        text = (text or "").strip()
+        if not text:
+            return False
+        trust = (trust or "").strip().lower()
+        kind = (kind or "").strip().lower()
+        scope = (scope or "").strip()
+        with self._lock, _cross_process_lock(self._lock_path()):
+            self._sync_from_disk_locked()
+            lowered = text.lower()
+            duplicate = next(
+                (
+                    fact
+                    for fact in self._facts
+                    if fact.text.lower() == lowered
+                    and (fact.kind or "") == kind
+                    and (fact.scope or "") == scope
+                ),
+                None,
+            )
+            if duplicate is not None:
+                if trust not in _RECALLABLE_TIERS and duplicate.trusted_for_recall:
+                    duplicate.trust = trust or TRUST_UNTRUSTED
+                    self._flush()
+                return False
+            self._facts.append(
+                Fact(
+                    text=text,
+                    source=source,
+                    created_at=time.time(),
+                    trust=trust,
+                    kind=kind,
+                    scope=scope,
+                )
+            )
+            if len(self._facts) > self._max_facts:
+                self._facts = self._facts[-self._max_facts :]
+            self._flush()
+        return True
+
+    def update(self, index: int, text: str, *, source: str | None = None) -> bool:
+        """Replace one fact's text, preserving its kind/scope/trust metadata."""
+        text = (text or "").strip()
+        if not text:
+            return False
+        with self._lock, _cross_process_lock(self._lock_path()):
+            self._sync_from_disk_locked()
+            if not 0 <= index < len(self._facts):
+                return False
+            fact = self._facts[index]
+            fact.text = text
+            if source is not None:
+                fact.source = source
+            fact.updated_at = time.time()
+            self._flush()
+        return True
+
+    def remove(self, index: int) -> bool:
+        """Delete one fact by position, returning whether it existed."""
+        with self._lock, _cross_process_lock(self._lock_path()):
+            self._sync_from_disk_locked()
+            if not 0 <= index < len(self._facts):
+                return False
+            del self._facts[index]
+            self._flush()
+        return True
 
     def set_trust(self, index: int, trust: str) -> bool:
         trust = (trust or "").strip().lower()

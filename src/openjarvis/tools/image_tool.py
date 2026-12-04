@@ -52,7 +52,7 @@ class ImageGenerateTool(BaseTool):
                 "required": ["prompt"],
             },
             category="media",
-            required_capabilities=["network:fetch"],
+            required_capabilities=["network:fetch", "file:write"],
         )
 
     def execute(self, **params: Any) -> ToolResult:

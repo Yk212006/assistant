@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
+import time
 import uuid
 import weakref
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from openjarvis.core.paths import get_config_dir
 from openjarvis.core.types import Message, Role, ToolCall
@@ -29,6 +31,7 @@ from openjarvis.server.models import (
     StreamChoice,
     UsageInfo,
 )
+from openjarvis.server.multidevice import ConversationNotFound
 
 router = APIRouter()
 
@@ -155,6 +158,307 @@ def _ensure_identity_prompt(messages: list[Message], app_config) -> list[Message
     return [combined_system, *non_system_messages]
 
 
+# ---------------------------------------------------------------------------
+# Shared multi-device conversations
+# ---------------------------------------------------------------------------
+#
+# One central server keeps the conversation and every authorized client adds
+# to it through the same completion endpoint, instead of each client keeping
+# a private copy. Every field that opts in is optional, so an ordinary
+# OpenAI-compatible client — and every previous behaviour — is unchanged:
+# with none of them set, none of this runs.
+
+
+@dataclass(slots=True)
+class _SharedChat:
+    """The one shared conversation a chat request belongs to."""
+
+    state: Any
+    conversation_id: str
+    client_message_id: str
+    device_id: str
+
+
+def _shared_chat_scope(
+    request: Request, request_body: ChatCompletionRequest
+) -> "_SharedChat | None":
+    """Resolve the shared conversation for this request, or ``None``.
+
+    ``None`` means the server has no shared state (a plain local server) or
+    the caller named no conversation, so the handler behaves exactly as it
+    did before this integration. A naming failure is logged and also
+    degrades to ``None``: a reply is never lost because bookkeeping broke.
+    """
+    shared_state = getattr(request.app.state, "multi_device", None)
+    if shared_state is None:
+        return None
+    conversation_id = str(getattr(request_body, "conversation_id", "") or "").strip()
+    conversation_key = str(getattr(request_body, "conversation_key", "") or "").strip()
+    if not conversation_id and not conversation_key:
+        return None
+    device_id = str(getattr(request.state, "device_id", "") or "")
+    title = ""
+    for message in reversed(request_body.messages or []):
+        if message.role == "user" and message.content:
+            title = message.content.strip()[:120]
+            break
+    log = logging.getLogger("openjarvis.server")
+    try:
+        if conversation_id:
+            try:
+                shared_state.conversations.get(conversation_id)
+            except ConversationNotFound:
+                # A client that keeps its own local id may send both fields.
+                # Its id is not the server's, so the key names the server
+                # conversation; with no key there is nothing to continue and
+                # the request is served as an ordinary, unrecorded chat.
+                if not conversation_key:
+                    raise
+                conversation, _created = shared_state.conversations.ensure_conversation(
+                    conversation_key, title=title, device_id=device_id
+                )
+                conversation_id = conversation.conversation_id
+        else:
+            conversation, _created = shared_state.conversations.ensure_conversation(
+                conversation_key, title=title, device_id=device_id
+            )
+            conversation_id = conversation.conversation_id
+    except Exception as exc:  # noqa: BLE001 - never fail a reply here
+        log.warning(
+            "Shared conversation %r is unavailable: %s",
+            conversation_id or conversation_key,
+            exc,
+        )
+        return None
+    return _SharedChat(
+        shared_state,
+        conversation_id,
+        str(getattr(request_body, "client_message_id", "") or "").strip(),
+        device_id,
+    )
+
+
+def _shared_remember_user(scope: _SharedChat, text: str) -> None:
+    """Store the user turn once, keyed by the caller's message id."""
+    if not scope.client_message_id or not text:
+        return
+    try:
+        scope.state.conversations.append_message(
+            scope.conversation_id,
+            "user",
+            text,
+            client_message_id=scope.client_message_id,
+            device_id=scope.device_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - reported, not swallowed
+        logging.getLogger("openjarvis.server").warning(
+            "Shared conversation could not store the user turn: %s", exc
+        )
+
+
+def _shared_remember_reply(scope: _SharedChat, content: str) -> None:
+    """Store the assistant turn once, so all devices read the same reply."""
+    if not content:
+        return
+    client_id = (
+        f"{scope.client_message_id}:assistant" if scope.client_message_id else ""
+    )
+    try:
+        scope.state.conversations.append_message(
+            scope.conversation_id,
+            "assistant",
+            content,
+            client_message_id=client_id,
+            device_id=scope.device_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - reported, not swallowed
+        logging.getLogger("openjarvis.server").warning(
+            "Shared conversation could not store the reply: %s", exc
+        )
+
+
+def _shared_reserve(scope: _SharedChat):
+    """Claim the one generation slot for this request."""
+    try:
+        return scope.state.conversations.reserve_reply(
+            scope.conversation_id, scope.client_message_id
+        )
+    except Exception as exc:  # noqa: BLE001 - reported to the caller
+        logging.getLogger("openjarvis.server").warning(
+            "Shared conversation state is unavailable: %s", exc
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Shared conversation state is unavailable, so this request "
+                "cannot be served idempotently. Retry once it is back."
+            ),
+        ) from exc
+
+
+def _shared_release(scope: _SharedChat) -> None:
+    """Drop a claim whose generation produced nothing, so a retry may run."""
+    if not scope.client_message_id:
+        return
+    try:
+        scope.state.conversations.release_reply(
+            scope.conversation_id, scope.client_message_id
+        )
+    except Exception as exc:  # noqa: BLE001 - reported, not swallowed
+        logging.getLogger("openjarvis.server").warning(
+            "Shared conversation could not release the claim: %s", exc
+        )
+
+
+def _shared_finish(scope: _SharedChat, response) -> None:
+    """Record a completed non-streaming reply and finish its claim."""
+    content = _response_content(response)
+    _shared_remember_reply(scope, content)
+    if not scope.client_message_id:
+        return
+    try:
+        payload = response.model_dump(mode="json")
+    except Exception:  # noqa: BLE001 - keep the text if serialising fails
+        payload = {"content": content}
+    try:
+        scope.state.conversations.complete_reply(
+            scope.conversation_id, scope.client_message_id, payload
+        )
+    except Exception as exc:  # noqa: BLE001 - reported, not swallowed
+        logging.getLogger("openjarvis.server").warning(
+            "Shared conversation could not record the reply: %s", exc
+        )
+
+
+def _shared_finish_stream(scope: _SharedChat, content: str) -> None:
+    """Record the text a completed stream produced and finish its claim."""
+    _shared_remember_reply(scope, content)
+    if not scope.client_message_id:
+        return
+    try:
+        scope.state.conversations.complete_reply(
+            scope.conversation_id,
+            scope.client_message_id,
+            {"content": content, "finish_reason": "stop", "stream": True},
+        )
+    except Exception as exc:  # noqa: BLE001 - reported, not swallowed
+        logging.getLogger("openjarvis.server").warning(
+            "Shared conversation could not record the streamed reply: %s", exc
+        )
+
+
+def _scope_stream_deltas(line: str) -> list[str]:
+    """Extract the assistant text from one ``data:`` frame of an SSE stream."""
+    if not line.startswith("data: "):
+        return []
+    data = line[6:].strip()
+    if not data or data == "[DONE]":
+        return []
+    try:
+        payload = json.loads(data)
+    except ValueError:
+        return []
+    choices = payload.get("choices") or []
+    if not choices:
+        return []
+    delta = choices[0].get("delta") or {}
+    text = delta.get("content")
+    return [text] if isinstance(text, str) and text else []
+
+
+def _shared_stream(inner, scope: _SharedChat):
+    """Pass a streaming response through unchanged and record its reply.
+
+    The bytes the client receives are the handler's own; this only reads the
+    data frames to store the assistant text once, so a reconnecting device
+    and a later turn see the same conversation. An interrupted stream is not
+    recorded as a reply: that generation was cut, so its claim is released
+    and the user may regenerate it.
+    """
+
+    async def body():
+        buffered = ""
+        pieces: list[str] = []
+        completed = False
+        try:
+            async for chunk in inner.body_iterator:
+                text = (
+                    chunk.decode("utf-8", "ignore")
+                    if isinstance(chunk, (bytes, bytearray))
+                    else str(chunk)
+                )
+                buffered += text
+                lines = buffered.split("\n")
+                buffered = lines.pop()
+                for line in lines:
+                    pieces.extend(_scope_stream_deltas(line))
+                yield chunk
+            pieces.extend(_scope_stream_deltas(buffered))
+            completed = True
+        finally:
+            if completed:
+                _shared_finish_stream(scope, "".join(pieces))
+            else:
+                _shared_release(scope)
+
+    return StreamingResponse(
+        body(),
+        media_type=inner.media_type,
+        headers=dict(inner.headers),
+    )
+
+
+def _shared_replay(stored: dict, *, stream: bool, model: str):
+    """Return the reply already recorded for a retried request.
+
+    A non-streaming retry gets exactly the response the first call returned.
+    A streaming retry cannot be replayed byte for byte (the individual
+    chunks are not stored), so the stored text is replayed as one final
+    chunk, marked ``X-OpenJarvis-Replay`` so a client can tell.
+    """
+    if not stream:
+        return JSONResponse(content=stored, headers={"X-OpenJarvis-Replay": "1"})
+    content = str(stored.get("content") or "")
+    first = {
+        "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
+        "object": "chat.completion.chunk",
+        "created": int(time.time()),
+        "model": stored.get("model") or model,
+        "choices": [
+            {
+                "index": 0,
+                "delta": {"role": "assistant", "content": content},
+                "finish_reason": None,
+            }
+        ],
+    }
+    last = {
+        **first,
+        "choices": [
+            {
+                "index": 0,
+                "delta": {},
+                "finish_reason": str(stored.get("finish_reason") or "stop"),
+            }
+        ],
+    }
+
+    async def events():
+        yield f"data: {json.dumps(first)}\n\n"
+        yield f"data: {json.dumps(last)}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-OpenJarvis-Replay": "1",
+        },
+    )
+
+
 @router.post("/v1/chat/completions")
 async def chat_completions(request_body: ChatCompletionRequest, request: Request):
     """Handle chat completion requests (streaming and non-streaming)."""
@@ -275,6 +579,32 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 exc_info=True,
             )
 
+    # Shared multi-device conversations: when the caller names one, this
+    # request belongs to that conversation. Its user turn is stored once
+    # under the caller's message id, and a retried request returns the reply
+    # the server already recorded instead of generating a second answer.
+    shared = _shared_chat_scope(request, request_body)
+    if shared is not None:
+        from openjarvis.server.multidevice import (
+            REPLY_COMPLETED,
+            REPLY_PENDING,
+        )
+
+        _shared_remember_user(shared, query_text_for_complexity)
+        if shared.client_message_id:
+            status, stored = _shared_reserve(shared)
+            if status == REPLY_COMPLETED and stored is not None:
+                return _shared_replay(stored, stream=request_body.stream, model=model)
+            if status == REPLY_PENDING:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "This request is already being generated on the "
+                        "central server; retry once it finishes."
+                    ),
+                    headers={"Retry-After": "5"},
+                )
+
     if request_body.stream:
         # When the client passes `tools`, stream the model's raw
         # OpenAI-compat function-calling decision directly from the engine
@@ -287,36 +617,47 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
         # configured server agent so its server-side tool loop is available
         # to the desktop UI and other stream:true clients (#735). Fall back to
         # direct token streaming when no tool-bearing agent is configured.
-        if request_body.tools:
-            return await _handle_stream_tools(
-                engine,
-                model,
-                request_body,
-                complexity_info,
-                app_config=config,
-                bus=getattr(request.app.state, "bus", None),
-                memory_service=getattr(request.app.state, "memory_service", None),
-            )
-        if use_server_agent:
-            return await _handle_agent_stream(
-                agent,
-                model,
-                request_body,
-                complexity_info,
-                trace_store=getattr(request.app.state, "trace_store", None),
-                bus=getattr(request.app.state, "bus", None),
-                memory_service=getattr(request.app.state, "memory_service", None),
-            )
-        return await _handle_stream(
-            engine,
-            model,
-            request_body,
-            complexity_info,
-            trace_store=getattr(request.app.state, "trace_store", None),
-            app_config=config,
-            bus=getattr(request.app.state, "bus", None),
-            memory_service=getattr(request.app.state, "memory_service", None),
-        )
+        try:
+            if request_body.tools:
+                streaming = await _handle_stream_tools(
+                    engine,
+                    model,
+                    request_body,
+                    complexity_info,
+                    app_config=config,
+                    bus=getattr(request.app.state, "bus", None),
+                    memory_service=getattr(request.app.state, "memory_service", None),
+                )
+            elif use_server_agent:
+                streaming = await _handle_agent_stream(
+                    agent,
+                    model,
+                    request_body,
+                    complexity_info,
+                    trace_store=getattr(request.app.state, "trace_store", None),
+                    bus=getattr(request.app.state, "bus", None),
+                    memory_service=getattr(request.app.state, "memory_service", None),
+                )
+            else:
+                streaming = await _handle_stream(
+                    engine,
+                    model,
+                    request_body,
+                    complexity_info,
+                    trace_store=getattr(request.app.state, "trace_store", None),
+                    app_config=config,
+                    bus=getattr(request.app.state, "bus", None),
+                    memory_service=getattr(request.app.state, "memory_service", None),
+                )
+        except Exception:
+            # Nothing was streamed, so the claim is released and the user
+            # can retry rather than waiting for it to go stale.
+            if shared is not None:
+                _shared_release(shared)
+            raise
+        if shared is None:
+            return streaming
+        return _shared_stream(streaming, shared)
 
     # Non-streaming: use agent if available, otherwise direct engine call.
     #
@@ -338,27 +679,41 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     # ``engine.generate()``) both make blocking upstream calls; run them in a
     # worker thread so a slow/wedged non-streaming request can't stall the
     # event loop and every other concurrent request with it.
-    if use_server_agent:
-        response = await asyncio.to_thread(
-            _handle_agent,
-            agent,
-            model,
-            request_body,
-            complexity_info,
-            trace_store=getattr(request.app.state, "trace_store", None),
-            bus=getattr(request.app.state, "bus", None),
-        )
-    else:
-        bus = getattr(request.app.state, "bus", None)
-        response = await asyncio.to_thread(
-            _handle_direct,
-            engine,
-            model,
-            request_body,
-            bus=bus,
-            complexity_info=complexity_info,
-            app_config=config,
-        )
+    try:
+        if use_server_agent:
+            response = await asyncio.to_thread(
+                _handle_agent,
+                agent,
+                model,
+                request_body,
+                complexity_info,
+                trace_store=getattr(request.app.state, "trace_store", None),
+                bus=getattr(request.app.state, "bus", None),
+            )
+        else:
+            bus = getattr(request.app.state, "bus", None)
+            response = await asyncio.to_thread(
+                _handle_direct,
+                engine,
+                model,
+                request_body,
+                bus=bus,
+                complexity_info=complexity_info,
+                app_config=config,
+            )
+    except Exception:
+        # The generation produced no reply, so the request's claim is
+        # released: the client can retry immediately instead of waiting for
+        # it to go stale. Work already done upstream may be repeated.
+        if shared is not None:
+            _shared_release(shared)
+        raise
+
+    # Store the completed exchange in the shared conversation before the
+    # best-effort memory hand-off, so another device sees it even if memory
+    # bookkeeping fails.
+    if shared is not None:
+        _shared_finish(shared, response)
 
     # Hand the completed exchange to the background memory service.
     _remember_exchange(
@@ -646,6 +1001,30 @@ def _get_agent_model_lock(agent: Any) -> threading.Lock:
         return lock
 
 
+def _nico_model_reference(config, model_id: str):
+    """Guard a resident local model against eviction while a request runs.
+
+    One context manager, no engine call: it counts the request only when the
+    model is already resident, which is exactly the guarantee the model
+    lifecycle manager needs. It is a no-op for plain OpenJarvis and for any
+    failure to build the manager, so a diagnostics-side fault can never break
+    a reply.
+    """
+    from contextlib import nullcontext
+
+    if config is None or not model_id:
+        return nullcontext()
+    try:
+        from openjarvis.nico.model_lifecycle import get_model_lifecycle
+        from openjarvis.nico.profile import nico_active
+
+        if not nico_active(config):
+            return nullcontext()
+        return get_model_lifecycle(config).reference(model_id, purpose="chat")
+    except Exception:  # noqa: BLE001 - lifecycle bookkeeping must not break chat
+        return nullcontext()
+
+
 def _handle_agent(
     agent,
     model: str,
@@ -680,20 +1059,38 @@ def _handle_agent(
     # Locked for the full override-run-restore cycle (#759): only the
     # override/restore lines racing wouldn't be enough, since agent.run()
     # itself reads self._model throughout the call.
-    with _get_agent_model_lock(agent):
-        original_model = agent._model
-        if model:
-            agent._model = model
-        try:
-            if trace_store is not None:
-                from openjarvis.traces.collector import TraceCollector
+    #
+    # The run is also marked as an active conversation for NICO's admission
+    # control: while it lasts, background work is deferred and cooperative
+    # tasks are asked to yield. That is the guarantee behind "the user is never
+    # queued behind background work". It is a no-op for plain OpenJarvis.
+    from openjarvis.nico.admission import conversation_scope
 
-                collector = TraceCollector(agent, store=trace_store, bus=bus)
-                result = collector.run(input_text, context=ctx)
-            else:
-                result = agent.run(input_text, context=ctx)
-        finally:
-            agent._model = original_model
+    try:
+        from openjarvis.core.config import load_config
+
+        nico_config = load_config()
+    except Exception:  # noqa: BLE001 - a config fault must not block a reply
+        nico_config = None
+
+    with conversation_scope(nico_config):
+        with _get_agent_model_lock(agent):
+            original_model = agent._model
+            if model:
+                agent._model = model
+            try:
+                with _nico_model_reference(
+                    nico_config, model or getattr(agent, "_model", "")
+                ):
+                    if trace_store is not None:
+                        from openjarvis.traces.collector import TraceCollector
+
+                        collector = TraceCollector(agent, store=trace_store, bus=bus)
+                        result = collector.run(input_text, context=ctx)
+                    else:
+                        result = agent.run(input_text, context=ctx)
+            finally:
+                agent._model = original_model
 
     usage = UsageInfo(
         prompt_tokens=result.metadata.get("prompt_tokens", 0),

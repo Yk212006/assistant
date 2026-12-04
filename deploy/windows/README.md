@@ -1,5 +1,33 @@
 # OpenJarvis on native Windows
 
+## NICO
+
+NICO installs from this checkout with:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\windows\nico-install.ps1 -DryRun
+powershell -ExecutionPolicy Bypass -File deploy\windows\nico-install.ps1
+```
+
+The bootstrap checks `uv`, creates the environment and calls
+`nico install apply`, which writes a local-first config and the `nico` shim.
+It changes nothing without action, needs no administrator rights, and reports
+each prerequisite with the command that fixes it. Add `-Service` for the
+per-user logon task (ONLOGON, LIMITED), `-Startup` for a Startup-folder entry,
+`-Pull` for the model download and `-AddToPath` for the user PATH.
+
+```powershell
+nico install status
+nico install uninstall --yes          # keeps state
+nico install uninstall --yes --purge  # deletes it, after safety checks
+```
+
+The installer refuses to purge an unowned directory, the home directory or a
+drive root, and it reports a delete it could not perform instead of claiming
+success.
+
+---
+
 Phase-1 of the native-Windows-support RFC (#298). Mirrors the Linux
 (`deploy/systemd/`) and macOS (`deploy/launchd/`) deployments — but for
 PowerShell, without WSL2 or Docker.

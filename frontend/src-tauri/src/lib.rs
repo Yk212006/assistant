@@ -63,11 +63,13 @@ fn total_ram_gb() -> f64 {
     #[cfg(target_os = "windows")]
     {
         use std::process::Command;
-        // wmic returns TotalVisibleMemorySize in KB
-        if let Ok(output) = Command::new("wmic")
-            .args(["OS", "get", "TotalVisibleMemorySize", "/value"])
-            .output()
-        {
+        // wmic returns TotalVisibleMemorySize in KB. It is a console program,
+        // so without CREATE_NO_WINDOW this one probe flashes a Command Prompt
+        // before the user has seen the NICO window at all.
+        let mut probe = Command::new("wmic");
+        probe.args(["OS", "get", "TotalVisibleMemorySize", "/value"]);
+        childproc::quiet_std(&mut probe);
+        if let Ok(output) = probe.output() {
             if let Ok(s) = String::from_utf8(output.stdout) {
                 for line in s.lines() {
                     if let Some(val) = line.strip_prefix("TotalVisibleMemorySize=") {
@@ -251,10 +253,10 @@ fn resolve_bin(name: &str) -> String {
     // On Windows this uses `where.exe`, on Unix `which`.
     #[cfg(target_os = "windows")]
     {
-        if let Ok(output) = std::process::Command::new("where")
-            .arg(format!("{name}.exe"))
-            .output()
-        {
+        let mut probe = std::process::Command::new("where");
+        probe.arg(format!("{name}.exe"));
+        childproc::quiet_std(&mut probe);
+        if let Ok(output) = probe.output() {
             if output.status.success() {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 if let Some(first_line) = stdout.lines().next() {
@@ -414,8 +416,18 @@ impl ChildHandle {
 /// source reset.  Every subprocess on the boot path must opt in here (or call
 /// `kill_on_drop(true)` before `output()`).
 fn spawn_owned_child(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+    // Every boot child is a console program. It must run without a window, and
+    // it must belong to the job that takes its whole tree down with NICO.
+    childproc::quiet(cmd);
     cmd.kill_on_drop(true);
-    cmd.spawn()
+    let child = cmd.spawn()?;
+    if !childproc::adopt(&child) {
+        nicolog::event(
+            "process",
+            &format!("child pid {:?} could not join the shutdown job", child.id()),
+        );
+    }
+    Ok(child)
 }
 
 /// Rolling buffer holding the most recent ~16 KB of jarvis stderr.
@@ -432,6 +444,9 @@ struct BackendManager {
     jarvis: Option<ChildHandle>,
     jarvis_stderr_tail: StderrTail,
     boot_task: Option<tauri::async_runtime::JoinHandle<()>>,
+    /// Incremented for every `jarvis serve` NICO starts, so a watchdog from an
+    /// earlier boot cannot report the exit of a later one.
+    backend_generation: u64,
 }
 
 impl Default for BackendManager {
@@ -441,12 +456,14 @@ impl Default for BackendManager {
             jarvis: None,
             jarvis_stderr_tail: Arc::new(Mutex::new(Vec::new())),
             boot_task: None,
+            backend_generation: 0,
         }
     }
 }
 
 impl BackendManager {
     async fn stop_all(&mut self) {
+        nicolog::event("shutdown", "stopping every backend process NICO owns");
         if let Some(task) = self.boot_task.take() {
             task.abort();
             // `abort()` only requests cancellation.  Await it before touching
@@ -455,13 +472,18 @@ impl BackendManager {
             let _ = task.await;
         }
         if let Some(ref mut h) = self.jarvis {
+            let pid = h.child.id();
             h.kill().await;
+            nicolog::event("shutdown", &format!("jarvis serve pid {pid:?} stopped"));
         }
         self.jarvis = None;
         if let Some(ref mut h) = self.ollama {
+            let pid = h.child.id();
             h.kill().await;
+            nicolog::event("shutdown", &format!("ollama serve pid {pid:?} stopped"));
         }
         self.ollama = None;
+        nicolog::event("shutdown", "backend stopped");
     }
 }
 
@@ -617,6 +639,9 @@ fn spawn_jarvis_stderr_drainer(mut stderr: tokio::process::ChildStderr, tail: St
                 Ok(0) => break,  // EOF — child closed stderr
                 Err(_) => break, // pipe broke — also done
                 Ok(n) => {
+                    // Persistent copy first: the rolling buffer only exists for
+                    // as long as this process, the log outlives a crash.
+                    nicolog::backend(&String::from_utf8_lossy(&buf[..n]));
                     let mut t = tail.lock().await;
                     t.extend_from_slice(&buf[..n]);
                     if t.len() > STDERR_TAIL_LIMIT {
@@ -1004,6 +1029,7 @@ async fn verify_openjarvis_rust_extension(
     prepare_backend_python(&mut cmd);
     add_cargo_bin_to_path(&mut cmd);
     cmd.kill_on_drop(true);
+    childproc::quiet(&mut cmd);
 
     match cmd.output().await {
         Ok(out) if out.status.success() => Ok(()),
@@ -1051,6 +1077,7 @@ fn check_jarvis_port_available() -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
+    nicolog::event("boot", "boot sequence starting");
     // Never infer consent from a missing or malformed config. A fresh desktop
     // install must persist an explicit source choice before this function can
     // launch Ollama, contact a custom endpoint, or download a model.
@@ -1060,6 +1087,19 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
     };
     let mut pending_rollback = PendingInferenceRollback::new(&cfg);
     let plan = boot_plan(&cfg, total_ram_gb());
+    nicolog::event(
+        "boot",
+        &format!(
+            "source={} model={:?} launch_ollama={} root={:?}",
+            match cfg.kind {
+                SourceKind::Ollama => "ollama",
+                SourceKind::Custom => "custom",
+            },
+            cfg.model,
+            plan.launch_ollama,
+            find_project_root().map(|root| root.display().to_string()),
+        ),
+    );
     {
         let mut s = status.lock().await;
         *s = SetupStatus::starting(&cfg);
@@ -1083,32 +1123,53 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             s.detail = "Starting inference engine...".into();
         }
 
-        // Try the bundled sidecar first, fall back to system ollama
-        let ollama_child = {
+        let ollama_url = format!("http://127.0.0.1:{}/api/tags", OLLAMA_PORT);
+
+        // An Ollama that is already answering belongs to the user (or to its
+        // own tray app). Reuse it instead of racing a second `ollama serve`
+        // for the port and leaving a process NICO does not really own.
+        if wait_for_url(&ollama_url, Duration::from_millis(1_500)).await {
+            nicolog::event(
+                "ollama",
+                "an Ollama server is already answering on 127.0.0.1:11434; reusing it",
+            );
+        } else {
+            // Try the bundled sidecar first, fall back to system ollama
             let ollama_bin = resolve_bin("ollama");
             let mut sidecar_cmd = tokio::process::Command::new(&ollama_bin);
             sidecar_cmd
                 .arg("serve")
                 .env("OLLAMA_HOST", format!("127.0.0.1:{}", OLLAMA_PORT))
+                .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
             // Avoid LD_LIBRARY_PATH leak when running inside an AppImage (#455).
             prepare_subprocess_for_appimage(&mut sidecar_cmd);
             match spawn_owned_child(&mut sidecar_cmd) {
-                Ok(child) => Some(child),
-                Err(_) => None,
+                Ok(child) => {
+                    nicolog::event(
+                        "ollama",
+                        &format!("started {ollama_bin} serve (pid {:?})", child.id()),
+                    );
+                    backend.lock().await.ollama = Some(ChildHandle { child });
+                }
+                Err(err) => {
+                    nicolog::event("ollama", &format!("could not start {ollama_bin}: {err}"));
+                }
             }
-        };
 
-        if let Some(child) = ollama_child {
-            backend.lock().await.ollama = Some(ChildHandle { child });
-        }
-
-        let ollama_url = format!("http://127.0.0.1:{}/api/tags", OLLAMA_PORT);
-        if !wait_for_url(&ollama_url, Duration::from_secs(30)).await {
-            let mut s = status.lock().await;
-            s.error = Some("Could not start Ollama. Install it from https://ollama.com".into());
-            return;
+            if !wait_for_url(&ollama_url, Duration::from_secs(30)).await {
+                let stderr = read_jarvis_stderr_tail(&backend).await;
+                let mut s = status.lock().await;
+                s.error = Some(with_log_hint(if stderr.is_empty() {
+                    "Could not start Ollama. Install it from https://ollama.com".to_string()
+                } else {
+                    format!(
+                        "Could not start Ollama. Install it from https://ollama.com\n\nOllama output:\n{stderr}"
+                    )
+                }));
+                return;
+            }
         }
 
         {
@@ -1548,12 +1609,22 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
     prepare_backend_python(&mut sync_cmd);
     add_cargo_bin_to_path(&mut sync_cmd);
     sync_cmd.kill_on_drop(true);
+    childproc::quiet(&mut sync_cmd);
+    nicolog::event("deps", "running uv sync (no window; stderr captured)");
     let sync_output = sync_cmd.output().await;
     match sync_output {
         Ok(out) if !out.status.success() => {
             let stderr = String::from_utf8_lossy(&out.stderr);
+            nicolog::event(
+                "deps",
+                &format!("uv sync failed (code {:?})", out.status.code()),
+            );
             let mut s = status.lock().await;
-            s.error = Some(format_uv_sync_failure(root, out.status.code(), &stderr));
+            s.error = Some(with_log_hint(format_uv_sync_failure(
+                root,
+                out.status.code(),
+                &stderr,
+            )));
             return;
         }
         Err(e) => {
@@ -1615,10 +1686,16 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
     for (key, value) in cloud_keys_for_inference(&cfg) {
         cmd.env(&key, &value);
     }
+    nicolog::event(
+        "server",
+        &format!("launching {} {}", uv_bin, serve_argv.join(" ")),
+    );
     let jarvis_child = spawn_owned_child(&mut cmd);
+    let mut jarvis_generation = 0u64;
 
     match jarvis_child {
         Ok(mut child) => {
+            nicolog::event("server", &format!("jarvis serve pid {:?}", child.id()));
             // Start draining stderr immediately. If we wait until the
             // health check returns we risk filling the 4 KB Windows pipe
             // buffer during startup logging and hanging the child before
@@ -1626,6 +1703,8 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             let stderr_handle = child.stderr.take();
             let mut mgr = backend.lock().await;
             let tail = mgr.jarvis_stderr_tail.clone();
+            mgr.backend_generation += 1;
+            jarvis_generation = mgr.backend_generation;
             mgr.jarvis = Some(ChildHandle { child });
             drop(mgr);
             if let Some(stderr) = stderr_handle {
@@ -1649,7 +1728,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         JarvisStartResult::Ready => {}
         JarvisStartResult::ServiceUnavailable(body) => {
             let mut s = status.lock().await;
-            s.error = Some(format!(
+            s.error = Some(with_log_hint(format!(
                 "Jarvis server is running but the inference engine is not available \
                  (HTTP 503). This usually means the configured model couldn't be loaded.\n\n\
                  Check the server logs, or run 'uv run jarvis serve --port {}{}' \
@@ -1664,7 +1743,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                 },
                 root.display(),
                 body.trim(),
-            ));
+            )));
             return;
         }
         JarvisStartResult::EarlyExit { code, stderr } => {
@@ -1676,7 +1755,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| "unknown".into());
             let mut s = status.lock().await;
-            s.error = Some(if stderr.is_empty() {
+            s.error = Some(with_log_hint(if stderr.is_empty() {
                 format!(
                     "Jarvis server exited (code {}) before becoming ready.\n\n\
                      No stderr output. Check that:\n\
@@ -1692,13 +1771,13 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                     "Jarvis server exited (code {}) before becoming ready.\n\nStderr:\n{}",
                     code_str, stderr,
                 )
-            });
+            }));
             return;
         }
         JarvisStartResult::Timeout => {
             let stderr = read_jarvis_stderr_tail(&backend).await;
             let mut s = status.lock().await;
-            s.error = Some(if stderr.is_empty() {
+            s.error = Some(with_log_hint(if stderr.is_empty() {
                 format!(
                     "Jarvis server did not become ready within 10 minutes. Check that:\n\
                      1. uv is installed ({})\n\
@@ -1712,7 +1791,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                     "Jarvis server did not become ready within 10 minutes.\n\nStderr:\n{}",
                     stderr,
                 )
-            });
+            }));
             return;
         }
     }
@@ -1729,6 +1808,8 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         s.phase = "ready".into();
         s.detail = "All systems ready.".into();
     }
+    nicolog::event("boot", "backend ready; watching jarvis serve for an unexpected exit");
+    watch_jarvis_exit(backend.clone(), status.clone(), jarvis_generation);
 
     // Phase 4: done. We intentionally do NOT auto-pull the rest of the
     // Qwen3.5 ladder here. The previous behavior walked every model that

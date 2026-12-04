@@ -8,7 +8,7 @@ API server can reuse them instead of importing from the CLI package.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 if TYPE_CHECKING:
     from openjarvis.core.config import JarvisConfig
@@ -38,11 +38,13 @@ def get_tts_backend(
     preferred: str = "",
     *,
     attempted: Optional[set[str]] = None,
+    allowed: Optional[Sequence[str]] = None,
 ) -> Optional[Any]:
     """Return the first healthy TTS backend, preferring *preferred*.
 
     ``attempted`` lets a caller carry state across calls so a backend that
-    already failed is not retried; it is mutated in place.
+    already failed is not retried; it is mutated in place. ``allowed`` limits
+    the fallback chain, which is how NICO keeps local-only speech local.
     """
     # Import triggers built-in backend registration only when voice output is
     # actually requested.
@@ -50,9 +52,12 @@ def get_tts_backend(
     from openjarvis.core.registry import TTSRegistry
 
     seen = attempted if attempted is not None else set()
+    permit = set(allowed) if allowed is not None else None
 
     for key in dict.fromkeys((preferred, *TTS_BACKEND_ORDER)):
         if not key or key in seen:
+            continue
+        if permit is not None and key not in permit:
             continue
         seen.add(key)
         if not TTSRegistry.contains(key):
@@ -68,13 +73,27 @@ def get_tts_backend(
 
 
 def voice_preferences(config: "JarvisConfig") -> tuple[str, str, float]:
-    """Resolve ``(tts_backend, voice_id, speed)`` from *config*."""
+    """Resolve ``(tts_backend, voice_id, speed)`` from *config*.
+
+    When the NICO profile is active its ``[nico] voice``, ``voice_backend`` and
+    ``voice_speed`` settings take precedence, so the agent-facing
+    ``text_to_speech`` tool speaks in the same voice as ``nico voice``.
+    """
     speech = getattr(config, "speech", None)
-    return (
+    default = (
         getattr(speech, "tts_backend", "kokoro") or "kokoro",
         getattr(speech, "voice_id", "") or "",
         float(getattr(speech, "voice_speed", 1.0)),
     )
+    try:
+        from openjarvis.nico.voice import resolve_voice_profile
+
+        profile = resolve_voice_profile(config)
+    except Exception:
+        return default
+    if not profile.active:
+        return default
+    return profile.backend, profile.voice_id, profile.speed
 
 
 __all__ = [

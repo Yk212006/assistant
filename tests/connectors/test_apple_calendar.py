@@ -74,8 +74,42 @@ def test_timezone_is_converted_before_display(tmp_path):
 
     document = list(AppleCalendarConnector(db_path=str(db)).sync())[0]
     local_start = start.astimezone(ZoneInfo("America/Los_Angeles"))
-    assert local_start.strftime("%-I:%M %p") in document.content
+    # Build the expected label portably: ``%-I`` is a glibc extension that
+    # raises "Invalid format string" on Windows.
+    hour = local_start.hour % 12 or 12
+    meridiem = "AM" if local_start.hour < 12 else "PM"
+    assert f"{hour}:{local_start.minute:02d} {meridiem}" in document.content
     assert document.metadata["start"] == local_start.isoformat()
+
+
+def test_event_formatting_is_portable_on_every_platform(tmp_path):
+    """Formatting must not depend on POSIX-only strftime directives."""
+    connector = AppleCalendarConnector(db_path=str(tmp_path / "unused.sqlite"))
+    start = datetime(2026, 1, 5, 13, 5, tzinfo=timezone.utc)
+    base = [
+        1,
+        "Review",
+        "",
+        _to_apple_ts(start),
+        _to_apple_ts(start + timedelta(hours=1)),
+        0,
+        "_float",
+        None,
+        0,
+        _to_apple_ts(start),
+        "uuid",
+        "Work",
+        "#123456",
+        0,
+    ]
+    timed = connector._build_content(tuple(base), "")
+    assert "Monday, January 5 2026 at 1:05 PM" in timed
+    assert "1:05 PM – 2:05 PM" in timed
+
+    all_day_row = list(base)
+    all_day_row[5] = 1
+    all_day = connector._build_content(tuple(all_day_row), "")
+    assert "Monday, January 5 2026 (all day)" in all_day
 
 
 def test_recurring_master_outside_window_yields_distinct_occurrences(tmp_path):

@@ -19,6 +19,13 @@ SCHEDULER_TASK_START = "scheduler_task_start"
 SCHEDULER_TASK_END = "scheduler_task_end"
 
 
+#: Default task priority. 0 is the user, 5 is practice work; a scheduled task
+#: that does not say otherwise is routine work. The foundation treats the value
+#: as opaque ordering data; NICO gives it meaning
+#: (see :mod:`openjarvis.nico.admission`).
+DEFAULT_TASK_PRIORITY = 3
+
+
 @dataclass(slots=True)
 class ScheduledTask:
     """A task scheduled for future or recurring execution."""
@@ -34,6 +41,12 @@ class ScheduledTask:
     agent: str = "simple"
     tools: str = ""
     metadata: Dict[str, Any] = field(default_factory=dict)
+    #: Lower runs first. Persisted so a restart keeps the ordering the user
+    #: chose, and so two schedulers over one database agree on it.
+    priority: int = DEFAULT_TASK_PRIORITY
+    #: ISO 8601 deadline; an overdue task is ordered first within its priority
+    #: and reported as overdue. It never outranks a higher priority.
+    deadline: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize to a plain dict for store persistence."""
@@ -49,11 +62,17 @@ class ScheduledTask:
             "agent": self.agent,
             "tools": self.tools,
             "metadata": self.metadata,
+            "priority": self.priority,
+            "deadline": self.deadline,
         }
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> ScheduledTask:
         """Deserialize from a plain dict."""
+        try:
+            priority = int(d.get("priority", DEFAULT_TASK_PRIORITY))
+        except (TypeError, ValueError):
+            priority = DEFAULT_TASK_PRIORITY
         return cls(
             id=d["id"],
             prompt=d["prompt"],
@@ -66,6 +85,8 @@ class ScheduledTask:
             agent=d.get("agent", "simple"),
             tools=d.get("tools", ""),
             metadata=d.get("metadata", {}),
+            priority=priority,
+            deadline=d.get("deadline"),
         )
 
 
@@ -134,6 +155,10 @@ class TaskScheduler:
         **kwargs: Any,
     ) -> ScheduledTask:
         """Create and persist a new scheduled task."""
+        try:
+            priority = int(kwargs.get("priority", DEFAULT_TASK_PRIORITY))
+        except (TypeError, ValueError):
+            priority = DEFAULT_TASK_PRIORITY
         task = ScheduledTask(
             id=uuid.uuid4().hex[:16],
             prompt=prompt,
@@ -143,6 +168,8 @@ class TaskScheduler:
             tools=kwargs.get("tools", ""),
             context_mode=kwargs.get("context_mode", "isolated"),
             metadata=kwargs.get("metadata", {}),
+            priority=priority,
+            deadline=kwargs.get("deadline"),
         )
         task.next_run = self._compute_next_run(task)
         with self._lock:

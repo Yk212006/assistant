@@ -386,12 +386,12 @@ finally:
         deadline = time.monotonic() + 15.0
         while time.monotonic() < deadline:
             if child_pid_file.exists():
-                actual_pid = int(child_pid_file.read_text())
+                actual_pid = int(child_pid_file.read_text(encoding="utf-8"))
             if ready_file.exists():
                 break
             time.sleep(0.05)
 
-        assert ready_file.exists(), log_file.read_text()
+        assert ready_file.exists(), log_file.read_text(encoding="utf-8")
         assert actual_pid is not None
         assert daemon_cmd._read_pid_file() == actual_pid
         assert daemon_cmd._read_state()["pid"] == actual_pid
@@ -400,7 +400,7 @@ finally:
     finally:
         terminate_process(proc.pid, grace_seconds=2.0)
         if actual_pid is None and child_pid_file.exists():
-            actual_pid = int(child_pid_file.read_text())
+            actual_pid = int(child_pid_file.read_text(encoding="utf-8"))
         if actual_pid is not None and actual_pid != proc.pid:
             terminate_process(actual_pid, grace_seconds=2.0)
         try:

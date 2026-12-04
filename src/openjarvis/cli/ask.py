@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json as json_mod
 import logging
+import os
 import sys
 import time
 
@@ -359,6 +360,13 @@ def _build_tools(
             from openjarvis.tools._paths import file_tool_kwargs
 
             tools.append(tool_cls(**file_tool_kwargs(name, config)))
+        elif name in {
+            "desktop_system",
+            "desktop_windows",
+            "desktop_screen",
+            "desktop_open",
+        }:
+            tools.append(tool_cls(config=config))
         else:
             tools.append(tool_cls())
     return tools
@@ -835,22 +843,33 @@ def ask(
         except OSError as exc:
             console.print(f"[red]Could not read image {_img_path}: {exc}[/red]")
             sys.exit(1)
-    if capture_screen:
-        try:
-            from openjarvis.cli._screen import capture_screen_to_temp
-
-            _shot = capture_screen_to_temp()
-            with open(_shot, "rb") as _fh:
-                image_b64.append(base64.b64encode(_fh.read()).decode("ascii"))
-            logger.debug("Captured screen to %s", _shot)
-        except Exception as exc:  # noqa: BLE001
-            console.print(f"[red]Screen capture failed:[/red] {exc}")
-            sys.exit(1)
-
     wall_start = time.monotonic() if enable_profile else None
 
     # Load config
     config = load_config()
+
+    # Screen capture is a NICO-gated action: it requires the opt-in
+    # [nico] screen_awareness setting and a gateway decision before the
+    # desktop is read. Plain OpenJarvis keeps its previous --screen behaviour.
+    if capture_screen:
+        try:
+            from openjarvis.nico.desktop import capture_for_ask
+
+            _shot = capture_for_ask(config)
+            try:
+                with open(_shot, "rb") as _fh:
+                    image_b64.append(base64.b64encode(_fh.read()).decode("ascii"))
+                logger.debug("Captured screen to %s", _shot)
+            finally:
+                # The screenshot is sensitive; do not leave it in %TEMP% after
+                # it has been encoded for the local vision request.
+                try:
+                    os.unlink(_shot)
+                except OSError:
+                    pass
+        except Exception as exc:  # noqa: BLE001
+            console.print(f"[red]Screen capture failed:[/red] {exc}")
+            sys.exit(1)
 
     # Resolve effective MemoryFilesConfig with --persona override
     import dataclasses as _dc
@@ -1088,6 +1107,8 @@ def ask(
 
     # Agent mode (treat empty-string `--agent ""` as explicit opt-out)
     if agent_name:
+        from openjarvis.nico.models import NicoModelError
+
         parsed_tools = resolve_tool_names(
             tool_names,
             getattr(config.tools, "enabled", None),
@@ -1116,6 +1137,9 @@ def ask(
         except EngineConnectionError as exc:
             console.print(f"[red]Engine error:[/red] {exc}")
             console.print(hint_no_engine())
+            sys.exit(1)
+        except NicoModelError as exc:
+            console.print(f"[red]Model error:[/red] {exc}")
             sys.exit(1)
 
         if output_json:

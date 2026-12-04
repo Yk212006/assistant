@@ -142,11 +142,18 @@ class VoiceSession:
             if self._tts_backend is not None:
                 return self._tts_backend
 
+            from openjarvis.core.config import load_config
+            from openjarvis.nico.voice import allowed_tts_backends
             from openjarvis.speech._tts_discovery import get_tts_backend
 
+            config = self._config if self._config is not None else load_config()
             preferred, _, _ = self.get_voice_preferences()
             self._tts_backend = get_tts_backend(
-                preferred, attempted=self._tts_attempted
+                preferred,
+                attempted=self._tts_attempted,
+                # Local-first NICO must not fall through to a cloud voice when
+                # the local backend is unhealthy: that would upload the reply.
+                allowed=allowed_tts_backends(config),
             )
             return self._tts_backend
 
@@ -198,21 +205,37 @@ class VoiceSession:
         self._tts_backend = None
 
 
-def read_voice_input(console: Any, session: VoiceSession) -> Optional[str] | object:
-    """Accept a typed command/message, or record after an empty submission."""
+def read_voice_input(
+    console: Any,
+    session: VoiceSession,
+    *,
+    matcher: Any = None,
+) -> Optional[str] | object:
+    """Accept a typed command/message, or record after an empty submission.
+
+    A typed message is explicit and never needs the wake word; recorded speech
+    is gated by *matcher* when the NICO profile requires it.
+    """
     try:
         typed = input("You> [type, or press Enter to speak] ")
     except (EOFError, KeyboardInterrupt):
         return VOICE_EXIT
     typed = typed.strip()
-    return typed if typed else record_voice(console, session)
+    return typed if typed else record_voice(console, session, matcher=matcher)
 
 
 def record_voice(
     console: Any,
     session: VoiceSession | None = None,
+    *,
+    matcher: Any = None,
 ) -> Optional[str] | object:
-    """Record from mic, transcribe, and return text or a loop sentinel."""
+    """Record from mic, transcribe, and return text or a loop sentinel.
+
+    ``matcher`` is a :class:`openjarvis.nico.voice.WakeWordMatcher`. When it is
+    given, an utterance that never names NICO is ignored instead of being run
+    as a command.
+    """
     from openjarvis.speech.voice_io import record_until_silence
 
     active_session = session or VoiceSession()
@@ -245,6 +268,18 @@ def record_voice(
             audio_bytes, format="wav", language=active_session.get_stt_language()
         )
         text = result.text.strip()
+        if text and matcher is not None:
+            heard = matcher.match(text)
+            if not heard.matched:
+                console.print(
+                    "[dim]Ignored — that was not addressed to "
+                    f'"{_terminal_safe_text(matcher.wake_word)}".[/dim]'
+                )
+                return None
+            text = heard.command
+            if not text:
+                console.print("[dim]Yes? I did not catch a request.[/dim]")
+                return None
         if text:
             console.print(f"[bold]You (voice):[/bold] {_terminal_safe_text(text)}")
             return text
@@ -264,9 +299,28 @@ def speak(text: str, console: Any, session: VoiceSession | None = None) -> None:
     # Resolved before the loop: a bad config value must surface as a config
     # error, not be swallowed by the per-backend fallback handler below.
     try:
-        active_session.get_voice_preferences()
+        preferred_backend, _, _ = active_session.get_voice_preferences()
     except Exception as exc:
         console.print(f"[red]Invalid speech config: {_terminal_safe_text(exc)}[/red]")
+        return
+
+    # Speaking is an action: ask the gateway (a no-op when the NICO profile is
+    # not active). A denial or a gateway failure means nothing is played.
+    try:
+        from openjarvis.nico.voice import authorize_voice_output
+
+        decision = authorize_voice_output(text, backend=preferred_backend)
+    except Exception as exc:
+        console.print(
+            "[red]Voice output blocked: permission gateway error: "
+            f"{_terminal_safe_text(exc)}[/red]"
+        )
+        return
+    if decision is not None and not getattr(decision, "allowed", False):
+        console.print(
+            "[yellow]Voice output blocked: the permission gateway did not "
+            "approve text_to_speech.[/yellow]"
+        )
         return
 
     chunks = _split_for_speech(text)

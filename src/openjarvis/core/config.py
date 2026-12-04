@@ -1167,6 +1167,14 @@ class ServerConfig:
     agent: str = "orchestrator"
     model: str = ""
     workers: int = 1
+    # HTTPS for the OpenAI-compatible API. A listener beyond loopback requires
+    # this pair: every request carries the API key in an Authorization header.
+    tls_cert_file: str = ""
+    tls_key_file: str = ""
+    # A tailnet address can change after a re-auth or key expiry. When serving
+    # on one, re-read Tailscale this often and stop after three consecutive
+    # misses so a supervisor rebinds. Zero disables the check.
+    tailscale_recheck_seconds: float = 30.0
     cors_origins: list = field(
         default_factory=lambda: [
             "http://localhost:3000",
@@ -1451,6 +1459,13 @@ class SecurityConfig:
     local_engine_bypass: bool = False
     local_tool_bypass: bool = False
     profile: str = ""
+    # Refuse to operate when a mandatory security component cannot be
+    # initialised. The permission gateway already fails closed per call; this
+    # makes an unusable security profile a startup error instead.
+    fail_closed: bool = True
+    # Delete audit rows older than this many days after archiving them.
+    # Zero (the default) keeps every record: retention is opt-in.
+    audit_retention_days: int = 0
     # Directories file_read/file_write may touch; empty means unrestricted.
     allowed_dirs: List[str] = field(default_factory=list)
     vault_key_path: str = field(
@@ -1464,6 +1479,61 @@ class SecurityConfig:
 # ---------------------------------------------------------------------------
 
 _SECURITY_PROFILES: Dict[str, Dict[str, Dict[str, Any]]] = {
+    # NICO operating profiles. ``development`` keeps the permission gateway
+    # and capability checks but does not enforce RBAC role ceilings, so a
+    # developer is not locked out before roles are assigned. ``supervised`` is
+    # the recommended profile: RBAC and capabilities are both enforced, and a
+    # HIGH or CRITICAL action still needs an explicit approval. ``restricted``
+    # additionally blocks instead of redacting, denies capabilities by
+    # default, disables desktop input and file deletion, and never
+    # auto-approves anything above read-only.
+    "development": {
+        "security": {
+            "mode": "redact",
+            "fail_closed": True,
+            "rate_limit_enabled": True,
+            "local_engine_bypass": False,
+            "local_tool_bypass": False,
+        },
+        "server": {
+            "host": "127.0.0.1",
+        },
+    },
+    "supervised": {
+        "security": {
+            "mode": "redact",
+            "fail_closed": True,
+            "rate_limit_enabled": True,
+            "local_engine_bypass": False,
+            "local_tool_bypass": False,
+            "capabilities": {"enabled": True, "default_deny": True},
+        },
+        "server": {
+            "host": "127.0.0.1",
+        },
+    },
+    "restricted": {
+        "security": {
+            "mode": "block",
+            "fail_closed": True,
+            "rate_limit_enabled": True,
+            "rate_limit_rpm": 30,
+            "rate_limit_burst": 5,
+            "local_engine_bypass": False,
+            "local_tool_bypass": False,
+            "capabilities": {"enabled": True, "default_deny": True},
+            "audit_retention_days": 180,
+        },
+        "nico": {
+            "auto_approve_max_risk": "read-only",
+            "desktop_input_enabled": False,
+            "desktop_file_delete_enabled": False,
+            "mobile_enabled": False,
+        },
+        "server": {
+            "host": "127.0.0.1",
+        },
+    },
     "personal": {
         "security": {
             "mode": "redact",
@@ -1504,16 +1574,34 @@ _SECURITY_PROFILES: Dict[str, Dict[str, Dict[str, Any]]] = {
 }
 
 
+#: Profiles that enforce role ceilings. RBAC is enabled by either one of
+#: these profiles or an explicit ``nico.rbac_enforce = true``.
+RBAC_PROFILES = frozenset({"supervised", "restricted"})
+
+#: Profiles for which a missing permission gateway is a configuration error
+#: rather than a warning: without it, consequential actions would run with no
+#: approval boundary at all.
+GATEWAY_REQUIRED_PROFILES = frozenset({"supervised", "restricted"})
+
+
+def known_security_profiles() -> tuple[str, ...]:
+    """Return every accepted ``security.profile`` value, sorted."""
+    return tuple(sorted(_SECURITY_PROFILES))
+
+
 def apply_security_profile(
     security_cfg: "SecurityConfig",
     server_cfg: "ServerConfig | None",
     *,
+    nico_cfg: "NicoConfig | None" = None,
     overrides: "set[str] | None" = None,
 ) -> None:
     """Expand a named security profile into config fields.
 
     Fields in *overrides* (explicitly set by the user in TOML) are
-    not overwritten by the profile.
+    not overwritten by the profile. ``nico`` settings are matched with a
+    ``nico.`` prefix so a profile cannot override an explicit user choice by
+    sharing a plain key name.
     """
     profile = security_cfg.profile
     if not profile:
@@ -1543,6 +1631,11 @@ def apply_security_profile(
             continue
         if key not in _overrides and hasattr(security_cfg, key):
             setattr(security_cfg, key, value)
+
+    if nico_cfg is not None:
+        for key, value in pdef.get("nico", {}).items():
+            if f"nico.{key}" not in _overrides and hasattr(nico_cfg, key):
+                setattr(nico_cfg, key, value)
 
     if server_cfg is not None:
         for key, value in pdef.get("server", {}).items():
@@ -1772,6 +1865,219 @@ class DigestConfig:
     )
 
 
+@dataclass(slots=True)
+class NicoWhatsAppAccountConfig:
+    """One WhatsApp session available to NICO.
+
+    Each account owns its own Baileys auth directory, so two accounts mean two
+    independent WhatsApp sessions (for example the user's personal number and
+    a dedicated assistant number) that never share credentials.
+    """
+
+    id: str = ""
+    auth_dir: str = ""
+    display_name: str = ""
+    role: str = "user"  # "user" | "assistant"
+    enabled: bool = True
+
+
+@dataclass(slots=True)
+class NicoConfig:
+    """NICO identity, local-first and permission-gateway settings.
+
+    NICO is opt-in: ``enabled`` stays false for a plain OpenJarvis install so
+    the foundation behaves exactly as before. The ``nico`` console script
+    enables the profile for its process, and ``[nico] enabled = true`` enables
+    it permanently for every entry point.
+    """
+
+    enabled: bool = False
+    assistant_name: str = "NICO"
+    persona_enabled: bool = True
+    gateway_enabled: bool = True
+    # Highest risk tier that may run without an approval: read-only, low,
+    # medium, high or critical. Anything stricter needs explicit approval.
+    auto_approve_max_risk: str = "low"
+    approval_ttl_seconds: int = 900
+    approvals_db_path: str = field(
+        default_factory=lambda: str(get_config_dir() / "approvals_gateway.db")
+    )
+    # Refuse cloud inference unless the user sets this to false.
+    local_only: bool = True
+    default_model: str = ""
+    # Local backend used to embed memories for semantic recall: "auto" (an
+    # Ollama server that really serves embeddings, else the local Hugging Face
+    # model), "ollama" or "transformers". A cloud provider is never used, even
+    # when local_only is off, and an unusable backend leaves recall lexical.
+    embedding_backend: str = "auto"
+    # Model name for the chosen backend: an Ollama tag for "ollama", a Hugging
+    # Face repo for "transformers", and for "auto" a repo id is recognised by
+    # its slash. Empty uses default_model (Ollama) or all-MiniLM-L6-v2.
+    embedding_model: str = ""
+    # Refuse to pull or select a model that does not fit in the detected
+    # VRAM/unified memory or RAM. The estimate is conservative and is
+    # reported by `nico model status` before anything is downloaded.
+    model_memory_guard: bool = True
+    # Free disk space kept untouched when checking a model download.
+    model_disk_reserve_gb: float = 2.0
+    voice: str = "af_heart"
+    # Local text-to-speech backend. Cloud voices are refused while local_only.
+    voice_backend: str = "kokoro"
+    voice_speed: float = 1.0
+    wake_word: str = "nico"
+    # Require the wake word before acting on a recorded request, so ambient
+    # speech is never mistaken for a command. Push-to-talk is always explicit.
+    wake_word_required: bool = True
+    push_to_talk_hotkey: str = "ctrl+alt+n"
+    # Screen awareness is opt-in and off by default.
+    screen_awareness: bool = False
+    # Keyboard/mouse/clipboard automation. The permission gateway still
+    # decides whether each action may run; this switch is a hard user-side
+    # veto so input injection can be disabled entirely.
+    desktop_input_enabled: bool = True
+    # File deletion is disabled even when the gateway approves unless this is
+    # explicitly turned on. Other file operations just need allowed_dirs.
+    desktop_file_delete_enabled: bool = False
+    # Browser transfers. Downloads land in browser_download_dir (or the first
+    # security.allowed_dirs entry); uploads are denied unless the page host is
+    # listed in browser_upload_domains (comma separated, *.example.com allowed).
+    browser_download_dir: str = ""
+    browser_upload_domains: str = ""
+    # Role-based access control. Empty uses the default policy path. Roles are
+    # enforced only when rbac_enforce is on; assign roles first.
+    rbac_file: str = ""
+    rbac_enforce: bool = False
+    # UPS / power monitoring. A shutdown command is required before NICO will
+    # ever act on a low battery, and dry_run defaults to on.
+    ups_enabled: bool = False
+    ups_poll_seconds: int = 30
+    ups_low_battery_percent: int = 15
+    ups_critical_battery_percent: int = 8
+    ups_shutdown_command: str = ""
+    ups_dry_run: bool = True
+    # TLS for the mobile/remote HTTP surface. Empty means plain HTTP (loopback
+    # only unless remote access is explicitly configured).
+    tls_cert_file: str = ""
+    tls_key_file: str = ""
+    # Scheduled backups. Zero disables the background schedule.
+    backup_interval_hours: float = 0.0
+    backup_keep: int = 7
+    # Hourly briefings inside an operating window. ``00:00`` as the end means
+    # midnight. Sources are connector ids; empty uses the NICO defaults.
+    briefing_enabled: bool = False
+    briefing_start: str = "08:00"
+    briefing_end: str = "00:00"
+    briefing_sources: str = ""
+    # Local wishlist/price-history store. Empty uses ~/.openjarvis.
+    price_watch_path: str = ""
+    # Resource thresholds used by the monitor and model selection.
+    resource_ram_warn_percent: float = 85.0
+    resource_ram_critical_percent: float = 95.0
+    resource_cpu_warn_percent: float = 90.0
+    resource_disk_warn_percent: float = 92.0
+    # Critical thresholds are separate from the warning ones: a warning defers
+    # optional background work, a critical reading only admits the user.
+    resource_cpu_critical_percent: float = 98.0
+    resource_disk_critical_percent: float = 97.0
+    # Hysteresis: a resource must fall this far below a threshold to count as
+    # recovered, and a critical reading must persist this many samples. Together
+    # they stop a value on the threshold from deferring and resuming work on
+    # every sample.
+    resource_recovery_margin_percent: float = 5.0
+    resource_sustained_samples: int = 3
+    # One real sample per interval; callers in between read the cached reading.
+    resource_sample_seconds: float = 30.0
+    # Free disk kept untouched beyond an estimate that already includes its own
+    # overhead (SQLite snapshot, ZIP, base64 container).
+    resource_disk_safety_margin_gb: float = 1.0
+    # Resource-aware admission control. One budget per workload instead of one
+    # global concurrency limit, so a notification is never blocked by a browser
+    # session and a model load never starves a conversation.
+    admission_enabled: bool = True
+    admission_task_defer_seconds: float = 60.0
+    admission_max_concurrent_conversation: int = 4
+    admission_reserved_conversation: int = 4
+    admission_max_concurrent_voice: int = 2
+    admission_reserved_voice: int = 2
+    admission_max_concurrent_alert: int = 4
+    admission_reserved_alert: int = 4
+    admission_max_concurrent_interactive: int = 2
+    admission_reserved_interactive: int = 1
+    admission_max_concurrent_browser: int = 1
+    admission_max_concurrent_background: int = 2
+    admission_max_concurrent_scheduled: int = 1
+    admission_max_concurrent_backup: int = 1
+    admission_max_concurrent_project: int = 1
+    admission_max_concurrent_leetcode: int = 1
+    admission_max_concurrent_model_load: int = 1
+    admission_max_concurrent_model_inference: int = 2
+    admission_reserved_model_inference: int = 1
+    # Local model lifecycle. One resident model on a 16 GB CPU-only host; idle
+    # models are released after the idle window so a browser session or the
+    # next morning's work is not competing with a model nobody is using.
+    model_residency_limit: int = 1
+    model_idle_seconds: float = 300.0
+    model_keep_alive_seconds: int = 300
+    model_idle_eviction_enabled: bool = True
+    # Memory owner identity. Scopes personal memories as ``user:<id>`` so the
+    # CLI, server and agents all read the same memories.
+    user_id: str = "local-user"
+    # Refuse memory writes that contain credentials, API keys or tokens.
+    memory_privacy_enabled: bool = True
+    # Directory for encrypted/backed-up memory snapshots (empty = unset).
+    memory_backup_dir: str = ""
+    # Scheduled autonomy. A task may only name tools at or below
+    # auto_approve_max_risk; anything higher pauses it and reports why.
+    # Notifications produced overnight are held, never dropped.
+    quiet_hours_enabled: bool = True
+    quiet_hours_start: str = "22:00"
+    quiet_hours_end: str = "07:00"
+    # IANA timezone for quiet hours; empty uses system local time.
+    timezone: str = ""
+    # WhatsApp is opt-in. An empty allow-list allows no contact in either
+    # direction, so enabling WhatsApp without listing contacts never messages
+    # anyone by accident.
+    whatsapp_enabled: bool = False
+    whatsapp_allowlist: str = ""
+    whatsapp_allow_groups: bool = False
+    # Ids of handled WhatsApp messages, persisted so a bridge restart cannot
+    # act on the same message twice.
+    whatsapp_seen_file: str = ""
+    whatsapp_accounts: List[NicoWhatsAppAccountConfig] = field(default_factory=list)
+    # Which per-account session NICO's own notifications use, and which
+    # allow-listed contact receives them. Empty means "the assistant-role
+    # account" and "the first allow-listed contact".
+    whatsapp_notify_account: str = ""
+    whatsapp_notify_contact: str = ""
+    # Phone access: an installable mobile web app plus a WhatsApp chat bridge.
+    # Off by default. Either surface needs `nico mobile pair` first; the code is
+    # stored only as a digest, and remote approvals stay explicit.
+    mobile_enabled: bool = False
+    mobile_allow_approvals: bool = True
+    # Prior messages replayed as context for one mobile conversation.
+    mobile_max_history: int = 20
+    mobile_db_path: str = ""
+    mobile_pairing_file: str = ""
+    # Credential lifetime. A device token expires after
+    # ``device_token_ttl_days`` and is renewed from the app (or re-enrolled)
+    # before then; the owner's pairing code expires after
+    # ``mobile_pairing_ttl_minutes`` and is replaced with
+    # `nico mobile pair --rotate`.
+    device_token_ttl_days: int = 30
+    mobile_pairing_ttl_minutes: int = 60
+    # Remote access and backups. Tailscale-only binds refuse any other
+    # address, and device tokens can be revoked one phone at a time.
+    remote_tailscale_only: bool = False
+    device_registry_file: str = ""
+    # Multi-device: one central conversation and task record on the server,
+    # shared by every authorized client (phone, desktop, future clients).
+    # Clients never keep their own copy, so disabling this removes the shared
+    # conversation/task API without affecting local use.
+    multi_device: bool = True
+    multi_device_db_file: str = ""
+    backup_dir: str = ""
+
+
 @dataclass
 class JarvisConfig:
     """Top-level configuration for OpenJarvis."""
@@ -1806,6 +2112,7 @@ class JarvisConfig:
     skills: SkillsConfig = field(default_factory=SkillsConfig)
     digest: DigestConfig = field(default_factory=DigestConfig)
     proactive: ProactiveConfig = field(default_factory=ProactiveConfig)
+    nico: NicoConfig = field(default_factory=NicoConfig)
     mining: Optional["MiningConfig"] = None
 
     @property
@@ -2136,6 +2443,7 @@ def load_config(path: Optional[Path] = None) -> JarvisConfig:
             "system_prompt",
             "compression",
             "skills",
+            "nico",
         )
         for section_name in top_sections:
             if section_name in data:
@@ -2161,14 +2469,37 @@ def load_config(path: Optional[Path] = None) -> JarvisConfig:
             _user_security_keys.update(
                 f"capabilities.{key}" for key in _security_data["capabilities"]
             )
-        apply_security_profile(cfg.security, cfg.server, overrides=_user_security_keys)
+        _user_nico_data = data.get("nico")
+        if isinstance(_user_nico_data, dict):
+            _user_security_keys.update(f"nico.{key}" for key in _user_nico_data)
+        apply_security_profile(
+            cfg.security,
+            cfg.server,
+            nico_cfg=cfg.nico,
+            overrides=_user_security_keys,
+        )
 
         # Mining: dedicated parser for tagged-union submit_target
         cfg.mining = _parse_mining_section(data)
 
     # Apply profile even without a config file (in case defaults set one)
     if not config_path.exists() and cfg.security.profile:
-        apply_security_profile(cfg.security, cfg.server)
+        apply_security_profile(cfg.security, cfg.server, nico_cfg=cfg.nico)
+
+    # NICO profile — opt-in through [nico] enabled or the `nico` entry point.
+    # Applying it here (rather than in each caller) means the server, agents,
+    # scheduler and CLI all see the same identity and permission gateway.
+    try:
+        from openjarvis.nico.identity import is_nico_identity
+
+        if getattr(cfg.nico, "enabled", False) or is_nico_identity():
+            from openjarvis.nico.profile import apply_nico_profile
+
+            apply_nico_profile(cfg)
+    except ImportError:  # pragma: no cover - nico package always ships
+        import logging
+
+        logging.getLogger(__name__).debug("NICO profile unavailable", exc_info=True)
 
     return cfg
 
@@ -2547,6 +2878,7 @@ __all__ = [
     "MattermostChannelConfig",
     "MemoryConfig",
     "MetricsConfig",
+    "NicoWhatsAppAccountConfig",
     "OllamaEngineConfig",
     "OptimizeConfig",
     "RoutingLearningConfig",

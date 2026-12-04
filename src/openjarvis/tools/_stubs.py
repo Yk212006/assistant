@@ -131,6 +131,29 @@ class ToolSpec:
     required_capabilities: List[str] = field(default_factory=list)
     metadata: Dict[str, Any] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        """Inherit the canonical capability declaration when it is omitted.
+
+        ``DEFAULT_TOOL_CAPABILITIES`` is the declaration of record for in-tree
+        tools. Repeating the same list in every module is how the two
+        representations drifted apart (39 specs were empty while the registry
+        was complete), so an omitted list is filled from the canonical table
+        instead of staying empty. A tool that is not inventoried keeps an empty
+        declaration: ``canonical_tool_capabilities()`` still fails closed for
+        it at execution time.
+        """
+        if self.required_capabilities:
+            return
+        from openjarvis.security.capabilities import DEFAULT_TOOL_CAPABILITIES
+
+        declared = DEFAULT_TOOL_CAPABILITIES.get(self.name)
+        if not declared:
+            return
+        self.required_capabilities = [
+            capability.value if hasattr(capability, "value") else str(capability)
+            for capability in declared
+        ]
+
 
 # ---------------------------------------------------------------------------
 # BaseTool ABC
@@ -202,6 +225,7 @@ class ToolExecutor:
         agent_id: str = "",
         boundary_guard: Optional[Any] = None,
         rate_limiter: Optional[Any] = None,
+        action_gateway: Optional[Any] = None,
     ) -> None:
         self._tools: Dict[str, BaseTool] = {t.spec.name: t for t in tools}
         self._bus = bus
@@ -212,6 +236,20 @@ class ToolExecutor:
         self._agent_id = agent_id
         self._boundary_guard = boundary_guard
         self._rate_limiter = rate_limiter
+        # Universal permission gateway. When a process-wide gateway is
+        # installed (NICO profile), every executor inherits it — including
+        # executors created lazily inside agent run() methods — so no agent
+        # can reach a tool body through an ungated executor.
+        if action_gateway is None:
+            try:
+                from openjarvis.security.permission_gateway import (
+                    get_default_gateway,
+                )
+
+                action_gateway = get_default_gateway()
+            except Exception:  # pragma: no cover - import is guarded
+                action_gateway = None
+        self._action_gateway = action_gateway
         # Running taint accumulated across this executor's tool calls. Data
         # detected as PII/secret in one tool's output taints every later call,
         # so a sink-policy violation (e.g. secret -> http_request) is caught
@@ -362,6 +400,65 @@ class ToolExecutor:
                         success=False,
                     )
 
+        # Universal permission gateway. Authorization runs after the
+        # capability check and before the taint/confirmation gates, so an
+        # elevated-risk action can never reach the tool body without an
+        # explicit, auditable approval.
+        gateway_approval_id = ""
+        gateway_approved = False
+        if self._action_gateway is not None:
+            try:
+                decision = self._action_gateway.authorize_tool_call(
+                    tool_call.name,
+                    params,
+                    agent_id=self._agent_id,
+                    spec=tool.spec,
+                    interactive_approver=(
+                        self._confirm_callback
+                        if self._interactive and self._confirm_callback is not None
+                        else None
+                    ),
+                )
+            except Exception as exc:
+                # Fail closed: a broken gateway must never mean an open gate.
+                return ToolResult(
+                    tool_name=tool_call.name,
+                    content=(
+                        f"Permission gateway error; action denied (fail closed): {exc}"
+                    ),
+                    success=False,
+                )
+            if not decision.allowed:
+                if self._bus:
+                    self._bus.publish(
+                        EventType.SECURITY_ALERT,
+                        {
+                            "source": "permission_gateway",
+                            "tool": tool_call.name,
+                            "agent_id": self._agent_id,
+                            "risk": decision.risk.label,
+                            "reason": decision.reason,
+                            "approval_id": decision.approval_id,
+                        },
+                    )
+                return ToolResult(
+                    tool_name=tool_call.name,
+                    content=decision.describe(),
+                    success=False,
+                    metadata={
+                        "risk": decision.risk.label,
+                        "approval_required": decision.requires_approval,
+                        "approval_id": decision.approval_id,
+                    },
+                )
+            gateway_approval_id = decision.approval_id
+            # An allowed gateway decision means a human already answered (and
+            # the decision is audited), or the call fell inside the configured
+            # auto-approve tier. Asking the legacy boolean question as well
+            # would consume the answer and then read EOF as "no" on piped
+            # stdin, so a single action is confirmed exactly once.
+            gateway_approved = True
+
         # Taint checking (sink policy). The effective taint is the union of any
         # per-call ``_taint`` and the running session taint accumulated from
         # earlier tool outputs — so "read a secret, then http_request it out"
@@ -397,8 +494,16 @@ class ToolExecutor:
         if isinstance(params, dict):
             params.pop("_taint", None)
 
-        # Confirmation check for sensitive tools
-        if tool.spec.requires_confirmation:
+        # Confirmation check for sensitive tools. A single-use approval already
+        # obtained and audited by the permission gateway satisfies this legacy
+        # boolean prompt; without one, the previous behaviour is unchanged (a
+        # non-interactive executor still refuses). Skipping the prompt is only
+        # possible because the gateway consumes the approval exactly once.
+        if (
+            tool.spec.requires_confirmation
+            and not gateway_approval_id
+            and not gateway_approved
+        ):
             if not self._interactive or self._confirm_callback is None:
                 return ToolResult(
                     tool_name=tool_call.name,
@@ -472,6 +577,22 @@ class ToolExecutor:
         latency = time.perf_counter() - t0
         result.latency_seconds = latency
         result.metadata["arguments"] = params
+
+        # Record the outcome of the call the gateway already authorized. The
+        # audit trail otherwise stops at the decision, so a failed HIGH-risk
+        # action would be indistinguishable from a successful one.
+        if self._action_gateway is not None:
+            record_outcome = getattr(self._action_gateway, "record_outcome", None)
+            if callable(record_outcome):
+                try:
+                    record_outcome(
+                        tool_call.name,
+                        params,
+                        agent_id=self._agent_id,
+                        success=bool(result.success),
+                    )
+                except Exception:  # pragma: no cover - audit is fail-open on write
+                    logger.debug("Could not record the tool outcome", exc_info=True)
 
         # Auto-detect taints in results and fold them into the running session
         # taint so later calls (e.g. http_request) are gated on what earlier

@@ -123,7 +123,7 @@ class TestTelemetryExport:
             )
         assert result.exit_code == 0
         assert out_file.exists()
-        data = json.loads(out_file.read_text())
+        data = json.loads(out_file.read_text(encoding="utf-8"))
         assert len(data) == 3
 
 

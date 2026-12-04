@@ -98,4 +98,8 @@ USER openjarvis
 EXPOSE 8000
 
 ENTRYPOINT ["jarvis"]
-CMD ["serve", "--host", "0.0.0.0", "--port", "8000"]
+# The API key travels in an Authorization header. Publish TLS by mounting a
+# PEM pair and setting server.tls_cert_file/server.tls_key_file; the explicit
+# flag keeps the container's plain-HTTP listener working on the operator's
+# network until then.
+CMD ["serve", "--host", "0.0.0.0", "--port", "8000", "--allow-network", "--allow-insecure-plaintext"]

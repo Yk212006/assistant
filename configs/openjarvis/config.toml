@@ -115,10 +115,19 @@ db_path = "~/.openjarvis/traces.db"
 
 [server]
 # Bind to loopback by default so the API is not exposed to the local network.
-# To serve other devices on your LAN, set host = "0.0.0.0" AND set an API key
-# (OPENJARVIS_API_KEY / `jarvis auth generate-key`) — startup refuses a
-# non-loopback bind without a key. The "server" security profile also flips
-# this to 0.0.0.0 intentionally.
+# A non-loopback listener carries the API key in an Authorization header, so
+# it needs TLS: point tls_cert_file/tls_key_file at a PEM pair (see below).
+# Without them, `jarvis serve` refuses the bind unless
+# --allow-insecure-plaintext says the clear-text exposure is intended. An API
+# key is still required either way (OPENJARVIS_API_KEY / `jarvis auth
+# generate-key`). The "server" security profile also flips this to 0.0.0.0
+# intentionally, and then needs the same TLS pair or explicit flag.
+# For a phone or laptop on your tailnet, run `jarvis serve --tailscale`: it
+# binds the detected 100.x address and stops the listener if Tailscale later
+# hands this machine a different one (a supervisor should restart it). A LAN
+# or wildcard bind also needs --allow-network.
 host = "127.0.0.1"
 port = 8000
+# tls_cert_file = "~/.openjarvis/server.crt"
+# tls_key_file = "~/.openjarvis/server.key"
 agent = "native_openhands"

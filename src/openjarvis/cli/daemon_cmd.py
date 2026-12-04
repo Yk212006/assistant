@@ -21,7 +21,11 @@ from openjarvis.core.utils import process_alive, terminate_process
 from openjarvis.security.file_utils import secure_write_json, secure_write_text
 
 _PID_FILE = DEFAULT_CONFIG_DIR / "server.pid"
+# Application + access log, rotated by the server's own logging handlers.
 _LOG_FILE = DEFAULT_CONFIG_DIR / "server.log"
+# Anything written before logging is configured (banner, import failure) or by
+# an unexpected crash. Rotated at each launch, so it cannot grow without bound.
+_CONSOLE_LOG = DEFAULT_CONFIG_DIR / "server.console.log"
 # Records the address the daemon was actually started on. Without it `status`
 # and `restart` fall back to the config defaults and misreport (or silently
 # move) the port whenever `start` was given an explicit --host/--port.
@@ -408,6 +412,10 @@ def start(
         cmd.extend(["--model", model_name])
     if agent_name:
         cmd.extend(["--agent", agent_name])
+    # The server owns its own rotating log, so a supervised run cannot fill
+    # the disk with access lines between restarts.
+    if "--log-file" not in cmd:
+        cmd.extend(["--log-file", str(_LOG_FILE)])
 
     # Start as background process, fully detached from the launching terminal.
     #
@@ -438,7 +446,11 @@ def start(
     with _state_lock():
         existing = _read_pid_unlocked()
         if existing is None:
-            with open(_LOG_FILE, "a") as log_fh:
+            from openjarvis.nico.log_rotation import rotate_log
+
+            rotate_log(_CONSOLE_LOG)
+            _CONSOLE_LOG.parent.mkdir(parents=True, exist_ok=True)
+            with open(_CONSOLE_LOG, "a") as log_fh:
                 proc = subprocess.Popen(
                     cmd,
                     stdout=log_fh,

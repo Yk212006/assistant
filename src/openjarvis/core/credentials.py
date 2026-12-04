@@ -15,7 +15,7 @@ from pathlib import Path
 import tomlkit
 
 from openjarvis.core.paths import get_config_dir
-from openjarvis.security.file_utils import secure_write_text
+from openjarvis.security.file_utils import restrict_permissions, secure_write_text
 
 try:
     import tomllib
@@ -69,6 +69,14 @@ TOOL_CREDENTIALS: dict[str, list[str]] = {
     "xmpp": ["XMPP_JID", "XMPP_PASSWORD"],
     "feishu": ["FEISHU_APP_ID", "FEISHU_APP_SECRET"],
     "nostr": ["NOSTR_PRIVATE_KEY"],
+    "home_assistant": ["HOME_ASSISTANT_URL", "HOME_ASSISTANT_TOKEN"],
+    "shopping": [
+        "AMAZON_ACCESS_KEY",
+        "AMAZON_SECRET_KEY",
+        "AMAZON_PARTNER_TAG",
+        "FLIPKART_AFFILIATE_ID",
+        "FLIPKART_AFFILIATE_TOKEN",
+    ],
 }
 
 
@@ -118,7 +126,11 @@ def load_credentials(path: Path | None = None) -> dict[str, dict[str, str]]:
             backup = p.with_name(f"{p.name}.corrupt-{time.time_ns()}")
             try:
                 os.replace(p, backup)
-                os.chmod(backup, 0o600)
+                # The backup holds the same secrets as the original, so it gets
+                # the same owner-only treatment. On Windows that means the DACL
+                # is rewritten; ``os.chmod`` there would only set a read-only
+                # flag and leave the file readable by every account.
+                restrict_permissions(backup, 0o600)
             except OSError:
                 logger.exception(
                     "Could not preserve malformed credential file %s",

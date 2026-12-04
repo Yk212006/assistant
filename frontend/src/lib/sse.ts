@@ -8,6 +8,13 @@ export interface ChatRequest {
   stream: true;
   temperature?: number;
   max_tokens?: number;
+  // Shared multi-device conversation (all optional). The server keeps the
+  // conversation, and `client_message_id` is the idempotency key for this
+  // request: a retry returns the reply it already recorded rather than
+  // generating a second one.
+  conversation_id?: string;
+  conversation_key?: string;
+  client_message_id?: string;
 }
 
 export async function* streamChat(

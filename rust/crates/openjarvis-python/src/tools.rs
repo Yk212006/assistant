@@ -2,6 +2,7 @@
 
 use openjarvis_tools::traits::BaseTool;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 use std::sync::Arc;
 
 #[pyclass(name = "ToolExecutor")]
@@ -123,17 +124,49 @@ impl PyShellExecTool {
         Self
     }
 
-    #[pyo3(signature = (command, cwd=None))]
-    fn execute(&self, command: &str, cwd: Option<&str>) -> PyResult<String> {
+    /// Execute *command* and return the structured outcome.
+    ///
+    /// The Python wrapper needs more than rendered text: it reports the real
+    /// exit status, whether the command timed out and whether either stream
+    /// was truncated. Returning a mapping keeps that information explicit
+    /// instead of asking Python to re-parse a human-readable string.
+    #[pyo3(signature = (command, cwd=None, timeout=None, env_passthrough=None))]
+    fn execute(
+        &self,
+        py: Python<'_>,
+        command: &str,
+        cwd: Option<&str>,
+        timeout: Option<f64>,
+        env_passthrough: Option<Vec<String>>,
+    ) -> PyResult<Py<PyAny>> {
         let tool = openjarvis_tools::builtin::shell::ShellExecTool;
         let mut params = serde_json::json!({"command": command});
         if let Some(cwd) = cwd {
             params["cwd"] = serde_json::Value::String(cwd.to_string());
         }
-        let result = tool
-            .execute(&params)
-            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
-        Ok(result.content)
+        if let Some(timeout) = timeout {
+            params["timeout"] = serde_json::json!(timeout);
+        }
+        if let Some(names) = env_passthrough {
+            params["env_passthrough"] = serde_json::json!(names);
+        }
+        let output = tool
+            .run(&params)
+            .map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
+        let content = output.content();
+        let exit_code = output.exit_code;
+        let timed_out = output.timed_out;
+        let truncated = output.truncated();
+        let timeout_secs = output.timeout_secs;
+        let dict = PyDict::new(py);
+        dict.set_item("content", content)?;
+        dict.set_item("stdout", output.stdout)?;
+        dict.set_item("stderr", output.stderr)?;
+        dict.set_item("returncode", exit_code)?;
+        dict.set_item("timed_out", timed_out)?;
+        dict.set_item("truncated", truncated)?;
+        dict.set_item("timeout_seconds", timeout_secs)?;
+        Ok(dict.into_any().unbind())
     }
 }
 

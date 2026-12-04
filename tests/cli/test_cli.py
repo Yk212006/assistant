@@ -135,7 +135,7 @@ class TestCLI:
             )
         assert result.exit_code == 0
         assert config_path.exists()
-        content = config_path.read_text()
+        content = config_path.read_text(encoding="utf-8")
         assert "[engine]" in content
 
     def test_init_preset_uses_utf8_for_config_copy(self, tmp_path: Path) -> None:

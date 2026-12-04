@@ -78,7 +78,11 @@ def test_stages_arm64_runtime_even_from_emulated_git_bash(
     script, _, env = sidecar_download
     result = download(script, env, *([ARM_TARGET] if explicit_target else []))
     assert result.returncode == 0, result.stderr
-    assert Path(env["TEST_URL"]).read_text().endswith("/ollama-windows-arm64.zip")
+    assert (
+        Path(env["TEST_URL"])
+        .read_text(encoding="utf-8")
+        .endswith("/ollama-windows-arm64.zip")
+    )
     binaries = script.parent.parent / "binaries"
     runtime = binaries / f"ollama-runtime-{ARM_TARGET}"
     assert (binaries / f"ollama-{ARM_TARGET}.exe").read_bytes() == pe_executable(0xAA64)
@@ -116,7 +120,11 @@ def test_explicit_x64_target_wins_over_arm_host(sidecar_download):
     script, _, env = sidecar_download
     result = download(script, env, "x86_64-pc-windows-msvc")
     assert result.returncode == 0, result.stderr
-    assert Path(env["TEST_URL"]).read_text().endswith("/ollama-windows-amd64.zip")
+    assert (
+        Path(env["TEST_URL"])
+        .read_text(encoding="utf-8")
+        .endswith("/ollama-windows-amd64.zip")
+    )
 
 
 @pytest.mark.parametrize(

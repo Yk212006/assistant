@@ -73,6 +73,12 @@ class TestCapability:
         expected = {
             "file:read",
             "file:write",
+            "desktop:read",
+            "desktop:control",
+            "desktop:input",
+            "filesystem:read",
+            "filesystem:write",
+            "screen:capture",
             "network:fetch",
             "code:execute",
             "memory:read",
@@ -80,6 +86,7 @@ class TestCapability:
             "channel:send",
             "tool:invoke",
             "schedule:create",
+            "audit:read",
             "system:admin",
         }
         actual = {c.value for c in Capability}

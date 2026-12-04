@@ -51,7 +51,7 @@ class AudioTranscribeTool(BaseTool):
                 "required": ["file_path"],
             },
             category="media",
-            required_capabilities=["file:read"],
+            required_capabilities=["file:read", "network:fetch"],
         )
 
     def execute(self, **params: Any) -> ToolResult:

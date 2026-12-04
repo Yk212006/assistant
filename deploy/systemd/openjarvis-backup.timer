@@ -1,0 +1,18 @@
+[Unit]
+Description=Wake the OpenJarvis NICO backup scheduler
+
+[Timer]
+# This timer only wakes `jarvis backup schedule`; nico.backup_interval_hours
+# remains the single source of the cadence, so the timer never decides what
+# the backup interval is. A 15-minute wake-up keeps every interval of 0.25 h
+# or more (the scheduler accepts fractions) honoured to within this window.
+OnCalendar=*:0/15
+# Run a missed wake-up once after downtime instead of skipping the window.
+Persistent=true
+# Spread wake-ups so many servers on one network do not start together.
+RandomizedDelaySec=2min
+AccuracySec=1min
+Unit=openjarvis-backup.service
+
+[Install]
+WantedBy=timers.target

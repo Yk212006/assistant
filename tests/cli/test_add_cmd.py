@@ -34,7 +34,7 @@ class TestAddCmd:
 
             config_file = mcp_dir / "filesystem.json"
             assert config_file.exists()
-            data = json.loads(config_file.read_text())
+            data = json.loads(config_file.read_text(encoding="utf-8"))
             assert data["command"] == "npx"
             assert "@modelcontextprotocol/server-filesystem" in data["args"]
 
@@ -49,7 +49,7 @@ class TestAddCmd:
 
             config_file = mcp_dir / "github.json"
             assert config_file.exists()
-            data = json.loads(config_file.read_text())
+            data = json.loads(config_file.read_text(encoding="utf-8"))
             assert "env" in data
             assert data["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"] == "test_token"
 

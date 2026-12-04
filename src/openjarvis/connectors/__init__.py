@@ -134,6 +134,21 @@ except ImportError:
     pass
 
 try:
+    import openjarvis.connectors.github  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import openjarvis.connectors.home_assistant  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import openjarvis.connectors.shopping  # noqa: F401
+except ImportError:
+    pass
+
+try:
     import openjarvis.connectors.hackernews  # noqa: F401
 except ImportError:
     pass

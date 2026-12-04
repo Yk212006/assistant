@@ -1,14 +1,19 @@
-"""Tests for the BM25 memory backend."""
+"""Tests for the BM25 memory backend.
+
+BM25 retrieval is implemented in the native ``openjarvis_rust`` extension, so
+no third-party Python retrieval library is imported or required here. The
+previous ``importorskip("rank_bm25")`` guard outlived the Python fallback it
+protected and silently skipped this whole module; a missing extension now
+fails these tests instead of hiding them.
+"""
 
 from __future__ import annotations
 
-import pytest
+import uuid
 
-rank_bm25 = pytest.importorskip("rank_bm25")
-
-from openjarvis.core.events import EventBus, EventType  # noqa: E402
-from openjarvis.core.registry import MemoryRegistry  # noqa: E402
-from openjarvis.tools.storage.bm25 import BM25Memory  # noqa: E402
+from openjarvis.core.events import EventBus, EventType
+from openjarvis.core.registry import MemoryRegistry
+from openjarvis.tools.storage.bm25 import BM25Memory
 
 
 def _make_backend() -> BM25Memory:
@@ -34,7 +39,9 @@ def test_store_returns_id():
     backend = _make_backend()
     doc_id = backend.store("hello world")
     assert isinstance(doc_id, str)
-    assert len(doc_id) == 32  # hex UUID
+    # The Rust backend returns a hyphenated UUID v4. The removed Python
+    # fallback returned a 32-character MD5 hex digest instead.
+    assert uuid.UUID(doc_id).version == 4
 
 
 # -- retrieve ---------------------------------------------------------------
@@ -104,6 +111,55 @@ def test_delete_nonexistent():
     assert backend.delete("nonexistent_id") is False
 
 
+def test_delete_nonexistent_leaves_index_untouched():
+    backend = _make_backend()
+    doc_id = backend.store("surviving document")
+    assert backend.delete("nonexistent_id") is False
+    assert backend.count() == 1
+    assert backend.delete(doc_id) is True
+
+
+def test_delete_keeps_other_documents():
+    backend = _make_backend()
+    keep_id = backend.store("Python programming language", source="keep.md")
+    drop_id = backend.store("Python deletion target", source="drop.md")
+
+    assert backend.delete(drop_id) is True
+    assert backend.count() == 1
+    assert backend.retrieve("deletion target") == []
+    results = backend.retrieve("programming language")
+    assert len(results) == 1
+    assert results[0].source == "keep.md"
+
+    assert backend.delete(keep_id) is True
+    assert backend.count() == 0
+
+
+def test_delete_is_idempotent():
+    backend = _make_backend()
+    doc_id = backend.store("content deleted twice")
+    assert backend.delete(doc_id) is True
+    assert backend.delete(doc_id) is False
+    assert backend.delete(doc_id) is False
+    assert backend.count() == 0
+
+
+def test_delete_preserves_surviving_metadata():
+    backend = _make_backend()
+    alpha_id = backend.store("alpha record", source="a.md", metadata={"key": "alpha"})
+    beta_id = backend.store("beta record", source="b.md", metadata={"key": "beta"})
+    assert alpha_id != beta_id
+
+    assert backend.delete(alpha_id) is True
+    results = backend.retrieve("beta")
+    assert len(results) == 1
+    assert results[0].source == "b.md"
+    assert results[0].metadata == {"key": "beta"}
+    # The surviving id still refers to a live document.
+    assert backend.delete(beta_id) is True
+    assert backend.count() == 0
+
+
 # -- clear ------------------------------------------------------------------
 
 
@@ -116,6 +172,47 @@ def test_clear():
     assert backend.count() == 0
     results = backend.retrieve("doc")
     assert results == []
+
+
+def test_clear_on_empty_index():
+    backend = _make_backend()
+    assert backend.count() == 0
+    backend.clear()
+    assert backend.count() == 0
+    assert backend.retrieve("anything") == []
+
+
+def test_repeated_clear_is_idempotent():
+    backend = _make_backend()
+    backend.store("doc one")
+    backend.store("doc two")
+    backend.clear()
+    backend.clear()
+    assert backend.count() == 0
+    assert backend.retrieve("doc") == []
+
+
+def test_store_after_clear_rebuilds_index():
+    backend = _make_backend()
+    backend.store("obsolete document about weather")
+    backend.clear()
+
+    new_id = backend.store("fresh document about compilers")
+    assert backend.count() == 1
+    assert backend.retrieve("weather") == []
+    results = backend.retrieve("compilers")
+    assert len(results) == 1
+    assert results[0].content == "fresh document about compilers"
+    assert backend.delete(new_id) is True
+
+
+def test_clear_after_delete():
+    backend = _make_backend()
+    doc_id = backend.store("deletable content")
+    assert backend.delete(doc_id) is True
+    assert backend.count() == 0
+    backend.clear()
+    assert backend.count() == 0
 
 
 # -- event bus integration --------------------------------------------------

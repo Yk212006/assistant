@@ -114,10 +114,12 @@ def tavily_search_context(
     max_results: int = 5,
 ) -> Dict[str, Any]:
     """Run OpenJarvis WebSearchTool and return accounting-friendly metadata."""
+    from openjarvis.security.internal_dispatch import execute_tool
     from openjarvis.tools.web_search import WebSearchTool
 
     tool = WebSearchTool(max_results=max_results)
-    res = tool.execute(query=query, max_results=max_results)
+    # Through the executor: a direct tool body call would skip the gateway.
+    res = execute_tool(tool, {"query": query, "max_results": max_results})
     meta = dict(res.metadata or {})
     engine = str(meta.get("engine") or "unknown")
     credits = 0

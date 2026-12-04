@@ -117,6 +117,15 @@ def _read_input(prompt: str = "You> ") -> Optional[str]:
     default=False,
     help="Enable voice I/O: mic input with silence detection + TTS response playback.",
 )
+@click.option(
+    "--wake-word/--no-wake-word",
+    "wake_word",
+    default=None,
+    help=(
+        "Require NICO's wake word before acting on recorded speech. Defaults "
+        "to [nico] wake_word_required when the NICO profile is active."
+    ),
+)
 @runtime_cli_options
 def chat(
     engine_key: str | None,
@@ -127,6 +136,7 @@ def chat(
     system_prompt: str | None,
     persona_name: str | None,
     voice_mode: bool,
+    wake_word: bool | None,
     num_ctx: int | None,
     num_gpu: int | None,
     skip_runtime_panel: bool,
@@ -147,7 +157,9 @@ def chat(
       /history      — show conversation history
 
     Pass --voice to use microphone input (silence-detection) and hear responses
-    read back via text-to-speech (kokoro local or OpenAI TTS).
+    read back via text-to-speech (kokoro local or OpenAI TTS). Under the NICO
+    profile a spoken request must start with ``[nico] wake_word``; typed input
+    never needs it. Use --no-wake-word to disable that check for one session.
     """
     console = Console(stderr=True)
 
@@ -343,6 +355,14 @@ def chat(
     # Keep voice state outside the core chat path so picker/runtime changes can
     # be layered independently. Loaded speech models live for this session.
     voice_session = VoiceSession(config) if voice_mode else None
+    voice_matcher = None
+    voice_notice = None
+    if voice_session is not None:
+        from openjarvis.nico.voice import voice_activation
+
+        voice_matcher, voice_notice = voice_activation(
+            config, require_wake_word=wake_word
+        )
     if voice_session is not None and sys.stdin.isatty():
         # Overlap model loading with the user's first utterance instead of
         # paying for it inside the first turn.
@@ -355,6 +375,11 @@ def chat(
         if voice_mode
         else ""
     )
+    if voice_matcher is not None:
+        voice_hint += (
+            f"  Wake word: [magenta]{escape(voice_matcher.wake_word)}[/magenta] "
+            "— spoken requests must start with it.\n"
+        )
     console.print(
         f"[green bold]OpenJarvis Chat[/green bold]\n"
         f"  Engine: [cyan]{_safe_rich_label(engine_name)}[/cyan]  "
@@ -364,6 +389,8 @@ def chat(
         f"{voice_hint}"
         f"  Type /help for commands, /quit to exit.\n",
     )
+    if voice_notice:
+        console.print(f"[dim]{escape(voice_notice)}[/dim]")
 
     # Background-work status banner (disappears after first user message)
     from openjarvis.cli._bg_state import get_status
@@ -423,7 +450,7 @@ def chat(
 
         if voice_mode:
             assert voice_session is not None
-            result = read_voice_input(console, voice_session)
+            result = read_voice_input(console, voice_session, matcher=voice_matcher)
             if result is VOICE_EXIT:
                 console.print("\n[dim]Goodbye![/dim]")
                 break

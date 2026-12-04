@@ -1,0 +1,88 @@
+# NICO — example configuration
+#
+# Copy the [nico] section into ~/.openjarvis/config.toml (or start the assistant
+# with the `nico` command, which enables the profile for that process only).
+# Everything outside [nico] is ordinary OpenJarvis configuration.
+
+[engine]
+default = "ollama"
+
+[engine.ollama]
+host = "http://localhost:11434"
+
+[intelligence]
+default_model = "qwen2.5:3b"
+
+[agent]
+default_agent = "simple"
+
+[nico]
+enabled = true
+assistant_name = "NICO"
+
+# Personality: replaces only the *default* system prompt. An explicit
+# agent.system_prompt always wins.
+persona_enabled = true
+
+# Universal permission gateway.
+gateway_enabled = true
+# Highest risk tier allowed without approval:
+# read-only | low | medium | high | critical
+auto_approve_max_risk = "low"
+# How long an approval stays valid (seconds).
+approval_ttl_seconds = 900
+# approvals_db_path = "C:/Users/you/.openjarvis/approvals_gateway.db"
+
+# Local-first: refuse cloud inference unless this is explicitly false.
+local_only = true
+default_model = "qwen2.5:3b"
+# Refuse to pull or select a model that does not fit in detected VRAM/RAM.
+model_memory_guard = true
+# Free disk space kept untouched when checking a model download (GB).
+model_disk_reserve_gb = 2.0
+
+# Voice: `uv sync --extra speech --extra voice` installs faster-whisper (STT)
+# and Kokoro (local TTS). `nico voice` speaks and listens; `nico voice --devices`
+# lists the real microphones/speakers. A local-first NICO refuses cloud voices.
+voice = "af_heart"          # Kokoro voice for the NICO profile
+voice_backend = "kokoro"    # local only while local_only = true
+voice_speed = 1.0
+wake_word = "nico"          # spoken requests must start with it
+wake_word_required = true   # push-to-talk is always explicit
+push_to_talk_hotkey = "ctrl+alt+n"
+
+# Screen awareness is opt-in.
+screen_awareness = false
+
+# Scheduled autonomy: `nico autonomy status|tick|inbox|flush|start`.
+# A task may only name tools at or below auto_approve_max_risk. A task that
+# would need an approval is paused and reported instead of running unattended.
+# Notifications produced during quiet hours are held until the window ends.
+quiet_hours_enabled = true
+quiet_hours_start = "22:00"
+quiet_hours_end = "07:00"
+# IANA timezone for quiet hours (empty = system local time).
+timezone = ""
+
+# Phone access. NICO has no native mobile app: it serves an installable web
+# app and answers allow-listed WhatsApp messages.
+#   nico mobile pair          # prints a one-time code, stored only as a digest
+#   nico mobile web           # http://127.0.0.1:8787/m/
+#   nico mobile whatsapp      # answer allow-listed WhatsApp messages
+# `nico mobile web --allow-network` exposes it on your LAN (pairing still
+# required). Approvals decided from a phone are explicit; critical actions
+# still need the confirmation code shown where the action was requested.
+mobile_enabled = false
+mobile_allow_approvals = true
+mobile_max_history = 20
+# mobile_db_path = "C:/Users/you/.openjarvis/nico_mobile.db"
+# mobile_pairing_file = "C:/Users/you/.openjarvis/nico_pairing.json"
+
+# Remote access and backups.
+# `nico remote status` reports Tailscale and the addresses it would bind.
+# A tailnet-only bind refuses any non-Tailscale address.
+remote_tailscale_only = false
+# Per-device tokens (revocable one at a time): `nico remote devices issue`.
+# device_registry_file = "C:/Users/you/.openjarvis/nico_devices.db"
+# Where `nico backup create` writes when --out is omitted.
+# backup_dir = "C:/Users/you/.openjarvis/backups"

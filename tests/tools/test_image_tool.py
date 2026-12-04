@@ -16,7 +16,9 @@ class TestImageGenerateTool:
         assert tool.spec.category == "media"
         assert "prompt" in tool.spec.parameters["properties"]
         assert "prompt" in tool.spec.parameters["required"]
-        assert tool.spec.required_capabilities == ["network:fetch"]
+        # Canonical capabilities (image_generate declares network:fetch and
+        # file:write in DEFAULT_TOOL_CAPABILITIES) are inherited by ToolSpec.
+        assert tool.spec.required_capabilities == ["network:fetch", "file:write"]
 
     def test_tool_id(self):
         tool = ImageGenerateTool()

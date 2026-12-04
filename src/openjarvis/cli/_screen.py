@@ -14,35 +14,45 @@ import sys
 import tempfile
 
 # PowerShell: capture the PRIMARY monitor (more legible for a vision model
-# than a downscaled multi-monitor grab). {path} is filled in with forward
-# slashes, which .NET accepts on Windows and which avoids backslash escaping.
+# than a downscaled multi-monitor grab). The destination is passed through an
+# environment variable so a path can never become part of the PowerShell
+# command text (and therefore can never inject another command).
 _PS_CAPTURE = """
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height)
 $g = [System.Drawing.Graphics]::FromImage($bmp)
 $g.CopyFromScreen($b.X, $b.Y, 0, 0, $bmp.Size)
-$bmp.Save("{path}", [System.Drawing.Imaging.ImageFormat]::Png)
+$bmp.Save($env:NICO_CAPTURE_PATH, [System.Drawing.Imaging.ImageFormat]::Png)
 $g.Dispose(); $bmp.Dispose()
 """
 
 
-def capture_screen_to_temp() -> str:
-    """Capture the screen to a temp PNG and return its absolute path.
+def capture_screen_to_temp(output_path: str | None = None) -> str:
+    """Capture the screen to a PNG and return its absolute path.
 
-    Raises ``RuntimeError`` with actionable guidance if capture fails or the
-    platform has no available backend.
+    A temporary file is used unless *output_path* is supplied. Raises
+    ``RuntimeError`` with actionable guidance if capture fails or the platform
+    has no available backend.
     """
-    fd, path = tempfile.mkstemp(prefix="jarvis_screen_", suffix=".png")
-    os.close(fd)
+    if output_path:
+        path = os.path.abspath(os.path.expanduser(output_path))
+        parent = os.path.dirname(path) or os.curdir
+        if not os.path.isdir(parent):
+            raise RuntimeError(f"screen capture directory does not exist: {parent}")
+    else:
+        fd, path = tempfile.mkstemp(prefix="jarvis_screen_", suffix=".png")
+        os.close(fd)
 
     if sys.platform.startswith("win"):
-        script = _PS_CAPTURE.replace("{path}", path.replace("\\", "/"))
+        env = os.environ.copy()
+        env["NICO_CAPTURE_PATH"] = path
         proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", _PS_CAPTURE],
             capture_output=True,
             text=True,
             timeout=30,
+            env=env,
         )
         if (
             proc.returncode != 0

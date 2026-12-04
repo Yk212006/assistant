@@ -228,6 +228,9 @@ class NativeReActAgent(ToolUsingAgent):
         context: Optional[AgentContext] = None,
         **kwargs: Any,
     ) -> AgentResult:
+        # Bind ReAct runs to NICO's local model lifecycle when the profile is
+        # active: the selected model must be installed and fit.
+        self._ensure_nico_model()
         self._emit_turn_start(input)
 
         # Build system prompt with rich tool descriptions

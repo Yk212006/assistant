@@ -74,8 +74,15 @@ WORKDIR /app
 EXPOSE 8000
 
 ENTRYPOINT ["jarvis"]
-CMD ["serve", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["serve", "--host", "0.0.0.0", "--port", "8000", "--allow-network", "--allow-insecure-plaintext"]
 ```
+
+`jarvis serve` refuses a wildcard or LAN bind without `--allow-network`, and
+refuses plain HTTP there without `--allow-insecure-plaintext` (the API key and
+every request would travel in clear text). Both flags are in the shipped `CMD`
+because the container is expected to sit behind TLS termination (a reverse
+proxy or a platform such as Render); drop the plaintext opt-in once you mount
+a certificate and pass `--tls-cert-file`/`--tls-key-file`.
 
 Build it manually from the repository root:
 
@@ -108,14 +115,16 @@ docker run -d --name openjarvis-8001 \
   -e OLLAMA_HOST=http://host.docker.internal:11434 \
   -p 127.0.0.1:8001:8000 \
   --add-host host.docker.internal:host-gateway \
-  openjarvis:latest serve --engine ollama --host 0.0.0.0 --port 8000
+  openjarvis:latest serve --engine ollama --host 0.0.0.0 --port 8000 \
+    --allow-network --allow-insecure-plaintext
 
 docker run -d --name openjarvis-8003 \
   -e OPENJARVIS_API_KEY \
   -e OLLAMA_HOST=http://host.docker.internal:11434 \
   -p 127.0.0.1:8003:8000 \
   --add-host host.docker.internal:host-gateway \
-  openjarvis:latest serve --engine ollama --host 0.0.0.0 --port 8000
+  openjarvis:latest serve --engine ollama --host 0.0.0.0 --port 8000 \
+    --allow-network --allow-insecure-plaintext
 ```
 
 The API is available at `http://localhost:8001` and
@@ -153,7 +162,7 @@ WORKDIR /app
 EXPOSE 8000
 
 ENTRYPOINT ["jarvis"]
-CMD ["serve", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["serve", "--host", "0.0.0.0", "--port", "8000", "--allow-network", "--allow-insecure-plaintext"]
 ```
 
 Build the GPU image:

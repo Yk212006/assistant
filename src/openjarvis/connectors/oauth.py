@@ -58,14 +58,19 @@ GOOGLE_ALL_SCOPES: List[str] = [
     "openid",
     "email",
     "profile",
-    "https://www.googleapis.com/auth/drive.readonly",
-    # calendar (not .readonly) so the proactive agent can accept/decline events.
+    # Full Drive access so NICO can upload, create folders, rename and move
+    # files after approval (drive.readonly cannot write).
+    "https://www.googleapis.com/auth/drive",
+    # calendar (not .readonly) so NICO can create, edit and cancel events and
+    # respond to invitations.
     "https://www.googleapis.com/auth/calendar",
     "https://www.googleapis.com/auth/contacts.readonly",
-    # gmail.modify (a superset of gmail.readonly) so the proactive agent
-    # can trash and label-modify (archive) emails after user approval.
+    # gmail.modify (a superset of gmail.readonly) covers reading, labels,
+    # archive and trash; gmail.send is a separate scope needed to send mail.
     "https://www.googleapis.com/auth/gmail.modify",
-    "https://www.googleapis.com/auth/tasks.readonly",
+    "https://www.googleapis.com/auth/gmail.send",
+    # Full Tasks access so NICO can create, edit and complete tasks.
+    "https://www.googleapis.com/auth/tasks",
 ]
 
 OAUTH_PROVIDERS: Dict[str, OAuthProvider] = {

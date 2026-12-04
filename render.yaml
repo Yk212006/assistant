@@ -15,7 +15,10 @@ services:
     # Pin a cloud model as well as the engine. The repository's default model
     # is local-only, so omitting this would make `jarvis serve` reject the
     # otherwise healthy cloud engine during startup.
-    dockerCommand: serve --host 0.0.0.0 --port 10000 --engine cloud --model gpt-4o-mini
+    # Render terminates public TLS at its proxy and forwards plain HTTP to the
+    # container, which binds a wildcard address; `jarvis serve` refuses that
+    # without these two explicit opt-ins, so keep them on this command too.
+    dockerCommand: serve --host 0.0.0.0 --port 10000 --engine cloud --model gpt-4o-mini --allow-network --allow-insecure-plaintext
     healthCheckPath: /health
     autoDeploy: true
     envVars:

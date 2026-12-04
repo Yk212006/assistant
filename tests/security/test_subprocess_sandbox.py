@@ -13,6 +13,20 @@ from openjarvis.security.subprocess_sandbox import (
     run_sandboxed,
 )
 
+
+def _python_snippet(code: str) -> str:
+    """Return a shell command running *code* on this platform.
+
+    ``shell=True`` uses cmd.exe on Windows and ``shlex.quote`` (single quotes)
+    is not honoured there, so the executable is double-quoted. The snippet
+    itself avoids double quotes for the same reason.
+    """
+    executable = get_python_executable()
+    if os.name == "nt":
+        return f'"{executable}" -c "{code}"'
+    return f"{shlex.quote(executable)} -c {shlex.quote(code)}"
+
+
 # ---------------------------------------------------------------------------
 # build_safe_env tests
 # ---------------------------------------------------------------------------
@@ -66,21 +80,27 @@ class TestBuildSafeEnv:
 
 class TestRunSandboxed:
     def test_simple_echo(self) -> None:
-        result = run_sandboxed("echo hello", timeout=10.0)
+        result = run_sandboxed(_python_snippet("print('hello')"), timeout=10.0)
         assert result.returncode == 0
         assert "hello" in result.stdout
         assert not result.timed_out
         assert not result.killed
 
     def test_timeout_kills_process(self) -> None:
-        result = run_sandboxed("sleep 60", timeout=1.0)
+        result = run_sandboxed(
+            _python_snippet("import time; time.sleep(60)"), timeout=1.0
+        )
         assert result.timed_out
         assert result.killed
         assert result.returncode == -1
 
     def test_working_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
-            result = run_sandboxed("pwd", working_dir=tmpdir, timeout=10.0)
+            result = run_sandboxed(
+                _python_snippet("import os; print(os.getcwd())"),
+                working_dir=tmpdir,
+                timeout=10.0,
+            )
             assert result.returncode == 0
             assert tmpdir in result.stdout.strip()
 
@@ -88,7 +108,9 @@ class TestRunSandboxed:
         os.environ["TEST_SECRET"] = "super_secret_value"
         try:
             result = run_sandboxed(
-                'echo "val=$TEST_SECRET"',
+                _python_snippet(
+                    "import os; print(os.environ.get('TEST_SECRET', 'absent'))"
+                ),
                 timeout=10.0,
             )
             assert result.returncode == 0
@@ -99,7 +121,7 @@ class TestRunSandboxed:
     def test_output_truncation(self) -> None:
         # Generate output larger than max_output_bytes
         result = run_sandboxed(
-            f"{shlex.quote(get_python_executable())} -c \"print('A' * 200)\"",
+            _python_snippet("print('A' * 200)"),
             timeout=10.0,
             max_output_bytes=50,
         )
@@ -107,7 +129,7 @@ class TestRunSandboxed:
         assert len(result.stdout) <= 50
 
     def test_non_zero_exit_code(self) -> None:
-        result = run_sandboxed("exit 42", timeout=10.0)
+        result = run_sandboxed(_python_snippet("raise SystemExit(42)"), timeout=10.0)
         assert result.returncode == 42
         assert not result.timed_out
 

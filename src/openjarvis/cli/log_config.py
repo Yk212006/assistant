@@ -25,6 +25,10 @@ def setup_logging(
     verbose: bool = False,
     quiet: bool = False,
     log_file: Optional[Union[str, Path]] = None,
+    *,
+    max_bytes: int = 5 * 1024 * 1024,
+    backups: int = 3,
+    also_loggers: tuple[str, ...] = (),
 ) -> logging.Logger:
     """Configure the ``openjarvis`` logger.
 
@@ -38,6 +42,12 @@ def setup_logging(
         Path for a rotating file handler.  When *verbose* is ``True``
         and no *log_file* is given, defaults to
         ``~/.openjarvis/cli.log``.
+    max_bytes, backups:
+        Rotation window for the file handler.
+    also_loggers:
+        Extra logger names that share the same rotating handler. ``serve``
+        uses this for ``uvicorn`` so its access log rotates with the
+        application log instead of growing the console redirect forever.
 
     Returns
     -------
@@ -72,10 +82,12 @@ def setup_logging(
             log_dir = get_config_dir()
             secure_mkdir(log_dir)
             log_file = log_dir / "cli.log"
+        Path(log_file).parent.mkdir(parents=True, exist_ok=True)
         file_handler = RotatingFileHandler(
             str(log_file),
-            maxBytes=5 * 1024 * 1024,
-            backupCount=3,
+            maxBytes=max(1, int(max_bytes)),
+            backupCount=max(0, int(backups)),
+            encoding="utf-8",
         )
         file_handler.setLevel(logging.DEBUG)
         file_fmt = SanitizingFormatter(
@@ -83,5 +95,17 @@ def setup_logging(
         )
         file_handler.setFormatter(file_fmt)
         logger.addHandler(file_handler)
+
+        for name in also_loggers:
+            extra = logging.getLogger(name)
+            extra.handlers = [
+                handler
+                for handler in extra.handlers
+                if not isinstance(handler, RotatingFileHandler)
+            ]
+            extra.addHandler(file_handler)
+            extra.setLevel(logging.DEBUG if verbose else logging.INFO)
+            # Do not duplicate every line through the root logger.
+            extra.propagate = False
 
     return logger

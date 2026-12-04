@@ -81,7 +81,7 @@ def test_unreadable_identity_preserves_state_without_signaling(
     with pytest.raises(click.ClickException, match="saved state was kept"):
         gui_cmd.stop_frontend()
     process.terminate.assert_not_called()
-    assert frontend_state.read_text() == saved
+    assert frontend_state.read_text(encoding="utf-8") == saved
 
 
 def test_refresh_preserves_identity_when_process_inspection_is_denied(
@@ -105,7 +105,7 @@ def test_refresh_preserves_identity_when_process_inspection_is_denied(
     owner.refresh()
 
     assert owner.state["processes"] == json.loads(saved)["processes"]
-    assert frontend_state.read_text() == saved
+    assert frontend_state.read_text(encoding="utf-8") == saved
 
 
 @pytest.mark.parametrize("later", ["denied", "recycled"])
@@ -138,7 +138,7 @@ def test_refresh_does_not_lose_or_adopt_an_owner_when_identity_changes_mid_read(
 
     if later == "denied":
         assert owner.state["processes"] == json.loads(saved)["processes"]
-        assert frontend_state.read_text() == saved
+        assert frontend_state.read_text(encoding="utf-8") == saved
     else:
         assert owner.state["processes"] == []
 
@@ -167,7 +167,7 @@ def test_stop_preserves_record_if_identity_becomes_unknown_after_signaling(
     with pytest.raises(click.ClickException, match="saved state was kept"):
         gui_cmd.stop_frontend()
 
-    assert frontend_state.read_text() == saved
+    assert frontend_state.read_text(encoding="utf-8") == saved
 
 
 @pytest.mark.parametrize("unreadable", [False, True])
@@ -201,7 +201,7 @@ def test_register_cannot_replace_another_live_or_unverifiable_owner(
         owner.register()
 
     assert not owner.registered
-    assert frontend_state.read_text() == saved
+    assert frontend_state.read_text(encoding="utf-8") == saved
 
 
 def test_reclaim_uses_its_snapshot_when_another_port_registers(
@@ -220,7 +220,7 @@ def test_reclaim_uses_its_snapshot_when_another_port_registers(
     assert gui_cmd._reclaim_port(5173)
 
     terminate.assert_called_once_with(initial)
-    assert json.loads(frontend_state.read_text()) == replacement
+    assert json.loads(frontend_state.read_text(encoding="utf-8")) == replacement
 
 
 def test_linux_identity_uses_boot_id_and_start_ticks(monkeypatch):
@@ -249,7 +249,10 @@ def test_cleanup_is_idempotent_and_cannot_clear_a_later_launch(
     owner.shutdown()
 
     terminate.assert_called_once()
-    assert json.loads(frontend_state.read_text())["launch_token"] == "new-launch"
+    assert (
+        json.loads(frontend_state.read_text(encoding="utf-8"))["launch_token"]
+        == "new-launch"
+    )
 
 
 def test_refresh_does_not_overwrite_another_launch(frontend_state, monkeypatch):
@@ -270,7 +273,10 @@ def test_refresh_does_not_overwrite_another_launch(frontend_state, monkeypatch):
 
     owner.refresh()
 
-    assert json.loads(frontend_state.read_text())["launch_token"] == "new-launch"
+    assert (
+        json.loads(frontend_state.read_text(encoding="utf-8"))["launch_token"]
+        == "new-launch"
+    )
 
 
 def _is_running(process):
@@ -306,7 +312,7 @@ def test_stop_cleans_up_real_descendants_even_after_launcher_exit(
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             try:
-                child = psutil.Process(int(child_pid_file.read_text()))
+                child = psutil.Process(int(child_pid_file.read_text(encoding="utf-8")))
                 break
             except (FileNotFoundError, ValueError):
                 time.sleep(0.02)

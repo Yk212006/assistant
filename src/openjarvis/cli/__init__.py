@@ -34,11 +34,22 @@ def _should_skip_update_check(ctx: click.Context, argv: list[str]) -> bool:
     return ctx.invoked_subcommand == "scan" and "--data-boundaries" in argv
 
 
-@click.group(
-    help="OpenJarvis — modular AI assistant backend",
-    invoke_without_command=True,
-)
-@click.version_option(version=openjarvis.__version__, prog_name="jarvis")
+def _cli_help() -> str:
+    from openjarvis.nico.identity import is_nico_identity
+
+    if is_nico_identity():
+        return "NICO — your personal AI assistant, running on your own hardware"
+    return "OpenJarvis — modular AI assistant backend"
+
+
+def _prog_name() -> str:
+    from openjarvis.nico.identity import is_nico_identity
+
+    return "nico" if is_nico_identity() else "jarvis"
+
+
+@click.group(help=_cli_help(), invoke_without_command=True)
+@click.version_option(version=openjarvis.__version__, prog_name=_prog_name())
 @click.option("--verbose", is_flag=True, default=False, help="Enable debug logging")
 @click.option("--quiet", is_flag=True, default=False, help="Suppress non-error output")
 @click.option(
@@ -101,6 +112,9 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.add_cmd import add
     from openjarvis.cli.agent_cmd import agent
     from openjarvis.cli.ask import ask
+    from openjarvis.cli.audit_cmd import audit as nico_audit
+    from openjarvis.cli.autonomy_cmd import autonomy as nico_autonomy
+    from openjarvis.cli.backup_cmd import backup as nico_backup
     from openjarvis.cli.bench_cmd import bench
     from openjarvis.cli.channel_cmd import channel
     from openjarvis.cli.channels_cmd import channels
@@ -114,24 +128,34 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.eval_cmd import eval_group
     from openjarvis.cli.feedback_cmd import feedback_group
     from openjarvis.cli.gateway_cmd import gateway
+    from openjarvis.cli.github_cmd import github as nico_github
+    from openjarvis.cli.google_cmd import google
     from openjarvis.cli.gui_cmd import gui
+    from openjarvis.cli.home_cmd import home as nico_home
     from openjarvis.cli.host_cmd import host
     from openjarvis.cli.init_cmd import init
+    from openjarvis.cli.install_cmd import install as nico_install
     from openjarvis.cli.memory_cmd import memory
     from openjarvis.cli.mine_cmd import mine
+    from openjarvis.cli.mobile_cmd import mobile as nico_mobile
     from openjarvis.cli.model import model
     from openjarvis.cli.operators_cmd import operators
     from openjarvis.cli.optimize_cmd import optimize_group
     from openjarvis.cli.pearl_cmd import pearl
     from openjarvis.cli.quickstart_cmd import quickstart
     from openjarvis.cli.registry_cmd import registry
+    from openjarvis.cli.remote_cmd import remote as nico_remote
     from openjarvis.cli.scheduler_cmd import scheduler
     from openjarvis.cli.self_update_cmd import self_update
     from openjarvis.cli.serve import serve
+    from openjarvis.cli.shop_cmd import shop as nico_shop
     from openjarvis.cli.skill_cmd import skill
+    from openjarvis.cli.systemd_cmd import systemd as nico_systemd
     from openjarvis.cli.telemetry_cmd import telemetry
     from openjarvis.cli.tool_cmd import tool
     from openjarvis.cli.vault_cmd import vault
+    from openjarvis.cli.web_cmd import web
+    from openjarvis.cli.whatsapp_cmd import whatsapp as nico_whatsapp
     from openjarvis.cli.workflow_cmd import workflow
 
     cli.add_command(init, "init")
@@ -167,10 +191,51 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(gateway, "gateway")
     cli.add_command(gui, "gui")
     cli.add_command(tool, "tool")
+    cli.add_command(web, "web")
+    cli.add_command(google, "google")
+    cli.add_command(nico_github, "github")
+    cli.add_command(nico_whatsapp, "whatsapp")
+    cli.add_command(nico_home, "home")
+    cli.add_command(nico_shop, "shop")
+    cli.add_command(nico_autonomy, "autonomy")
+    cli.add_command(nico_audit, "audit")
+    cli.add_command(nico_install, "install")
+    cli.add_command(nico_mobile, "mobile")
+    cli.add_command(nico_remote, "remote")
+    cli.add_command(nico_backup, "backup")
+    cli.add_command(nico_systemd, "systemd")
     cli.add_command(registry, "registry")
     cli.add_command(config, "config")
     cli.add_command(connect, "connect")
     cli.add_command(digest, "digest")
+
+    # NICO identity commands. Registered on the shared group so both the
+    # `nico` and `jarvis` entry points expose them.
+    from openjarvis.cli.briefing_cmd import briefing as nico_briefing
+    from openjarvis.cli.desktop_cmd import desktop as nico_desktop
+    from openjarvis.cli.power_cmd import power as nico_power
+    from openjarvis.cli.provider_cmd import provider as nico_provider
+    from openjarvis.cli.roles_cmd import roles as nico_roles
+    from openjarvis.cli.watchdog_cmd import watchdog as nico_watchdog
+    from openjarvis.nico.cli import about as nico_about
+    from openjarvis.nico.cli import health as nico_health
+    from openjarvis.nico.cli import permissions as nico_permissions
+    from openjarvis.nico.cli import plan as nico_plan
+    from openjarvis.nico.cli import resources as nico_resources
+    from openjarvis.nico.cli import voice as nico_voice
+
+    cli.add_command(nico_health, "health")
+    cli.add_command(nico_permissions, "permissions")
+    cli.add_command(nico_about, "about")
+    cli.add_command(nico_resources, "resources")
+    cli.add_command(nico_voice, "voice")
+    cli.add_command(nico_plan, "plan")
+    cli.add_command(nico_desktop, "desktop")
+    cli.add_command(nico_briefing, "briefing")
+    cli.add_command(nico_roles, "roles")
+    cli.add_command(nico_power, "power")
+    cli.add_command(nico_provider, "provider")
+    cli.add_command(nico_watchdog, "watchdog")
 
     # Deep Research setup pulls the ingestion pipeline (embeddings/numpy). Guard
     # it so an import-time dependency failure cannot take down the whole CLI.
@@ -204,8 +269,8 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
         pass
 
 
-def main() -> None:
-    """Entry point registered as ``jarvis`` console script."""
+def main(prog_name: str | None = None) -> None:
+    """Entry point registered as the ``jarvis`` and ``nico`` console scripts."""
     import sys
 
     if sys.platform == "win32":
@@ -215,7 +280,10 @@ def main() -> None:
                     _stream.reconfigure(encoding="utf-8", errors="replace")
                 except (AttributeError, OSError):
                     pass
-    cli()
+    if prog_name:
+        cli(prog_name=prog_name)
+    else:
+        cli()
 
 
 __all__ = ["cli", "main"]

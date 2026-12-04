@@ -4,9 +4,22 @@ from __future__ import annotations
 
 import importlib
 
+import pytest
 from click.testing import CliRunner
 
+from openjarvis._rust_bridge import RUST_AVAILABLE
 from openjarvis.cli import cli
+
+# The SQLite memory backend requires the native extension. These two tests
+# construct it directly, so they need the dependency rather than a skip that
+# hides a product defect: the product raises a clear, actionable error.
+_requires_rust_memory = pytest.mark.skipif(
+    not RUST_AVAILABLE,
+    reason=(
+        "requires the native openjarvis_rust memory backend; build it with "
+        "`uv run maturin develop -m rust/crates/openjarvis-python/Cargo.toml`"
+    ),
+)
 
 
 def test_ask_no_context_flag():
@@ -23,6 +36,7 @@ def test_ask_has_no_context_option():
     assert "--no-context" in result.output
 
 
+@_requires_rust_memory
 def test_get_memory_backend_returns_backend_even_when_empty(
     tmp_path,
     monkeypatch,
@@ -56,6 +70,7 @@ def test_get_memory_backend_returns_backend_even_when_empty(
         result.close()
 
 
+@_requires_rust_memory
 def test_get_memory_backend_returns_backend_with_docs(
     tmp_path,
     monkeypatch,

@@ -4,9 +4,23 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from openjarvis._rust_bridge import RUST_AVAILABLE
 from openjarvis.core.events import EventBus, EventType
 from openjarvis.core.registry import MemoryRegistry
 from openjarvis.tools.storage.sqlite import SQLiteMemory
+
+# Every test here drives the SQLite/FTS5 backend, which is mandatory-Rust. Its
+# absence produces the documented MemoryBackendUnavailable error, so a test of
+# that backend cannot run without the compiled extension.
+pytestmark = pytest.mark.skipif(
+    not RUST_AVAILABLE,
+    reason=(
+        "requires the native openjarvis_rust memory backend; build it with "
+        "`uv run maturin develop -m rust/crates/openjarvis-python/Cargo.toml`"
+    ),
+)
 
 
 def _make_backend(tmp_path: Path) -> SQLiteMemory:

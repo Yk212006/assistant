@@ -17,7 +17,7 @@ DEPLOY = REPO_ROOT / "deploy"
 
 
 def _read(rel: str) -> str:
-    return (DEPLOY / rel).read_text()
+    return (DEPLOY / rel).read_text(encoding="utf-8")
 
 
 def test_docker_compose_requires_api_key():

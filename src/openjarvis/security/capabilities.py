@@ -35,6 +35,12 @@ class Capability(str, Enum):
 
     FILE_READ = "file:read"
     FILE_WRITE = "file:write"
+    DESKTOP_READ = "desktop:read"
+    DESKTOP_CONTROL = "desktop:control"
+    DESKTOP_INPUT = "desktop:input"
+    FILESYSTEM_READ = "filesystem:read"
+    FILESYSTEM_WRITE = "filesystem:write"
+    SCREEN_CAPTURE = "screen:capture"
     NETWORK_FETCH = "network:fetch"
     CODE_EXECUTE = "code:execute"
     MEMORY_READ = "memory:read"
@@ -42,6 +48,10 @@ class Capability(str, Enum):
     CHANNEL_SEND = "channel:send"
     TOOL_INVOKE = "tool:invoke"
     SCHEDULE_CREATE = "schedule:create"
+    #: Reading the *contents* of retained audit records, as opposed to their
+    #: metadata. Listing archives is ordinary owner activity; inspecting what
+    #: was recorded is a separate, deniable permission.
+    AUDIT_READ = "audit:read"
     SYSTEM_ADMIN = "system:admin"
 
 
@@ -249,17 +259,32 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "calendar_search": [Capability.FILE_READ],
     "calendar_upcoming": [Capability.FILE_READ],
     "cancel_scheduled_task": [Capability.SCHEDULE_CREATE],
-    "channel_list": [Capability.SYSTEM_ADMIN],
+    # Listing channels and reading bridge state are read-only reports over an
+    # already-configured local backend; like ``whatsapp_status`` they must not
+    # require an administrative capability that a read-only role can never
+    # hold. Sending remains ``channel:send``.
+    "channel_list": [],
     "channel_send": [Capability.CHANNEL_SEND],
-    "channel_status": [Capability.SYSTEM_ADMIN],
+    "channel_status": [],
     "check_permission": [Capability.MEMORY_READ],
     "code_interpreter": [Capability.CODE_EXECUTE],
     "code_interpreter_docker": [Capability.CODE_EXECUTE],
     "db_query": [Capability.CODE_EXECUTE],
+    # Listing a window's controls through the UI Automation sidecar is a
+    # read-only inspection; it never clicks, types or focuses.
+    "desktop_elements": [Capability.DESKTOP_READ],
+    "desktop_open": [Capability.DESKTOP_CONTROL],
+    "desktop_screen": [Capability.SCREEN_CAPTURE],
+    "desktop_system": [Capability.DESKTOP_READ],
+    "desktop_windows": [Capability.DESKTOP_READ],
     "digest_collect": [Capability.MEMORY_READ, Capability.NETWORK_FETCH],
     "docker_shell_exec": [Capability.CODE_EXECUTE],
+    # Executes queued proactive actions: it reads and rewrites the queue and
+    # may send or fetch. It is not a system administration tool, so requiring
+    # ``system:admin`` here made it unusable for every ordinary role.
     "execute_pending_actions": [
-        Capability.SYSTEM_ADMIN,
+        Capability.MEMORY_READ,
+        Capability.MEMORY_WRITE,
         Capability.CHANNEL_SEND,
         Capability.NETWORK_FETCH,
     ],
@@ -272,6 +297,77 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "git_diff": [Capability.FILE_READ],
     "git_log": [Capability.FILE_READ],
     "git_status": [Capability.FILE_READ],
+    "github_add_labels": [Capability.NETWORK_FETCH],
+    "github_branches": [Capability.NETWORK_FETCH],
+    "github_close_pull_request": [Capability.NETWORK_FETCH],
+    "github_comment": [Capability.NETWORK_FETCH],
+    "github_commit_files": [Capability.NETWORK_FETCH],
+    "github_create_branch": [Capability.NETWORK_FETCH],
+    "github_create_issue": [Capability.NETWORK_FETCH],
+    "github_create_pull_request": [Capability.NETWORK_FETCH],
+    "github_create_repository": [Capability.NETWORK_FETCH],
+    "github_delete_branch": [Capability.NETWORK_FETCH],
+    "github_get_issue": [Capability.NETWORK_FETCH],
+    "github_get_pull_request": [Capability.NETWORK_FETCH],
+    "github_list_commits": [Capability.NETWORK_FETCH],
+    "github_list_issues": [Capability.NETWORK_FETCH],
+    "github_list_pull_requests": [Capability.NETWORK_FETCH],
+    "github_list_repositories": [Capability.NETWORK_FETCH],
+    "github_merge_pull_request": [Capability.NETWORK_FETCH],
+    "github_pull_request_files": [Capability.NETWORK_FETCH],
+    "github_put_file": [Capability.NETWORK_FETCH],
+    "github_repository": [Capability.NETWORK_FETCH],
+    "github_review_pull_request": [Capability.NETWORK_FETCH],
+    "github_search_issues": [Capability.NETWORK_FETCH],
+    "github_set_issue_state": [Capability.NETWORK_FETCH],
+    "google_calendar_respond": [Capability.NETWORK_FETCH],
+    "google_calendar_availability": [Capability.NETWORK_FETCH],
+    "google_calendar_create": [Capability.NETWORK_FETCH],
+    "google_calendar_delete": [Capability.NETWORK_FETCH],
+    "google_calendar_update": [Capability.NETWORK_FETCH],
+    "google_drive_folder": [Capability.NETWORK_FETCH],
+    "google_drive_move": [Capability.NETWORK_FETCH],
+    "google_drive_rename": [Capability.NETWORK_FETCH],
+    "google_drive_trash": [Capability.NETWORK_FETCH],
+    "google_drive_upload": [Capability.NETWORK_FETCH],
+    "google_gmail_draft": [Capability.NETWORK_FETCH],
+    "google_gmail_forward": [Capability.NETWORK_FETCH],
+    "google_gmail_label": [Capability.NETWORK_FETCH],
+    "google_gmail_labels": [Capability.NETWORK_FETCH],
+    "google_gmail_reply": [Capability.NETWORK_FETCH],
+    "google_gmail_send": [Capability.NETWORK_FETCH],
+    "google_tasks_create": [Capability.NETWORK_FETCH],
+    "google_tasks_delete": [Capability.NETWORK_FETCH],
+    "google_tasks_lists": [Capability.NETWORK_FETCH],
+    "google_tasks_update": [Capability.NETWORK_FETCH],
+    "browser_download": [Capability.NETWORK_FETCH],
+    "browser_upload": [Capability.NETWORK_FETCH],
+    "desktop_apps": [Capability.DESKTOP_READ],
+    "desktop_processes": [Capability.DESKTOP_READ],
+    "desktop_launch": [Capability.DESKTOP_CONTROL],
+    "desktop_process_stop": [Capability.DESKTOP_CONTROL],
+    "desktop_window": [Capability.DESKTOP_CONTROL],
+    "desktop_keys": [Capability.DESKTOP_INPUT],
+    "desktop_type": [Capability.DESKTOP_INPUT],
+    "desktop_mouse": [Capability.DESKTOP_INPUT],
+    "desktop_clipboard": [Capability.DESKTOP_INPUT],
+    "desktop_file_search": [Capability.FILESYSTEM_READ],
+    "desktop_file_read": [Capability.FILESYSTEM_READ],
+    "desktop_file_manage": [Capability.FILESYSTEM_WRITE],
+    "google_calendar_search": [Capability.NETWORK_FETCH],
+    "google_calendar_upcoming": [Capability.NETWORK_FETCH],
+    "google_drive_read": [Capability.NETWORK_FETCH],
+    "google_drive_search": [Capability.NETWORK_FETCH],
+    "google_gmail_archive": [Capability.NETWORK_FETCH],
+    "google_gmail_search": [Capability.NETWORK_FETCH],
+    "google_gmail_trash": [Capability.NETWORK_FETCH],
+    "google_tasks_list": [Capability.NETWORK_FETCH],
+    "home_assistant_control": [Capability.NETWORK_FETCH],
+    "home_assistant_automations": [Capability.NETWORK_FETCH],
+    "home_assistant_save_automation": [Capability.NETWORK_FETCH],
+    "home_assistant_delete_automation": [Capability.NETWORK_FETCH],
+    "home_assistant_lock": [Capability.NETWORK_FETCH],
+    "home_assistant_status": [Capability.NETWORK_FETCH],
     "http_request": [Capability.NETWORK_FETCH],
     "image_generate": [Capability.NETWORK_FETCH, Capability.FILE_WRITE],
     "kg_add_entity": [Capability.MEMORY_WRITE],
@@ -290,18 +386,28 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "pause_scheduled_task": [Capability.SCHEDULE_CREATE],
     "pdf_extract": [Capability.FILE_READ],
     "queue_action": [Capability.MEMORY_WRITE],
-    "record_decision": [Capability.SYSTEM_ADMIN, Capability.MEMORY_WRITE],
+    # Records a decision in memory; no administrative capability is used.
+    "record_decision": [Capability.MEMORY_WRITE],
     "repl": [Capability.CODE_EXECUTE],
     "resume_scheduled_task": [Capability.SCHEDULE_CREATE],
     "retrieval": [Capability.MEMORY_READ],
     "scan_chunks": [Capability.MEMORY_READ],
     "schedule_task": [Capability.SCHEDULE_CREATE],
+    "shopping_product": [Capability.NETWORK_FETCH],
+    "shopping_cart_plan": [Capability.NETWORK_FETCH],
+    "shopping_search": [Capability.NETWORK_FETCH],
+    "shopping_watch_add": [Capability.NETWORK_FETCH],
+    "shopping_watch_check": [Capability.NETWORK_FETCH],
+    "shopping_watch_remove": [Capability.NETWORK_FETCH],
+    "shopping_watches": [],
     "shell_exec": [Capability.CODE_EXECUTE],
     "skill_manage": [Capability.FILE_READ, Capability.FILE_WRITE],
     "text_to_speech": [Capability.NETWORK_FETCH, Capability.FILE_WRITE],
     "think": [],
     "user_profile_manage": [Capability.FILE_READ, Capability.FILE_WRITE],
     "web_search": [Capability.NETWORK_FETCH],
+    "whatsapp_send": [Capability.CHANNEL_SEND],
+    "whatsapp_status": [],
 }
 
 _SAFE_BUILTIN_PROVENANCE = {

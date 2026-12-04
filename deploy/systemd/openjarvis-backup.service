@@ -1,0 +1,42 @@
+[Unit]
+Description=OpenJarvis NICO scheduled backup
+# The backup copies NICO state with SQLite's online backup API while the
+# server keeps running; it needs no display, no PowerShell and no network.
+After=network.target
+
+[Service]
+# One backup per start. systemd never runs a oneshot unit twice at the same
+# time, so a slow backup cannot overlap the next timer wake-up.
+Type=oneshot
+User=openjarvis
+WorkingDirectory=/opt/openjarvis
+# `jarvis backup schedule` runs the existing scheduler: it checks
+# nico.backup_interval_hours and nico.backup_keep, creates and verifies one
+# archive, then rotates older ones. There is deliberately no --force, so the
+# configured cadence stays authoritative and a wake-up that is not due writes
+# nothing.
+ExecStart=/opt/openjarvis/.venv/bin/jarvis backup schedule
+# The passphrase is read from NICO_BACKUP_PASSPHRASE in this file, never
+# from the command line: arguments are visible in the process list and the
+# journal. Linux has no DPAPI fallback, so this file is what makes backups
+# encryptable at all. It is not prefixed with "-", so the unit fails loudly
+# instead of writing a backup with a passphrase it only thought it had.
+EnvironmentFile=/etc/openjarvis/env
+Environment=HOME=/opt/openjarvis
+# Unbuffered stdout/stderr so journald records failures in order.
+Environment=PYTHONUNBUFFERED=1
+# Distinguishes backup entries from the server's in `journalctl`.
+SyslogIdentifier=openjarvis-backup
+# Archives and their temporary files are owner-only, matching the 0600 writes
+# in nico/backup.py and the server unit's UMask.
+UMask=0077
+NoNewPrivileges=true
+# ProtectSystem=full (not strict) keeps /usr, /boot and /etc read-only while
+# leaving nico.backup_dir writable wherever the external SSD is mounted
+# (/media, /run/media, /mnt or a home directory).
+ProtectSystem=full
+ReadWritePaths=/opt/openjarvis
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

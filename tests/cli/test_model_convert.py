@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -16,6 +17,30 @@ from click.testing import CliRunner
 from openjarvis.cli.model import model
 
 model_module = importlib.import_module("openjarvis.cli.model")
+
+
+def _symlinks_supported() -> bool:
+    """Return whether this account may create a symlink.
+
+    Windows refuses ``os.symlink`` unless Developer Mode or
+    SeCreateSymbolicLinkPrivilege is granted, so the symlink-safety tests are
+    inapplicable there rather than failing on a privilege the test cannot fix.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "target"
+        target.mkdir()
+        link = Path(tmp) / "link"
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            return False
+    return True
+
+
+_requires_symlinks = pytest.mark.skipif(
+    not _symlinks_supported(),
+    reason=("creating symlinks needs Developer Mode or SeCreateSymbolicLinkPrivilege"),
+)
 
 
 class TestModelConvert:
@@ -190,6 +215,8 @@ class TestModelConvert:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """llamacpp + --quantize shells the converter and the quantizer."""
+        # A narrow console wraps long paths and splits the flags being asserted.
+        monkeypatch.setenv("COLUMNS", "200")
         # Create a fake output directory
         output_dir = tmp_path / "some--repo-q4_k_m"
         output_dir.mkdir(parents=True)
@@ -470,6 +497,7 @@ class TestModelConvert:
         assert staged.joinpath("new.bin").read_bytes() == b"new"
         assert list(tmp_path.glob(".model.backup-*")) == []
 
+    @_requires_symlinks
     def test_force_replaces_symlink_without_touching_target(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -518,6 +546,7 @@ class TestModelConvert:
         assert (output_dir / "config.json").is_file()
         assert sentinel.read_text(encoding="utf-8") == "keep"
 
+    @_requires_symlinks
     def test_convert_refuses_empty_directory_symlink_without_force(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

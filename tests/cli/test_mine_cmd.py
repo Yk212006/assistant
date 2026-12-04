@@ -149,7 +149,7 @@ def test_mine_init_writes_mining_config(tmp_path: Path) -> None:
     )
 
     assert result.exit_code == 0
-    content = config_path.read_text()
+    content = config_path.read_text(encoding="utf-8")
     assert "[mining]" in content
     assert 'provider = "cpu-pearl"' in content
     assert 'wallet_address = "prl1qtestingaddr"' in content
@@ -202,7 +202,7 @@ def test_mine_init_writes_cuda_visible_devices_for_vllm(
         )
 
     assert result.exit_code == 0
-    content = config_path.read_text()
+    content = config_path.read_text(encoding="utf-8")
     assert 'provider = "vllm-pearl"' in content
     assert 'cuda_visible_devices = "0,1"' in content
 
@@ -253,7 +253,7 @@ def test_mine_init_writes_local_model_path_for_vllm(
         )
 
     assert result.exit_code == 0
-    content = config_path.read_text()
+    content = config_path.read_text(encoding="utf-8")
     assert 'model = "pearl-ai/Llama-3.1-8B-Instruct-pearl"' in content
     assert f'local_model_path = "{local_model.resolve()}"' in content
     assert 'vllm_args = ["--language-model-only", "--skip-mm-profiling"]' in content
@@ -515,7 +515,7 @@ def test_mine_validate_model_writes_json_artifact(tmp_path: Path, monkeypatch) -
     )
 
     assert result.exit_code == 0
-    payload = json.loads(output_path.read_text())
+    payload = json.loads(output_path.read_text(encoding="utf-8"))
     assert payload["schema_version"] == 1
     assert payload["model"] == model
     assert payload["status"] == "passed"

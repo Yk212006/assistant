@@ -30,6 +30,31 @@ def model() -> None:
     """Manage language models."""
 
 
+def _nico_manager(config: object, engine_name: str = "") -> object:
+    """Build the NICO model lifecycle without requiring the profile."""
+    from openjarvis.nico.models import NicoModelManager
+
+    return NicoModelManager(config, engine_name=engine_name)
+
+
+def _nico_active(config: object) -> bool:
+    """Return True only for an explicitly enabled NICO config or identity.
+
+    A strict ``is True`` check keeps a mocked config in tests (whose missing
+    attributes autovivify to truthy mocks) on the ordinary OpenJarvis path.
+    """
+    from openjarvis.nico.identity import is_nico_identity
+
+    enabled = getattr(getattr(config, "nico", None), "enabled", False)
+    return enabled is True or is_nico_identity()
+
+
+def _model_error(exc: Exception) -> None:
+    console = Console(stderr=True)
+    console.print(f"[red]Error:[/red] {exc}")
+    raise SystemExit(1)
+
+
 @model.command("list")
 def list_models() -> None:
     """List available models from running engines."""
@@ -227,10 +252,36 @@ def hf_download(repo: str, filename: str | None, console: Console) -> bool:
 @click.argument("model_name")
 @click.option("--engine", default=None, help="Engine to download for.")
 def pull(model_name: str, engine: str | None) -> None:
-    """Download a model."""
+    """Download a model.
+
+    Under the NICO profile this is a gated lifecycle action: the model must
+    fit in local memory and the permission gateway must allow `model_pull`.
+    """
     console = Console()
     config = load_config()
     engine = engine or config.engine.default or "ollama"
+
+    if _nico_active(config):
+        manager = _nico_manager(config, engine)
+        try:
+            if engine == "ollama":
+
+                def _progress(status: str, done: int, total: int) -> None:
+                    if total:
+                        pct = int(done / total * 100) if total else 0
+                        console.print(f"  {status}: {pct}%", end="\r")
+                    elif status:
+                        console.print(f"  {status}")
+
+                result = manager.pull(model_name, progress=_progress)
+                if result.downloaded:
+                    console.print(f"\n[green]Successfully pulled {model_name}[/green]")
+                else:
+                    console.print(f"[green]{model_name} is already installed.[/green]")
+                return
+            manager.preflight_pull(model_name)
+        except Exception as exc:
+            _model_error(exc)
 
     if engine == "ollama":
         host = (
@@ -240,6 +291,11 @@ def pull(model_name: str, engine: str | None) -> None:
         ).rstrip("/")
         if not ollama_pull(host, model_name, console):
             sys.exit(1)
+        if _nico_active(config):
+            try:
+                _nico_manager(config, engine).check_ready(model_name)
+            except Exception as exc:
+                _model_error(exc)
     elif engine in ("llamacpp", "mlx"):
         spec = find_model_spec(model_name)
         if not spec:
@@ -718,3 +774,100 @@ def convert(
             border_style="green",
         )
     )
+
+
+@model.command("status")
+@click.argument("model_name", required=False)
+@click.option("--json", "as_json", is_flag=True, help="Emit machine-readable JSON.")
+def model_status(model_name: str | None, as_json: bool) -> None:
+    """Show local models, the active model and the RAM/VRAM fit."""
+    console = Console()
+    config = load_config()
+    manager = _nico_manager(config)
+    try:
+        statuses = [manager.status(model_name)] if model_name else manager.statuses()
+    except Exception as exc:
+        _model_error(exc)
+
+    if as_json:
+        import json
+
+        click.echo(json.dumps([item.to_dict() for item in statuses], indent=2))
+        return
+    if not statuses:
+        console.print(
+            "[yellow]No local models installed.[/yellow] "
+            "Pull one with [cyan]nico model pull <model>[/cyan]."
+        )
+        return
+
+    table = Table(title="NICO local models")
+    table.add_column("Model", style="green")
+    table.add_column("Active", justify="center")
+    table.add_column("Loaded", justify="center")
+    table.add_column("Params", justify="right")
+    table.add_column("Disk", justify="right")
+    table.add_column("Needs", justify="right")
+    table.add_column("Available", justify="right")
+    table.add_column("Fits", justify="center")
+    for item in statuses:
+        table.add_row(
+            item.model_id,
+            "yes" if item.active else "-",
+            "yes" if item.loaded else "-",
+            f"{item.parameter_count_b:.1f}B" if item.parameter_count_b else "-",
+            f"{item.size_gb:.1f}GB" if item.size_gb else "-",
+            f"{item.required_gb:.1f}GB" if item.required_gb else "-",
+            f"{item.available_gb:.1f}GB" if item.available_gb else "?",
+            "yes" if item.fits else "no",
+        )
+    console.print(table)
+    for item in statuses:
+        if item.installed and not item.fits:
+            console.print(f"[yellow]{item.model_id}:[/yellow] {item.fit_reason}")
+        elif item.active and item.fit_reason:
+            console.print(f"[dim]{item.model_id}: {item.fit_reason}[/dim]")
+
+
+@model.command("use")
+@click.argument("model_name")
+def use(model_name: str) -> None:
+    """Select an installed local model and persist it as the active model."""
+    console = Console()
+    config = load_config()
+    manager = _nico_manager(config)
+    try:
+        status = manager.switch(model_name)
+    except Exception as exc:
+        _model_error(exc)
+    console.print(f"[green]Active model:[/green] {status.model_id} ({status.engine})")
+    if status.fit_reason:
+        console.print(f"[dim]{status.fit_reason}[/dim]")
+
+
+@model.command("unload")
+@click.argument("model_name", required=False)
+@click.option(
+    "--all",
+    "unload_all",
+    is_flag=True,
+    help="Unload every model Ollama currently has loaded.",
+)
+def unload(model_name: str | None, unload_all: bool) -> None:
+    """Release a loaded local model from memory."""
+    console = Console()
+    config = load_config()
+    manager = _nico_manager(config)
+    try:
+        if unload_all:
+            names = [item.model_id for item in manager.statuses() if item.loaded]
+            if not names:
+                console.print("No models are currently loaded.")
+                return
+        else:
+            names = [model_name or manager.active_model()]
+        for name in names:
+            manager.unload(name)
+            console.print(f"[green]Unloaded[/green] {name}")
+    except Exception as exc:
+        _model_error(exc)
